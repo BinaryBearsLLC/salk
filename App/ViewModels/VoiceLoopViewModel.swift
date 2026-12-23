@@ -505,8 +505,12 @@ public final class VoiceLoopViewModel {
 
             // Start duplex streaming TTS if speaker isn't muted and TTS model is installed.
             var ttsSession: (any TTSStreamingSessionProtocol)?
-            let canSpeak = !self.stateMachine.isSpeakerMuted
-                && (await self.downloadRuntime.isInstalled(modelID: ttsModel.id))
+            let canSpeak: Bool
+            if !self.stateMachine.isSpeakerMuted {
+                canSpeak = await self.downloadRuntime.isInstalled(modelID: ttsModel.id)
+            } else {
+                canSpeak = false
+            }
 
             if canSpeak {
                 do {

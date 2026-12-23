@@ -809,7 +809,7 @@ public actor MockSalkRuntime:
 
                 if request.captureThinking {
                     for chunk in thinking {
-                        if Task.isCancelled || (await self.isActiveGenerationCancelled()) {
+                        if Task.isCancelled || self.isActiveGenerationCancelled() {
                             continuation.finish()
                             return
                         }
@@ -820,7 +820,7 @@ public actor MockSalkRuntime:
 
                 var generatedCount = 0
                 for chunk in tokens {
-                    if Task.isCancelled || (await self.isActiveGenerationCancelled()) {
+                    if Task.isCancelled || self.isActiveGenerationCancelled() {
                         continuation.finish()
                         return
                     }
@@ -840,7 +840,7 @@ public actor MockSalkRuntime:
                     backendDevice: device,
                     activeKVFormat: kvFormat
                 )
-                await self.recordGenerationStats(stats)
+                self.recordGenerationStats(stats)
                 continuation.yield(.completed(stats))
                 continuation.finish()
             }
@@ -1002,13 +1002,13 @@ public actor MockSalkRuntime:
 
                 let remaining = max(0, model.expectedSize - startBytes)
                 for step in 1...steps {
-                    if Task.isCancelled || (await self.isDownloadPausedOrCancelled(modelID: model.id)) {
+                    if Task.isCancelled || self.isDownloadPausedOrCancelled(modelID: model.id) {
                         continuation.finish()
                         return
                     }
                     if stepDelay > 0 { try? await Task.sleep(nanoseconds: stepDelay) }
                     let downloaded = min(model.expectedSize, startBytes + (remaining * Int64(step)) / Int64(steps))
-                    await self.recordPartialDownload(modelID: model.id, bytes: downloaded)
+                    self.recordPartialDownload(modelID: model.id, bytes: downloaded)
                     continuation.yield(
                         ModelDownloadProgress(
                             modelID: model.id,
@@ -1020,7 +1020,7 @@ public actor MockSalkRuntime:
                     )
                 }
 
-                await self.finishMockDownload(model: model)
+                self.finishMockDownload(model: model)
                 continuation.finish()
             }
 

@@ -151,8 +151,9 @@ public final class SalkRuntimeContainer: RuntimeLifecycleProtocol, Sendable {
     }
 
     public func handleMemoryPressure(level: MemoryPressureLevel) async -> [MemoryRecoveryAction] {
-        let hasLoadedVoice = (await sttService.loadedSTTModelID() != nil)
-            || (await ttsService.loadedTTSModelID() != nil)
+        let isSTTLoaded = await sttService.loadedSTTModelID() != nil
+        let isTTSLoaded = await ttsService.loadedTTSModelID() != nil
+        let hasLoadedVoice = isSTTLoaded || isTTSLoaded
         let hasLoadedLLM = await llmService.loadedChatModelID() != nil
         let availableMemory = memoryObserver.currentAvailableMemoryBytes()
 
