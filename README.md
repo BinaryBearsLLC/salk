@@ -136,7 +136,7 @@ To install on a physical device:
 
 ## Continuous Integration
 
-Every push to `main`, pull request, and manual `workflow_dispatch` runs [`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) on `macos-latest`:
+Every push to `main`, pull request, and manual `workflow_dispatch` runs [`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) on `macos-26-intel` by default (configurable to `macos-15-intel` or `macos-latest` via `workflow_dispatch`):
 
 1. **Xcode Toolchain Selection** — Selects Xcode 16.3+ (or newest installed Xcode) and logs SDK/simulator diagnostics.
 2. **Static Privacy & Zero-Cloud Guardrail** — Fails the build if any Apple Intelligence / `FoundationModels`, analytics/tracking SDKs, or non-`.none` CloudKit APIs appear in `App/`, `Packages/`, or `project.yml`, and verifies [`App/PrivacyInfo.xcprivacy`](App/PrivacyInfo.xcprivacy) and [`App/Salk.entitlements`](App/Salk.entitlements).

@@ -2,6 +2,16 @@ name: iOS CI
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Actions macOS runner label"
+        required: false
+        default: "macos-26-intel"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-latest
   push:
     branches:
       - main
@@ -14,7 +24,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test (iOS Simulator)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
 
     steps:
@@ -192,9 +202,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .derivedData/SourcePackages
-          key: ${{ runner.os }}-spm-${{ hashFiles('project.yml', 'Packages/SalkCore/Package.swift') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-spm-${{ hashFiles('project.yml', 'Packages/SalkCore/Package.swift') }}
           restore-keys: |
-            ${{ runner.os }}-spm-
+            ${{ runner.os }}-${{ runner.arch }}-spm-
 
       - name: Build Salk (iOS Simulator)
         run: |
