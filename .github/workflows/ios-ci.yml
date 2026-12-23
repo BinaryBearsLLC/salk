@@ -192,8 +192,22 @@ jobs:
       - name: Install XcodeGen & generate Salk.xcodeproj
         run: |
           set -euo pipefail
+          export PATH="/usr/local/bin:$PATH"
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            echo "Installing prebuilt universal XcodeGen binary..."
+            rm -rf /tmp/xcodegen.zip /tmp/xcodegen-dist
+            if curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o /tmp/xcodegen.zip \
+              && unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist \
+              && [ -x /tmp/xcodegen-dist/xcodegen/bin/xcodegen ]; then
+              sudo mkdir -p /usr/local/bin /usr/local/share
+              chmod +x /tmp/xcodegen-dist/xcodegen/install.sh
+              sudo /tmp/xcodegen-dist/xcodegen/install.sh /usr/local
+              rm -rf /tmp/xcodegen.zip /tmp/xcodegen-dist
+            else
+              echo "Prebuilt XcodeGen install unavailable; falling back to Homebrew..."
+              rm -rf /tmp/xcodegen.zip /tmp/xcodegen-dist
+              brew install xcodegen
+            fi
           fi
           xcodegen --version
           xcodegen generate

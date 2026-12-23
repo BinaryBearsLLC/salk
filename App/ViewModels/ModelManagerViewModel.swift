@@ -36,6 +36,7 @@ public final class ModelManagerViewModel {
     private let onModelsChanged: (@MainActor () async -> Void)?
 
     private var downloadTasks: [String: Task<Void, Never>] = [:]
+    private var activeDownloadTokens: [String: UUID] = [:]
     private var pausedOrCancelledIDs: Set<String> = []
 
     // MARK: - Init
@@ -166,6 +167,8 @@ public final class ModelManagerViewModel {
 
         downloadTasks[model.id]?.cancel()
         pausedOrCancelledIDs.remove(model.id)
+        let downloadToken = UUID()
+        activeDownloadTokens[model.id] = downloadToken
 
         let previousState = stateMachine.state(for: model.id)
         if previousState.isPaused || previousState.canResume {
@@ -176,12 +179,35 @@ public final class ModelManagerViewModel {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
+
+            guard !Task.isCancelled,
+                  !self.pausedOrCancelledIDs.contains(model.id),
+                  self.activeDownloadTokens[model.id] == downloadToken else {
+                if self.activeDownloadTokens[model.id] == downloadToken {
+                    self.downloadTasks.removeValue(forKey: model.id)
+                    self.activeDownloadTokens.removeValue(forKey: model.id)
+                }
+                return
+            }
+
             var speedEstimator = DownloadSpeedEstimator()
             let stream = await self.downloadRuntime.download(model)
 
+            guard !Task.isCancelled,
+                  !self.pausedOrCancelledIDs.contains(model.id),
+                  self.activeDownloadTokens[model.id] == downloadToken else {
+                if self.activeDownloadTokens[model.id] == downloadToken {
+                    self.downloadTasks.removeValue(forKey: model.id)
+                    self.activeDownloadTokens.removeValue(forKey: model.id)
+                }
+                return
+            }
+
             do {
                 for try await update in stream {
-                    if Task.isCancelled || self.pausedOrCancelledIDs.contains(model.id) {
+                    if Task.isCancelled
+                        || self.pausedOrCancelledIDs.contains(model.id)
+                        || self.activeDownloadTokens[model.id] != downloadToken {
                         break
                     }
                     let measuredRate: Double
@@ -205,7 +231,9 @@ public final class ModelManagerViewModel {
                     self.stateMachine.apply(.progress(normalized), for: model.id)
                 }
 
-                if Task.isCancelled || self.pausedOrCancelledIDs.contains(model.id) {
+                if Task.isCancelled
+                    || self.pausedOrCancelledIDs.contains(model.id)
+                    || self.activeDownloadTokens[model.id] != downloadToken {
                     return
                 }
 
@@ -223,14 +251,18 @@ public final class ModelManagerViewModel {
             } catch is CancellationError {
                 // Handled explicitly by pauseDownload / cancelDownload.
             } catch {
-                if !self.pausedOrCancelledIDs.contains(model.id) {
+                if !self.pausedOrCancelledIDs.contains(model.id),
+                   self.activeDownloadTokens[model.id] == downloadToken {
                     let message = error.localizedDescription
                     self.errorMessage = message
                     self.stateMachine.apply(.fail(message: message), for: model.id)
                 }
             }
 
-            self.downloadTasks.removeValue(forKey: model.id)
+            if self.activeDownloadTokens[model.id] == downloadToken {
+                self.downloadTasks.removeValue(forKey: model.id)
+                self.activeDownloadTokens.removeValue(forKey: model.id)
+            }
             self.storageSummary = await self.downloadRuntime.storageSummary()
             await self.onModelsChanged?()
         }
@@ -240,10 +272,11 @@ public final class ModelManagerViewModel {
 
     public func pauseDownload(_ model: ModelDescriptor) async {
         pausedOrCancelledIDs.insert(model.id)
-        stateMachine.apply(.pause, for: model.id)
-        await downloadRuntime.pauseDownload(modelID: model.id)
+        activeDownloadTokens.removeValue(forKey: model.id)
         downloadTasks[model.id]?.cancel()
         downloadTasks.removeValue(forKey: model.id)
+        stateMachine.apply(.pause, for: model.id)
+        await downloadRuntime.pauseDownload(modelID: model.id)
     }
 
     public func resumeDownload(_ model: ModelDescriptor) async {
@@ -252,10 +285,11 @@ public final class ModelManagerViewModel {
 
     public func cancelDownload(_ model: ModelDescriptor, clearPartialData: Bool = true) async {
         pausedOrCancelledIDs.insert(model.id)
-        stateMachine.apply(.cancel(clearPartialData: clearPartialData), for: model.id)
-        await downloadRuntime.cancelDownload(modelID: model.id, clearPartialData: clearPartialData)
+        activeDownloadTokens.removeValue(forKey: model.id)
         downloadTasks[model.id]?.cancel()
         downloadTasks.removeValue(forKey: model.id)
+        stateMachine.apply(.cancel(clearPartialData: clearPartialData), for: model.id)
+        await downloadRuntime.cancelDownload(modelID: model.id, clearPartialData: clearPartialData)
         storageSummary = await downloadRuntime.storageSummary()
     }
 

@@ -91,9 +91,12 @@ final class ModelManagerViewModelTests: XCTestCase {
 
         await SalkTestFactory.waitUntil(
             timeoutSeconds: 4.0,
-            description: "download to enter active state before cancel"
+            description: "download to report partial progress before cancel"
         ) {
-            vm.state(for: ModelCatalog.supertonic3Q8).isActive
+            if case .downloading(let downloaded, _, _) = vm.state(for: ModelCatalog.supertonic3Q8) {
+                return downloaded > 0
+            }
+            return false
         }
 
         await vm.cancelDownload(ModelCatalog.supertonic3Q8, clearPartialData: true)
