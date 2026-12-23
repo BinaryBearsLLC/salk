@@ -113,7 +113,7 @@ public final class DeviceMemoryObserver: @unchecked Sendable {
             continuation.yield(current)
             continuation.onTermination = { [weak self] _ in
                 self?.stateLock.withLock { state in
-                    state.continuations.removeValue(forKey: id)
+                    _ = state.continuations.removeValue(forKey: id)
                 }
             }
         }

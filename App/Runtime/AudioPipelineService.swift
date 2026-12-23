@@ -528,6 +528,7 @@ private final class TapResampler: @unchecked Sendable {
 
         var conversionError: NSError?
         let inputState = OSAllocatedUnfairLock(initialState: false)
+        let bufferBox = UncheckedAudioBufferBox(buffer: buffer)
         let status = converter.convert(to: convertedBuffer, error: &conversionError) { _, outStatus in
             let alreadySupplied = inputState.withLock { supplied -> Bool in
                 if supplied { return true }
@@ -539,7 +540,7 @@ private final class TapResampler: @unchecked Sendable {
                 return nil
             }
             outStatus.pointee = .haveData
-            return buffer
+            return bufferBox.buffer
         }
 
         guard status != .error,
@@ -562,4 +563,9 @@ private final class TapResampler: @unchecked Sendable {
         return (pcmData, scaledRMS)
     }
 }
+
+private struct UncheckedAudioBufferBox: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
+}
+
 

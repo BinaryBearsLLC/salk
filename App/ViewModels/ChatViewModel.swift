@@ -577,15 +577,6 @@ public final class ChatViewModel {
             let clock = ContinuousClock()
             var lastFlush = clock.now - self.flushInterval
 
-            func flushToUI(force: Bool = false) {
-                let now = clock.now
-                guard force || (now - lastFlush) >= self.flushInterval else { return }
-                lastFlush = now
-                guard let idx = self.messages.firstIndex(where: { $0.id == assistantID }) else { return }
-                self.messages[idx].content = accumulatedContent
-                self.messages[idx].thinkingContent = accumulatedThinking.isEmpty ? nil : accumulatedThinking
-            }
-
             let stream = await self.llmRuntime.streamCompletion(request)
             do {
                 for try await event in stream {
@@ -594,14 +585,35 @@ public final class ChatViewModel {
                     case .thinkingDelta(let delta):
                         let isFirst = accumulatedThinking.isEmpty
                         accumulatedThinking += delta
-                        flushToUI(force: isFirst)
+                        self.flushStreamingUpdateIfNeeded(
+                            assistantID: assistantID,
+                            content: accumulatedContent,
+                            thinking: accumulatedThinking,
+                            clock: clock,
+                            lastFlush: &lastFlush,
+                            force: isFirst
+                        )
                     case .textDelta(let delta):
                         let isFirst = accumulatedContent.isEmpty
                         accumulatedContent += delta
-                        flushToUI(force: isFirst)
+                        self.flushStreamingUpdateIfNeeded(
+                            assistantID: assistantID,
+                            content: accumulatedContent,
+                            thinking: accumulatedThinking,
+                            clock: clock,
+                            lastFlush: &lastFlush,
+                            force: isFirst
+                        )
                     case .completed(let stats):
                         finalStats = stats
-                        flushToUI(force: true)
+                        self.flushStreamingUpdateIfNeeded(
+                            assistantID: assistantID,
+                            content: accumulatedContent,
+                            thinking: accumulatedThinking,
+                            clock: clock,
+                            lastFlush: &lastFlush,
+                            force: true
+                        )
                     }
                 }
             } catch is CancellationError {
@@ -610,7 +622,14 @@ public final class ChatViewModel {
                 streamError = error
             }
 
-            flushToUI(force: true)
+            self.flushStreamingUpdateIfNeeded(
+                assistantID: assistantID,
+                content: accumulatedContent,
+                thinking: accumulatedThinking,
+                clock: clock,
+                lastFlush: &lastFlush,
+                force: true
+            )
             self.isGenerating = false
 
             if let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
@@ -661,6 +680,22 @@ public final class ChatViewModel {
         generationTask = task
         await task.value
         generationTask = nil
+    }
+
+    private func flushStreamingUpdateIfNeeded(
+        assistantID: UUID,
+        content: String,
+        thinking: String,
+        clock: ContinuousClock,
+        lastFlush: inout ContinuousClock.Instant,
+        force: Bool
+    ) {
+        let now = clock.now
+        guard force || (now - lastFlush) >= flushInterval else { return }
+        lastFlush = now
+        guard let idx = messages.firstIndex(where: { $0.id == assistantID }) else { return }
+        messages[idx].content = content
+        messages[idx].thinkingContent = thinking.isEmpty ? nil : thinking
     }
 
     private func persistAssistantMessage(
