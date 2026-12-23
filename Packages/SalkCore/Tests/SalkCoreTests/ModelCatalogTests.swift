@@ -106,10 +106,11 @@ final class ModelCatalogTests: XCTestCase {
     }
 
     func testByteFormattingAndPreferencesCodableRoundTrip() throws {
-        XCTAssertEqual(ByteFormatting.formatBytes(2_740_937_888), "2.74 GB")
-        XCTAssertEqual(ByteFormatting.formatBytes(307_402_624), "307.4 MB")
-        XCTAssertEqual(ByteFormatting.formatBytes(12_500), "12.5 KB")
-        XCTAssertEqual(ByteFormatting.formatBytes(512), "512 B")
+        XCTAssertEqual(ByteFormatting.formatBytes(Int64(2_740_937_888)), "2.74 GB")
+        XCTAssertEqual(ByteFormatting.formatBytes(Int64(307_402_624)), "307.4 MB")
+        XCTAssertEqual(ByteFormatting.formatBytes(Int64(12_500)), "12.5 KB")
+        XCTAssertEqual(ByteFormatting.formatBytes(Int64(512)), "512 B")
+        XCTAssertEqual(ByteFormatting.formatBytes(UInt64(8_000_000_000)), "8.00 GB")
         XCTAssertEqual(ByteFormatting.formatRate(bytesPerSecond: 42_500_000), "42.5 MB/s")
 
         let prefs = AppPreferences(
