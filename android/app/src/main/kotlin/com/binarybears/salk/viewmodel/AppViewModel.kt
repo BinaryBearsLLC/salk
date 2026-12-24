@@ -19,6 +19,7 @@ import com.binarybears.salk.core.protocols.TTSRuntime
 import com.binarybears.salk.core.protocols.WebSearchRuntime
 import com.binarybears.salk.persistence.ConversationStore
 import com.binarybears.salk.persistence.PreferencesStore
+import com.binarybears.salk.runtime.BackgroundReplyNotifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,7 @@ data class AppUiState(
     val memoryWarningBanner: String? = null,
     val isBootstrapped: Boolean = false,
     val showOnboarding: Boolean = !preferences.hasCompletedOnboarding,
+    val isFeatureTourPresented: Boolean = false,
     val isVoiceSheetPresented: Boolean = false,
     val isModelManagerPresented: Boolean = false,
     val isSettingsPresented: Boolean = false,
@@ -80,6 +82,7 @@ class AppViewModel(
     private val webSearchRuntime: WebSearchRuntime? = null,
     val conversationStore: ConversationStore,
     private val preferencesStore: PreferencesStore,
+    private val backgroundNotifier: BackgroundReplyNotifier? = null,
     physicalMemoryBytes: Long = 8_589_934_592L,
     clipboardCopy: (String) -> Unit = {},
 ) {
@@ -116,6 +119,7 @@ class AppViewModel(
             updatePreferences { it.copy(webSearchMode = mode) }
         },
         onMemoryChanged = { refreshMemory() },
+        onReplyDelivered = { title, preview -> handleReplyDelivered(title, preview) },
         clipboardCopy = clipboardCopy,
         onStatsUpdated = { refreshDiagnostics() },
     )
@@ -168,7 +172,8 @@ class AppViewModel(
     )
 
     private val lifecycleMutex = Mutex()
-    private var latestForeground: Boolean? = null
+    private var latestForeground: Boolean = true
+    private var isContinuingInBackground: Boolean = false
     private var startupPreloadJob: Job? = null
     private var voicePreviewJob: Job? = null
 
@@ -251,7 +256,12 @@ class AppViewModel(
         if (modelManagerViewModel.uiState.value.hasInstalledChatModel &&
             _uiState.value.preferences.hasCompletedOnboarding
         ) {
-            _uiState.update { it.copy(showOnboarding = false) }
+            _uiState.update {
+                it.copy(
+                    showOnboarding = false,
+                    isFeatureTourPresented = !it.preferences.hasSeenFeatureTour,
+                )
+            }
         }
 
         chatViewModel.refreshContextBudget()
@@ -377,7 +387,6 @@ class AppViewModel(
                 startupPreloadJob = null
                 stopVoicePreview()
                 _uiState.update { it.copy(startupPreload = StartupPreloadState()) }
-                chatViewModel.cancelGeneration()
                 chatViewModel.stopReadAloud()
                 if (voiceLoopViewModel.uiState.value.state.isActive) {
                     voiceLoopViewModel.stopSession()
@@ -386,12 +395,40 @@ class AppViewModel(
                     voiceLoopViewModel.cancelPushToTalk()
                 }
                 modelManagerViewModel.appWentToBackground()
-                lifecycleRuntime.pauseForBackground()
+
+                val allowBgReply = _uiState.value.preferences.backgroundRepliesEnabled &&
+                    chatViewModel.uiState.value.isGenerating
+                if (allowBgReply) {
+                    isContinuingInBackground = true
+                    backgroundNotifier?.onBackgroundGenerationStarted()
+                } else {
+                    isContinuingInBackground = false
+                    chatViewModel.cancelGeneration()
+                    backgroundNotifier?.onBackgroundGenerationStopped()
+                    lifecycleRuntime.pauseForBackground()
+                }
                 refreshDiagnostics()
             } else {
+                isContinuingInBackground = false
+                backgroundNotifier?.clearDeliveredNotifications()
                 lifecycleRuntime.resumeFromBackground()
                 modelManagerViewModel.appCameBack()
                 refreshDiagnostics()
+            }
+        }
+    }
+
+    private fun handleReplyDelivered(conversationTitle: String, replyPreview: String) {
+        if (!latestForeground && _uiState.value.preferences.backgroundRepliesEnabled) {
+            isContinuingInBackground = false
+            backgroundNotifier?.onBackgroundReplyDelivered(conversationTitle, replyPreview)
+            scope.launch {
+                lifecycleMutex.withLock {
+                    if (!latestForeground && !chatViewModel.uiState.value.isGenerating) {
+                        lifecycleRuntime.pauseForBackground()
+                        refreshDiagnostics()
+                    }
+                }
             }
         }
     }
@@ -403,11 +440,26 @@ class AppViewModel(
 
     fun completeOnboarding(firstQuestion: String? = null) {
         updatePreferences { it.copy(hasCompletedOnboarding = true) }
-        _uiState.update { it.copy(showOnboarding = false) }
+        val shouldShowTour = !_uiState.value.preferences.hasSeenFeatureTour && firstQuestion.isNullOrBlank()
+        _uiState.update {
+            it.copy(
+                showOnboarding = false,
+                isFeatureTourPresented = shouldShowTour,
+            )
+        }
         val trimmed = firstQuestion?.trim().orEmpty()
         if (trimmed.isNotEmpty()) {
             scope.launch { chatViewModel.sendMessage(trimmed) }
         }
+    }
+
+    fun showFeatureTour() {
+        _uiState.update { it.copy(isSettingsPresented = false, isFeatureTourPresented = true) }
+    }
+
+    fun completeFeatureTour() {
+        updatePreferences { it.copy(hasSeenFeatureTour = true) }
+        _uiState.update { it.copy(isFeatureTourPresented = false) }
     }
 
     private suspend fun stopUsing(model: ModelDescriptor) {

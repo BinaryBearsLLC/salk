@@ -152,6 +152,7 @@ class ChatViewModel(
     private val isOfflineProvider: () -> Boolean = { false },
     private val onWebSearchModeChanged: ((WebSearchPermissionMode) -> Unit)? = null,
     private val onMemoryChanged: (() -> Unit)? = null,
+    private val onReplyDelivered: ((conversationTitle: String, replyPreview: String) -> Unit)? = null,
     private val clipboardCopy: (String) -> Unit = {},
     private val onStatsUpdated: (suspend () -> Unit)? = null,
 ) {
@@ -1121,6 +1122,9 @@ class ChatViewModel(
         reloadConversations()
         refreshContextBudget()
         onStatsUpdated?.invoke()
+        if (hasAnswer && !wasStopped) {
+            onReplyDelivered?.invoke(conversation.title, finalContent)
+        }
         return wasStopped
     }
 

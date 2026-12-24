@@ -77,6 +77,7 @@ import com.binarybears.salk.ui.theme.SalkRadius
 import com.binarybears.salk.ui.theme.SalkSheet
 import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
+import com.binarybears.salk.ui.theme.rememberSalkHaptics
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -438,6 +439,7 @@ private fun OrganizeChatSheet(
     onSave: (projectName: String?, color: ChatTagColor, icon: ChatTagIcon) -> Unit,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     var projectText by remember(conversation.id) { mutableStateOf(conversation.projectName.orEmpty()) }
     var selectedColor by remember(conversation.id) { mutableStateOf(conversation.tagColor) }
     var selectedIcon by remember(conversation.id) { mutableStateOf(conversation.tagIcon) }
@@ -504,7 +506,10 @@ private fun OrganizeChatSheet(
                         ProjectFilterPill(
                             label = suggestion,
                             selected = isChosen,
-                            onClick = { projectText = if (isChosen) "" else suggestion },
+                            onClick = {
+                                haptics.tick()
+                                projectText = if (isChosen) "" else suggestion
+                            },
                         )
                     }
                 }
@@ -531,7 +536,10 @@ private fun OrganizeChatSheet(
                                     color = if (isSelected) c.inkPrimary else c.hairline,
                                     shape = CircleShape,
                                 )
-                                .clickable { selectedColor = option },
+                                .clickable {
+                                    haptics.tick()
+                                    selectedColor = option
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             when {
@@ -576,7 +584,10 @@ private fun OrganizeChatSheet(
                                     color = if (isSelected) activeTint else c.hairline,
                                     shape = CircleShape,
                                 )
-                                .clickable { selectedIcon = option },
+                                .clickable {
+                                    haptics.tick()
+                                    selectedIcon = option
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -599,7 +610,10 @@ private fun OrganizeChatSheet(
                         SalkFilledButton(
                             text = "Clear",
                             style = SalkButtonStyle.OUTLINE,
-                            onClick = { onSave(null, ChatTagColor.NONE, ChatTagIcon.NONE) },
+                            onClick = {
+                                haptics.warning()
+                                onSave(null, ChatTagColor.NONE, ChatTagIcon.NONE)
+                            },
                         )
                     }
                 }
@@ -608,6 +622,7 @@ private fun OrganizeChatSheet(
                         text = "Save",
                         style = SalkButtonStyle.PRIMARY,
                         onClick = {
+                            haptics.confirm()
                             onSave(
                                 projectText.trim().ifEmpty { null },
                                 selectedColor,

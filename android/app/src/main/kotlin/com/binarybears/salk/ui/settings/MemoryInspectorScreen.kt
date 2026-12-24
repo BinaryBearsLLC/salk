@@ -46,6 +46,7 @@ import com.binarybears.salk.ui.theme.SalkIconButton
 import com.binarybears.salk.ui.theme.SalkSpace
 import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
+import com.binarybears.salk.ui.theme.rememberSalkHaptics
 import com.binarybears.salk.viewmodel.AppViewModel
 
 /**
@@ -62,6 +63,7 @@ fun MemoryInspectorScreen(
     modifier: Modifier = Modifier,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val appState by appViewModel.uiState.collectAsState()
     val sections = appState.memorySections
     val totalItems = sections.sumOf { it.items.size }
@@ -158,8 +160,14 @@ fun MemoryInspectorScreen(
                 for (section in sections) {
                     MemorySectionCard(
                         section = section,
-                        onDeleteSection = { appViewModel.deleteMemorySection(section.title) },
-                        onDeleteItem = { itemId -> appViewModel.deleteMemoryItem(itemId) },
+                        onDeleteSection = {
+                            haptics.warning()
+                            appViewModel.deleteMemorySection(section.title)
+                        },
+                        onDeleteItem = { itemId ->
+                            haptics.tap()
+                            appViewModel.deleteMemoryItem(itemId)
+                        },
                     )
                 }
 

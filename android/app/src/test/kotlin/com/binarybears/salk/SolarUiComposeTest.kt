@@ -76,7 +76,10 @@ class SolarUiComposeTest {
             lifecycleRuntime = runtime,
             conversationStore = InMemoryConversationStore(),
             preferencesStore = InMemoryPreferencesStore(
-                AppPreferences(hasCompletedOnboarding = onboardingDone),
+                AppPreferences(
+                    hasCompletedOnboarding = onboardingDone,
+                    hasSeenFeatureTour = onboardingDone,
+                ),
             ),
         )
         runBlocking { app.bootstrap() }
@@ -110,8 +113,10 @@ class SolarUiComposeTest {
         composeRule.onNodeWithText("What Salk downloads").assertIsDisplayed()
         composeRule.onNodeWithText("Done").performClick()
 
-        // Skip onboarding -> lands on main chat empty state
+        // Skip onboarding -> opens Feature Tour once -> skip tour -> lands on main chat empty state
         composeRule.onNodeWithText("Skip for now").performClick()
+        composeRule.onNodeWithText("QUICK TOUR").assertIsDisplayed()
+        composeRule.onNodeWithText("Skip").performClick()
         composeRule.onNodeWithText("Salk isn't on this phone yet").assertIsDisplayed()
     }
 

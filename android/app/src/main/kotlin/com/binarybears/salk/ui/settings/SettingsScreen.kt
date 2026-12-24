@@ -64,6 +64,7 @@ import com.binarybears.salk.ui.theme.SalkSpace
 import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
 import com.binarybears.salk.ui.theme.WhyFreeSheet
+import com.binarybears.salk.ui.theme.rememberSalkHaptics
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -74,9 +75,11 @@ fun SettingsScreen(
     appViewModel: AppViewModel,
     onClose: () -> Unit,
     onOpenModels: () -> Unit,
+    onRequestNotificationPermission: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val scope = rememberCoroutineScope()
     val appState by appViewModel.uiState.collectAsState()
     val modelState by appViewModel.modelManagerViewModel.uiState.collectAsState()
@@ -235,10 +238,29 @@ fun SettingsScreen(
                         onClick = { showPreloadPicker = true },
                     )
                     SalkHairline()
+                    ToggleSettingRow(
+                        title = "Background replies & notifications",
+                        subtitle = "Keep answering when you switch apps and notify locally when ready",
+                        checked = prefs.backgroundRepliesEnabled,
+                        onCheckedChange = { checked ->
+                            appViewModel.updatePreferences { it.copy(backgroundRepliesEnabled = checked) }
+                            if (checked) onRequestNotificationPermission()
+                        },
+                    )
+                    SalkHairline()
                     NavigationSettingRow(
                         title = "Live web search",
                         subtitle = prefs.webSearchMode.displayName,
                         onClick = { showWebSearchPicker = true },
+                    )
+                    SalkHairline()
+                    NavigationSettingRow(
+                        title = "App tour",
+                        subtitle = "Replay the animated guide to Salk's features",
+                        onClick = {
+                            haptics.tap()
+                            appViewModel.showFeatureTour()
+                        },
                     )
                     SalkHairline()
                     NavigationSettingRow(
@@ -254,7 +276,10 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showAdvanced = !showAdvanced }
+                        .clickable {
+                        haptics.tick()
+                        showAdvanced = !showAdvanced
+                    }
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -472,7 +497,10 @@ fun SettingsScreen(
                                     SalkIconButton(
                                         icon = if (isPlayingPreview) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
                                         contentDescription = if (isPlayingPreview) "Stop preview" else "Preview ${voice.firstName}",
-                                        onClick = { appViewModel.previewVoice(voice) },
+                                        onClick = {
+                                            haptics.tap()
+                                            appViewModel.previewVoice(voice)
+                                        },
                                         tint = if (isPlayingPreview) c.accent else c.inkSecondary,
                                         background = if (isPlayingPreview) c.accent.copy(alpha = 0.16f) else c.surfaceSecondary,
                                         size = 36.dp,
@@ -773,10 +801,14 @@ private fun ToggleSettingRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable {
+                haptics.tick()
+                onCheckedChange(!checked)
+            }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -789,7 +821,10 @@ private fun ToggleSettingRow(
         Spacer(modifier = Modifier.width(12.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = { next ->
+                haptics.tick()
+                onCheckedChange(next)
+            },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = c.onAccent,
                 checkedTrackColor = c.accent,
@@ -811,6 +846,7 @@ private fun StepperSettingRow(
     onIncrement: () -> Unit,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -826,7 +862,10 @@ private fun StepperSettingRow(
             SalkIconButton(
                 icon = Icons.Rounded.Remove,
                 contentDescription = "Decrease $title",
-                onClick = onDecrement,
+                onClick = {
+                    haptics.tick()
+                    onDecrement()
+                },
                 enabled = canDecrement,
                 background = c.surfaceSecondary,
                 size = 34.dp,
@@ -835,7 +874,10 @@ private fun StepperSettingRow(
             SalkIconButton(
                 icon = Icons.Rounded.Add,
                 contentDescription = "Increase $title",
-                onClick = onIncrement,
+                onClick = {
+                    haptics.tick()
+                    onIncrement()
+                },
                 enabled = canIncrement,
                 background = c.surfaceSecondary,
                 size = 34.dp,

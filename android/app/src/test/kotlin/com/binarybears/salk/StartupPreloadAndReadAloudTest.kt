@@ -14,6 +14,7 @@ import com.binarybears.salk.core.protocols.TTSRuntime
 import com.binarybears.salk.core.protocols.TTSStreamingSession
 import com.binarybears.salk.persistence.InMemoryConversationStore
 import com.binarybears.salk.persistence.InMemoryPreferencesStore
+import com.binarybears.salk.runtime.BackgroundReplyNotifier
 import com.binarybears.salk.viewmodel.AppViewModel
 import com.binarybears.salk.viewmodel.ChatViewModel
 import kotlinx.coroutines.CompletableDeferred
@@ -254,6 +255,64 @@ class StartupPreloadAndReadAloudTest {
             "SSD-assisted Auto context (${ssdAuto.tokenCount}) should exceed RAM-only (${ramOnlyAuto.tokenCount})",
             ssdAuto.tokenCount > ramOnlyAuto.tokenCount,
         )
+    }
+
+    @Test
+    fun backgroundReplyKeepsGeneratingAndPostsLocalNotificationWhenFinished() = runBlocking {
+        val mock = MockSalkRuntime(
+            preinstalledModels = ModelCatalog.fullPack,
+            scriptedReplyTokens = listOf("Answer ", "finished ", "in ", "background."),
+            tokenDelayMs = 40L,
+        )
+        var startedCount = 0
+        var clearedCount = 0
+        val delivered = mutableListOf<Pair<String, String>>()
+        val fakeNotifier = object : BackgroundReplyNotifier {
+            override fun onBackgroundGenerationStarted() { startedCount += 1 }
+            override fun onBackgroundGenerationStopped() {}
+            override fun onBackgroundReplyDelivered(conversationTitle: String, replyPreview: String) {
+                delivered.add(conversationTitle to replyPreview)
+            }
+            override fun clearDeliveredNotifications() { clearedCount += 1 }
+        }
+
+        val appVm = AppViewModel(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            llmRuntime = mock,
+            sttRuntime = mock,
+            ttsRuntime = mock,
+            downloadRuntime = mock,
+            audioPipeline = mock,
+            lifecycleRuntime = mock,
+            conversationStore = InMemoryConversationStore(),
+            preferencesStore = InMemoryPreferencesStore(
+                AppPreferences(hasCompletedOnboarding = true, hasSeenFeatureTour = true, backgroundRepliesEnabled = true),
+            ),
+            backgroundNotifier = fakeNotifier,
+        )
+
+        val job = launch { appVm.chatViewModel.sendMessage("Finish while I switch apps") }
+        waitUntil { appVm.chatViewModel.uiState.value.isGenerating }
+
+        // App moves to background mid-generation -> keeps running and notifies service
+        appVm.handleAppLifecycle(isForeground = false)
+        assertEquals(1, startedCount)
+        assertEquals(0, mock.generationCancelledCount)
+
+        job.join()
+        assertEquals(1, delivered.size)
+        assertTrue(delivered.single().second.contains("Answer finished in background."))
+
+        // Returning to foreground clears delivered notifications
+        appVm.handleAppLifecycle(isForeground = true)
+        assertEquals(1, clearedCount)
+
+        // Feature tour replay & completion persists cleanly
+        appVm.showFeatureTour()
+        assertTrue(appVm.uiState.value.isFeatureTourPresented)
+        appVm.completeFeatureTour()
+        assertFalse(appVm.uiState.value.isFeatureTourPresented)
+        assertTrue(appVm.uiState.value.preferences.hasSeenFeatureTour)
     }
 
     private suspend fun waitUntil(timeoutMs: Long = 2_000L, predicate: () -> Boolean) {

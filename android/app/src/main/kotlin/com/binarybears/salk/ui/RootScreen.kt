@@ -25,7 +25,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
@@ -50,9 +52,12 @@ import com.binarybears.salk.core.sun.SunMode
 import com.binarybears.salk.core.sun.SunPose
 import com.binarybears.salk.ui.chat.ChatScreen
 import com.binarybears.salk.ui.models.ModelManagerScreen
+import com.binarybears.salk.ui.onboarding.FeatureTourScreen
 import com.binarybears.salk.ui.onboarding.OnboardingScreen
 import com.binarybears.salk.ui.settings.SettingsScreen
 import com.binarybears.salk.ui.sidebar.ConversationSidebar
+import com.binarybears.salk.ui.sidebar.resolveChatTagColor
+import com.binarybears.salk.ui.sidebar.resolveChatTagIcon
 import com.binarybears.salk.ui.theme.MenuGlyph
 import com.binarybears.salk.ui.theme.SalkHairline
 import com.binarybears.salk.ui.theme.SalkIconButton
@@ -62,6 +67,7 @@ import com.binarybears.salk.ui.theme.SalkSpace
 import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
 import com.binarybears.salk.ui.theme.SunView
+import com.binarybears.salk.ui.theme.rememberSalkHaptics
 import com.binarybears.salk.ui.voice.VoiceLoopScreen
 import com.binarybears.salk.viewmodel.AppViewModel
 import com.binarybears.salk.viewmodel.StartupPreloadState
@@ -71,8 +77,10 @@ import kotlinx.coroutines.launch
 fun RootScreen(
     appViewModel: AppViewModel,
     onKeepScreenOnChanged: (Boolean) -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val scope = rememberCoroutineScope()
     val appState by appViewModel.uiState.collectAsState()
     val chatState by appViewModel.chatViewModel.uiState.collectAsState()
@@ -93,12 +101,14 @@ fun RootScreen(
 
     // Back button closes full-screen overlays or drawer gracefully before exiting.
     BackHandler(
-        enabled = appState.isVoiceSheetPresented ||
+        enabled = appState.isFeatureTourPresented ||
+            appState.isVoiceSheetPresented ||
             appState.isModelManagerPresented ||
             appState.isSettingsPresented ||
             drawerState.isOpen,
     ) {
         when {
+            appState.isFeatureTourPresented -> appViewModel.completeFeatureTour()
             appState.isVoiceSheetPresented -> {
                 scope.launch {
                     appViewModel.voiceLoopViewModel.stopSession()
@@ -144,7 +154,10 @@ fun RootScreen(
                         modifier = Modifier
                             .size(SalkSpace.touchTarget)
                             .clip(CircleShape)
-                            .clickable { scope.launch { drawerState.open() } }
+                            .clickable {
+                                haptics.tap()
+                                scope.launch { drawerState.open() }
+                            }
                             .semantics { contentDescription = "Open chat history" },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -152,36 +165,76 @@ fun RootScreen(
                     }
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "Salk",
-                            style = SalkType.sectionTitle.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.inkPrimary,
-                        )
-                        val activeProject = chatState.activeConversation?.projectName
+                        val activeConvo = chatState.activeConversation
+                        val activeTagColor = activeConvo?.let { resolveChatTagColor(it.tagColor, c.isDark) }
+                        val activeTagIcon = activeConvo?.let { resolveChatTagIcon(it.tagIcon) }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (activeTagIcon != null) {
+                                Icon(
+                                    imageVector = activeTagIcon,
+                                    contentDescription = activeConvo.tagIcon.displayName,
+                                    tint = activeTagColor ?: c.inkSecondary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            } else if (activeTagColor != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(activeTagColor),
+                                )
+                            }
+                            Text(
+                                text = "Salk",
+                                style = SalkType.sectionTitle.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.inkPrimary,
+                            )
+                        }
+
+                        val activeProject = activeConvo?.projectName
+                        val showDiskIcon = appState.diagnostics.isDiskAssistedMemory ||
+                            (appState.preferences.diskAssistedContext &&
+                                (appState.diagnostics.activeContextTokens ?: 0) > 8192)
                         val subtitle = when {
                             appState.startupPreload.isRunning -> "Warming up…"
-                            appState.isOffline && appState.diagnostics.isDiskAssistedMemory -> "Offline · Disk assist"
                             appState.isOffline -> "Offline · On this phone"
-                            !activeProject.isNullOrBlank() && appState.diagnostics.isDiskAssistedMemory -> "$activeProject · Disk assist"
                             !activeProject.isNullOrBlank() -> "$activeProject · On this phone"
-                            appState.diagnostics.isDiskAssistedMemory -> "On this phone · Disk assist"
                             else -> "On this phone"
                         }
-                        Text(
-                            text = subtitle,
-                            style = SalkType.caption,
-                            color = when {
-                                appState.startupPreload.isRunning -> c.warning
-                                appState.isOffline -> c.accent
-                                else -> c.inkTertiary
-                            },
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = subtitle,
+                                style = SalkType.caption,
+                                color = when {
+                                    appState.startupPreload.isRunning -> c.warning
+                                    appState.isOffline -> c.accent
+                                    else -> c.inkTertiary
+                                },
+                            )
+                            if (showDiskIcon && !appState.startupPreload.isRunning) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Storage,
+                                    contentDescription = "Disk-assisted memory active",
+                                    tint = c.inkTertiary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
                     }
 
                     SalkIconButton(
                         icon = Icons.Rounded.Edit,
                         contentDescription = "New chat",
-                        onClick = { appViewModel.chatViewModel.createNewConversation() },
+                        onClick = {
+                            haptics.tap()
+                            appViewModel.chatViewModel.createNewConversation()
+                        },
                         tint = c.inkPrimary,
                         size = SalkSpace.touchTarget,
                         iconSize = 20.dp,
@@ -212,6 +265,7 @@ fun RootScreen(
                     appViewModel = appViewModel,
                     onClose = { appViewModel.setSettingsPresented(false) },
                     onOpenModels = { appViewModel.setModelManagerPresented(true) },
+                    onRequestNotificationPermission = onRequestNotificationPermission,
                 )
             }
         }
@@ -232,6 +286,24 @@ fun RootScreen(
                 VoiceLoopScreen(
                     appViewModel = appViewModel,
                     onClose = { appViewModel.setVoiceSheetPresented(false) },
+                )
+            }
+        }
+
+        // Interactive animated Feature Tour (auto-shown once, replayable from Settings)
+        AnimatedVisibility(
+            visible = appState.isFeatureTourPresented && !appState.startupPreload.showSplashOverlay,
+            enter = fadeIn(animationSpec = tween(260)),
+            exit = fadeOut(animationSpec = tween(260)),
+        ) {
+            OverlayTouchBlocker {
+                FeatureTourScreen(
+                    onFinish = {
+                        appViewModel.completeFeatureTour()
+                        if (appState.preferences.backgroundRepliesEnabled) {
+                            onRequestNotificationPermission()
+                        }
+                    },
                 )
             }
         }

@@ -45,6 +45,7 @@ import com.binarybears.salk.ui.theme.SalkSpace
 import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
 import com.binarybears.salk.ui.theme.SunView
+import com.binarybears.salk.ui.theme.rememberSalkHaptics
 
 @Composable
 fun ComposerBar(
@@ -68,6 +69,7 @@ fun ComposerBar(
     modifier: Modifier = Modifier,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val shape = RoundedCornerShape(SalkRadius.composer)
 
     Box(
@@ -135,7 +137,10 @@ fun ComposerBar(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(SalkRadius.pill))
                                     .background(if (enableThinking) c.accent.copy(alpha = 0.16f) else c.surfaceSecondary)
-                                    .clickable(onClick = onToggleThinking)
+                                    .clickable {
+                                        haptics.tick()
+                                        onToggleThinking()
+                                    }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -179,7 +184,10 @@ fun ComposerBar(
                             SalkIconButton(
                                 icon = Icons.Rounded.Mic,
                                 contentDescription = "Dictate",
-                                onClick = onStartDictation,
+                                onClick = {
+                                    haptics.tap()
+                                    onStartDictation()
+                                },
                                 tint = c.inkSecondary,
                                 size = 38.dp,
                                 iconSize = 20.dp,
@@ -192,7 +200,10 @@ fun ComposerBar(
                                 SalkIconButton(
                                     icon = Icons.Rounded.Stop,
                                     contentDescription = "Stop",
-                                    onClick = onStop,
+                                    onClick = {
+                                        haptics.warning()
+                                        onStop()
+                                    },
                                     tint = c.onInk,
                                     background = c.inkPrimary,
                                     size = 38.dp,
@@ -203,7 +214,10 @@ fun ComposerBar(
                                 SalkIconButton(
                                     icon = Icons.Rounded.ArrowUpward,
                                     contentDescription = "Send",
-                                    onClick = onSend,
+                                    onClick = {
+                                        haptics.confirm()
+                                        onSend()
+                                    },
                                     tint = c.onInk,
                                     background = c.inkPrimary,
                                     size = 38.dp,
@@ -215,7 +229,10 @@ fun ComposerBar(
                                 SalkIconButton(
                                     icon = Icons.Rounded.GraphicEq,
                                     contentDescription = "Talk to Salk",
-                                    onClick = onOpenVoiceLoop,
+                                    onClick = {
+                                        haptics.tap()
+                                        onOpenVoiceLoop()
+                                    },
                                     tint = c.onInk,
                                     background = c.inkPrimary,
                                     size = 38.dp,
@@ -238,6 +255,7 @@ private fun DictationBar(
     onDone: () -> Unit,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val shape = RoundedCornerShape(SalkRadius.composer)
     Row(
         modifier = Modifier

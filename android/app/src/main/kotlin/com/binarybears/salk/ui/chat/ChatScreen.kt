@@ -73,6 +73,7 @@ import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
 import com.binarybears.salk.ui.theme.SunView
 import com.binarybears.salk.ui.theme.rememberReduceMotion
+import com.binarybears.salk.ui.theme.rememberSalkHaptics
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -84,6 +85,7 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -179,8 +181,12 @@ fun ChatScreen(
                                 speakingBlockID = chatState.speakingBlockID,
                                 isCopied = chatState.copiedMessageID == turn.id,
                                 showsSpeed = appState.preferences.showsSpeed,
-                                onCopy = { appViewModel.chatViewModel.copyMessage(turn) },
+                                onCopy = {
+                                    haptics.confirm()
+                                    appViewModel.chatViewModel.copyMessage(turn)
+                                },
                                 onToggleReadAloud = {
+                                    haptics.tap()
                                     if (!modelState.hasInstalledTTSModel) {
                                         showVoiceDownloadSheet = true
                                     } else {
@@ -188,6 +194,7 @@ fun ChatScreen(
                                     }
                                 },
                                 onRegenerate = {
+                                    haptics.tap()
                                     scope.launch { appViewModel.chatViewModel.regenerateLastResponse() }
                                 },
                             )
@@ -514,6 +521,7 @@ private fun EmptyChatState(
     onSelectStarter: (String) -> Unit,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val reduceMotion = rememberReduceMotion()
     val shuffledPool = remember(conversationKey) { StarterPrompts.all.shuffled(Random(System.nanoTime())) }
     var rotationIndex by remember(conversationKey) { mutableIntStateOf(0) }
@@ -581,7 +589,10 @@ private fun EmptyChatState(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelectStarter(prompt) }
+                                .clickable {
+                                    haptics.tap()
+                                    onSelectStarter(prompt)
+                                }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -610,7 +621,10 @@ private fun EmptyChatState(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(SalkRadius.pill))
-                    .clickable { rotationIndex = (rotationIndex + 3) % shuffledPool.size }
+                    .clickable {
+                        haptics.tick()
+                        rotationIndex = (rotationIndex + 3) % shuffledPool.size
+                    }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -638,6 +652,7 @@ private fun VoiceDownloadSheet(
     onReadyToTalk: () -> Unit,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val scope = rememberCoroutineScope()
     val modelState by appViewModel.modelManagerViewModel.uiState.collectAsState()
     val voiceModels = ModelCatalog.voicePack

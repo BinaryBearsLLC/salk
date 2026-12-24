@@ -8,6 +8,9 @@
     <!-- Microphone is used exclusively for on-device Parakeet speech-to-text. Audio never leaves this phone. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Optional local notifications when an on-device reply finishes while Salk is in the background. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <uses-feature
         android:name="android.hardware.microphone"
@@ -36,5 +39,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Short foreground service allowing an in-flight on-device reply to finish cleanly in background. -->
+        <service
+            android:name=".runtime.SalkBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
     </application>
 </manifest>

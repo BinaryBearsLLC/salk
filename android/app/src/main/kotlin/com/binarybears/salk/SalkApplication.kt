@@ -13,6 +13,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.binarybears.salk.persistence.SalkPreferencesStore
 import com.binarybears.salk.persistence.SqliteConversationStore
+import com.binarybears.salk.runtime.AndroidBackgroundReplyNotifier
 import com.binarybears.salk.runtime.SalkRuntimeContainer
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +63,7 @@ class SalkApplication : Application() {
 
         val conversationStore = SqliteConversationStore(this)
         val preferencesStore = SalkPreferencesStore(this)
+        val backgroundNotifier = AndroidBackgroundReplyNotifier(this)
         val physicalMem = container.memoryObserver.currentPhysicalMemoryBytes()
 
         val viewModel = AppViewModel(
@@ -75,6 +77,7 @@ class SalkApplication : Application() {
             webSearchRuntime = container.webSearch,
             conversationStore = conversationStore,
             preferencesStore = preferencesStore,
+            backgroundNotifier = backgroundNotifier,
             physicalMemoryBytes = physicalMem,
             clipboardCopy = { text -> copyToClipboard(text) },
         )
