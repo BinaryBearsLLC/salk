@@ -79,6 +79,7 @@ fun SettingsScreen(
     val prefs = appState.preferences
 
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showMemoryInspector by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
     var showWebSearchPicker by remember { mutableStateOf(false) }
     var showContextPicker by remember { mutableStateOf(false) }
@@ -91,6 +92,15 @@ fun SettingsScreen(
         DiagnosticsScreen(
             appViewModel = appViewModel,
             onBack = { showDiagnostics = false },
+            modifier = modifier,
+        )
+        return
+    }
+
+    if (showMemoryInspector) {
+        MemoryInspectorScreen(
+            appViewModel = appViewModel,
+            onBack = { showMemoryInspector = false },
             modifier = modifier,
         )
         return
@@ -177,6 +187,28 @@ fun SettingsScreen(
                         onCheckedChange = { checked ->
                             appViewModel.updatePreferences { it.copy(autoTrimContext = checked) }
                         },
+                    )
+                    SalkHairline()
+                    ToggleSettingRow(
+                        title = "Personal memory",
+                        subtitle = "Remember lasting details about you across chats on this phone",
+                        checked = prefs.enableUserMemory,
+                        onCheckedChange = { checked ->
+                            appViewModel.updatePreferences { it.copy(enableUserMemory = checked) }
+                        },
+                    )
+                    SalkHairline()
+                    val sectionCount = appState.memorySections.size
+                    val itemCount = appState.memorySections.sumOf { it.items.size }
+                    val memorySummary = if (itemCount == 0) {
+                        "Nothing remembered yet"
+                    } else {
+                        "$sectionCount ${if (sectionCount == 1) "section" else "sections"} · $itemCount ${if (itemCount == 1) "memory" else "memories"}"
+                    }
+                    NavigationSettingRow(
+                        title = "Inspect memory",
+                        subtitle = memorySummary,
+                        onClick = { showMemoryInspector = true },
                     )
                     SalkHairline()
                     NavigationSettingRow(

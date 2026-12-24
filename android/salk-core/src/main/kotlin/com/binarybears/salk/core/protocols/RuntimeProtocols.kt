@@ -144,6 +144,12 @@ interface WebSearchRuntime {
     suspend fun search(query: String, maxResults: Int = 5): WebSearchResponse
 }
 
+sealed class SaveMemoryToolOutcome {
+    data class Saved(val section: String, val fact: String) : SaveMemoryToolOutcome()
+    data object Disabled : SaveMemoryToolOutcome()
+    data class Failed(val reason: String) : SaveMemoryToolOutcome()
+}
+
 data class LLMGenerationRequest(
     val conversationID: String,
     val modelID: String,
@@ -157,6 +163,8 @@ data class LLMGenerationRequest(
     val contextSize: Int = ContextWindowPreset.STANDARD_8K.tokenCount,
     val enableWebSearch: Boolean = false,
     val webSearchHandler: (suspend (query: String) -> WebSearchToolOutcome)? = null,
+    val enableUserMemory: Boolean = false,
+    val saveMemoryHandler: (suspend (section: String, fact: String) -> SaveMemoryToolOutcome)? = null,
 )
 
 sealed class LLMStreamEvent {
@@ -481,6 +489,7 @@ class MockSalkRuntime(
     var simulatedMicrophoneGranted: Boolean = true,
     var simulateTurboQuantFallback: Boolean = true,
     var scriptedWebSearchQuery: String? = null,
+    var scriptedMemorySave: Pair<String, String>? = null,
     var simulatedFailureError: SalkRuntimeError? = null,
 ) : LLMRuntime, STTRuntime, TTSRuntime, ModelDownloadRuntime, AudioPipeline, RuntimeLifecycle {
 
@@ -508,6 +517,7 @@ class MockSalkRuntime(
         private set
     val completionRequests: MutableList<LLMGenerationRequest> = mutableListOf()
     val webSearchOutcomes: MutableList<WebSearchToolOutcome> = mutableListOf()
+    val savedMemoryOutcomes: MutableList<SaveMemoryToolOutcome> = mutableListOf()
     val clearedConversationKVCaches: MutableList<String> = mutableListOf()
     var autoKVCacheClearCount: Int = 0
         private set
@@ -711,6 +721,14 @@ class MockSalkRuntime(
             emit(LLMStreamEvent.ToolStatus("Requesting web search…"))
             val outcome = request.webSearchHandler.invoke(scriptedQuery)
             mutex.withLock { webSearchOutcomes.add(outcome) }
+            emit(LLMStreamEvent.ToolStatus(null))
+        }
+
+        val scriptedMem = scriptedMemorySave
+        if (request.enableUserMemory && request.saveMemoryHandler != null && scriptedMem != null) {
+            emit(LLMStreamEvent.ToolStatus("Saving to memory…"))
+            val outcome = request.saveMemoryHandler.invoke(scriptedMem.first, scriptedMem.second)
+            mutex.withLock { savedMemoryOutcomes.add(outcome) }
             emit(LLMStreamEvent.ToolStatus(null))
         }
 

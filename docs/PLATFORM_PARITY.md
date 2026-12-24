@@ -61,6 +61,7 @@
 | Streaming Markdown (headings, lists, blockquotes, fenced code, copy) | Yes (`StreamingMarkdownView.swift`, `CodeBlockView.swift`) | Yes (`StreamingMarkdown.kt`, `CodeBlock.kt`) | **Synced** | Both use zero-dep incremental `StreamingMarkdownParser`. |
 | Aligned Markdown tables & wrapping message action bar | Table rendering in `StreamingMarkdownView.swift` | Column-aligned horizontal-scroll tables (`StreamingMarkdown.kt`) + `FlowRow` action bar preventing `tok/s` label wrapping (`MessageRow.kt`) + auto-scroll tracking long streaming answers (`ChatScreen.kt`) | **Android ahead** | Verify table alignment and action-bar wrapping on compact iPhone widths. |
 | **Opt-in Live Web Search tool call (`web_search`)** | Not yet implemented | Native QVAC `orchestrate` + `QvacTool("web_search")` (`toolDialect = "qwen35"`), zero-API-key HTTPS `WebSearchService` (DuckDuckGo HTML → Instant Answer → Wikipedia fallbacks), **persistent 3-mode permission policy** (`Ask each time` / `Always allow` / `Off (strictly offline)`), confirmation pop-up (`Allow once` / `Always allow` / `Keep offline`), Settings picker, Diagnostics row, automatic offline bypass (`ChatViewModel.kt`, `QvacLLMService.kt`, `WebSearchService.kt`, `ChatScreen.kt`, `SettingsScreen.kt`) | **Android ahead** | High-priority item in Manual Alignment Queue (`Android → iOS`). |
+| **Section-organized Local Personal Memory (`remember_fact` + Inspect memory)** | Not yet implemented | 100% local SQLite `user_memory` table (`salk_local.db` v2), native `QvacTool("remember_fact")` so the LLM automatically creates sections & durable facts across chats and voice mode, read/delete-only **Inspect memory** UI (`MemoryInspectorScreen.kt`) to delete individual items, entire sections, or clear all memory (no manual text editing), Settings toggle + Diagnostics row | **Android ahead** | High-priority item in Manual Alignment Queue (`Android → iOS`). |
 
 ---
 
@@ -122,6 +123,11 @@ Use these checklists when manually syncing features between platforms. Move item
   - Implement zero-API-key HTTPS `WebSearchService.swift` (DuckDuckGo HTML → Instant Answer → Wikipedia fallbacks, zero cookies/history).
   - Wire QVAC `completion.orchestrate` + `QvacTool("web_search")` (`toolDialect: "qwen35"`) in `App/Runtime/QvacLLMService.swift`.
   - Add confirmation pop-up (*Allow once* / *Always allow* / *Keep offline*) in `ChatView.swift`, persistent picker in `SettingsView.swift`, and status row in `DiagnosticsView.swift`.
+- [ ] **Section-Organized Local Personal Memory (`remember_fact` + Inspect memory)**:
+  - Add `UserMemoryItem`, `UserMemorySection`, `UserMemoryFormatter`, `SaveMemoryToolOutcome`, and `AppPreferences.enableUserMemory` in `Packages/SalkCore`.
+  - Persist local user memory records in SwiftData (`cloudKitDatabase: .none`) with section-level and item-level deletion (`deleteMemoryItem`, `deleteMemorySection`, `deleteAllMemory`).
+  - Register the strictly local `QvacTool("remember_fact")` alongside `web_search` in `QvacLLMService.swift` and inject formatted memory sections into Chat + Voice system prompts.
+  - Build read/delete-only `MemoryInspectorView.swift` (*Inspect memory*) accessible from `SettingsView.swift` plus a `Personal memory` toggle and `DiagnosticsView.swift` status row.
 - [ ] **RAM-Aware `Auto` Context Window & Saturation Fallback Ladder**:
   - Support `contextWindowTokens = 0` (`Auto`) in `MemoryBudgetGuard.swift` based on available/physical RAM, with automatic step-down (`32K → 16K → 8K → 4K → 2K`) on load pressure and synced `ConversationCompactor` budget.
   - Expose `Auto` + manual sizes in `SettingsView.swift` and show effective vs requested context in `DiagnosticsView.swift`.
@@ -147,3 +153,4 @@ Use these checklists when manually syncing features between platforms. Move item
 | Date | Platform | Summary of Change |
 | :--- | :---: | :--- |
 | Initial baseline | Both | Created living parity tracker covering iOS `main` and Android `feat/android` (QVAC SDK `0.28.0`), capturing Android's RAM-aware `Auto` context sizing, Disk-assisted memory indicator, breath-tolerant STT debounce, Supertonic 3 TTS fix, VPN offline fix, and opt-in `web_search` tool calling with persistent permissions. |
+| Personal Memory | Android | Added section-organized 100% local Personal Memory (`remember_fact` tool call, SQLite `user_memory` table, cross-chat & voice prompt injection, and read/delete-only **Inspect memory** UI with per-section and per-item deletion). Logged in `Android → iOS` queue. |

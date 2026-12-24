@@ -442,11 +442,17 @@ class VoiceLoopViewModel(
         llmTurnJob = scope.launch {
             try {
                 val context = conversationContextProvider()
+                val baseVoicePrompt = ConversationCompactor.systemPrompt(prefs.voiceSystemPrompt, context.memory)
+                val fullVoicePrompt = if (!context.userMemoryPrompt.isNullOrBlank()) {
+                    "$baseVoicePrompt\n\n${context.userMemoryPrompt}"
+                } else {
+                    baseVoicePrompt
+                }
                 val request = LLMGenerationRequest(
                     conversationID = context.conversationID,
                     modelID = chatModel.id,
                     messages = context.history + userTurn,
-                    systemPrompt = ConversationCompactor.systemPrompt(prefs.voiceSystemPrompt, context.memory),
+                    systemPrompt = fullVoicePrompt,
                     maxTokens = minOf(prefs.maxResponseTokens, 768),
                     temperature = prefs.temperature,
                     topP = prefs.topP,

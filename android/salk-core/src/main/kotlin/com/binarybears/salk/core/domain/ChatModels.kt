@@ -102,6 +102,95 @@ enum class SupertonicVoice(
 }
 
 /** Persistent user policy for opt-in live web search tool calls from the on-device LLM. */
+/**
+ * A single durable fact remembered locally about the user, grouped into an LLM-created section.
+ * Stored strictly on-device; users inspect sections and can delete individual facts or whole sections.
+ */
+@Serializable
+data class UserMemoryItem(
+    val id: String = UUID.randomUUID().toString(),
+    val section: String,
+    val fact: String,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+/** Grouped section of remembered user facts displayed in the Memory Inspector. */
+@Serializable
+data class UserMemorySection(
+    val title: String,
+    val items: List<UserMemoryItem>,
+) {
+    val latestUpdatedAtEpochMs: Long
+        get() = items.maxOfOrNull { it.updatedAtEpochMs } ?: 0L
+}
+
+/** Grouping and system-prompt formatting helpers for strictly local user memory. */
+object UserMemoryFormatter {
+    const val MAX_SECTION_CHARS = 48
+    const val MAX_FACT_CHARS = 220
+    const val MAX_PROMPT_ITEMS = 40
+    const val MAX_PROMPT_CHARS = 2400
+
+    fun normalizeSection(raw: String): String =
+        raw.trim()
+            .replace(Regex("\\s+"), " ")
+            .trim('[', ']', ':', '-', '"', '\'')
+            .take(MAX_SECTION_CHARS)
+            .ifEmpty { "General" }
+
+    fun normalizeFact(raw: String): String =
+        raw.trim()
+            .replace(Regex("\\s+"), " ")
+            .removePrefix("- ")
+            .removePrefix("• ")
+            .take(MAX_FACT_CHARS)
+
+    /** Groups items by case-insensitive section title, newest section & newest facts first. */
+    fun groupBySection(items: List<UserMemoryItem>): List<UserMemorySection> {
+        if (items.isEmpty()) return emptyList()
+        val buckets = LinkedHashMap<String, MutableList<UserMemoryItem>>()
+        val sorted = items.sortedByDescending { it.updatedAtEpochMs }
+        for (item in sorted) {
+            val key = normalizeSection(item.section).lowercase(Locale.ROOT)
+            buckets.getOrPut(key) { mutableListOf() }.add(item)
+        }
+        return buckets.values
+            .map { group ->
+                val canonicalTitle = normalizeSection(group.first().section)
+                UserMemorySection(
+                    title = canonicalTitle,
+                    items = group.sortedByDescending { it.updatedAtEpochMs },
+                )
+            }
+            .sortedByDescending { it.latestUpdatedAtEpochMs }
+    }
+
+    /** Formats remembered sections into a compact prompt block within a safe character budget. */
+    fun formatForSystemPrompt(items: List<UserMemoryItem>): String? {
+        val sections = groupBySection(items)
+        if (sections.isEmpty()) return null
+
+        val sb = StringBuilder()
+        sb.append("Saved personal memory about the user (100% local on this phone; apply naturally without awkwardly repeating it):\n")
+        var itemCount = 0
+        for (section in sections) {
+            if (itemCount >= MAX_PROMPT_ITEMS || sb.length >= MAX_PROMPT_CHARS) break
+            val header = "[${section.title}]\n"
+            if (sb.length + header.length > MAX_PROMPT_CHARS) break
+            sb.append(header)
+            for (item in section.items) {
+                if (itemCount >= MAX_PROMPT_ITEMS) break
+                val line = "- ${normalizeFact(item.fact)}\n"
+                if (sb.length + line.length > MAX_PROMPT_CHARS) break
+                sb.append(line)
+                itemCount += 1
+            }
+        }
+        return if (itemCount > 0) sb.toString().trimEnd() else null
+    }
+}
+
 @Serializable
 enum class WebSearchPermissionMode(
     val displayName: String,
@@ -146,6 +235,8 @@ data class AppPreferences(
     val autoTrimContext: Boolean = true,
     /** Persistent policy for opt-in live web search tool calls. */
     val webSearchMode: WebSearchPermissionMode = WebSearchPermissionMode.ASK,
+    /** Remember durable user facts locally across chats, organized into inspectable sections. */
+    val enableUserMemory: Boolean = true,
     /** Show how fast each answer was written. */
     val showsSpeed: Boolean = false,
     /** Downloads the person asked for that haven't finished yet. They carry on by themselves. */

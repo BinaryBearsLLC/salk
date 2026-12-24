@@ -4,6 +4,7 @@ import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.GenerationStats
 import com.binarybears.salk.core.domain.MessageRole
+import com.binarybears.salk.core.domain.UserMemoryFormatter
 import com.binarybears.salk.core.domain.WebSearchPermissionMode
 import com.binarybears.salk.core.memory.CompactionPlan
 import com.binarybears.salk.core.memory.ContextBudgetStatus
@@ -16,6 +17,7 @@ import com.binarybears.salk.core.protocols.LLMRuntime
 import com.binarybears.salk.core.protocols.LLMStreamEvent
 import com.binarybears.salk.core.protocols.ModelDownloadRuntime
 import com.binarybears.salk.core.protocols.SalkRuntimeError
+import com.binarybears.salk.core.protocols.SaveMemoryToolOutcome
 import com.binarybears.salk.core.protocols.TTSAudioChunk
 import com.binarybears.salk.core.protocols.TTSRuntime
 import com.binarybears.salk.core.protocols.WebSearchRuntime
@@ -43,6 +45,7 @@ data class VoiceConversationContext(
     val conversationID: String,
     val history: List<ChatTurn>,
     val memory: ConversationMemory = ConversationMemory.full,
+    val userMemoryPrompt: String? = null,
 )
 
 /** Pending opt-in confirmation shown to the user before Salk queries the internet. */
@@ -129,6 +132,7 @@ class ChatViewModel(
     private val webSearchRuntime: WebSearchRuntime? = null,
     private val isOfflineProvider: () -> Boolean = { false },
     private val onWebSearchModeChanged: ((WebSearchPermissionMode) -> Unit)? = null,
+    private val onMemoryChanged: (() -> Unit)? = null,
     private val clipboardCopy: (String) -> Unit = {},
     private val onStatsUpdated: (suspend () -> Unit)? = null,
 ) {
@@ -329,10 +333,17 @@ class ChatViewModel(
         }
         val convo = ensureActiveConversation()
         val latest = _uiState.value
+        val prefs = preferencesProvider()
+        val userMemoryPrompt = if (prefs.enableUserMemory) {
+            UserMemoryFormatter.formatForSystemPrompt(store.fetchMemoryItems())
+        } else {
+            null
+        }
         return VoiceConversationContext(
             conversationID = convo?.id ?: UUID.randomUUID().toString(),
             history = ConversationCompactor.rememberedTurns(latest.messages, latest.memory),
             memory = latest.memory,
+            userMemoryPrompt = userMemoryPrompt,
         )
     }
 
@@ -481,6 +492,25 @@ class ChatViewModel(
             WebSearchToolOutcome.Failed(error.message ?: "Web search failed.")
         } finally {
             _uiState.update { it.copy(activeToolStatus = null) }
+        }
+    }
+
+    private fun handleSaveMemoryToolCall(section: String, fact: String): SaveMemoryToolOutcome {
+        if (!preferencesProvider().enableUserMemory) {
+            return SaveMemoryToolOutcome.Disabled
+        }
+        val cleanSection = UserMemoryFormatter.normalizeSection(section)
+        val cleanFact = UserMemoryFormatter.normalizeFact(fact)
+        if (cleanFact.isEmpty()) {
+            return SaveMemoryToolOutcome.Failed("Memory fact must not be empty.")
+        }
+        return try {
+            val saved = store.upsertMemoryItem(section = cleanSection, fact = cleanFact)
+            _uiState.update { it.copy(activeToolStatus = "Saved to memory · ${saved.section}") }
+            onMemoryChanged?.invoke()
+            SaveMemoryToolOutcome.Saved(section = saved.section, fact = saved.fact)
+        } catch (error: Throwable) {
+            SaveMemoryToolOutcome.Failed(error.message ?: "Unable to save memory locally.")
         }
     }
 
@@ -837,14 +867,31 @@ class ChatViewModel(
 
             val latest = _uiState.value
             val enableWebSearch = prefs.webSearchMode != WebSearchPermissionMode.OFF && webSearchRuntime != null
+            val enableUserMemory = prefs.enableUserMemory
             val baseSystemPrompt = systemPrompt(conversation, prefs, latest.memory)
-            val resolvedSystemPrompt = if (enableWebSearch) {
-                "$baseSystemPrompt\n\nToday's date is ${LocalDate.now()}. " +
-                    "You have an optional `web_search` tool for live or real-time information (such as current weather, news, prices, or recent events). " +
-                    "Only invoke `web_search` when current internet data is needed; for everything else, answer directly offline. " +
-                    "Always run a fresh `web_search` whenever the user asks about a different topic, location, date, or live metric instead of reusing earlier search results."
+            val savedMemoryBlock = if (enableUserMemory) {
+                UserMemoryFormatter.formatForSystemPrompt(store.fetchMemoryItems())
             } else {
-                baseSystemPrompt
+                null
+            }
+            val resolvedSystemPrompt = buildString {
+                append(baseSystemPrompt)
+                if (!savedMemoryBlock.isNullOrBlank()) {
+                    append("\n\n")
+                    append(savedMemoryBlock)
+                }
+                if (enableWebSearch) {
+                    append("\n\nToday's date is ")
+                    append(LocalDate.now())
+                    append(". You have an optional `web_search` tool for live or real-time information (such as current weather, news, prices, or recent events). ")
+                    append("Only invoke `web_search` when current internet data is needed; for everything else, answer directly offline. ")
+                    append("Always run a fresh `web_search` whenever the user asks about a different topic, location, date, or live metric instead of reusing earlier search results.")
+                }
+                if (enableUserMemory) {
+                    append("\n\nYou also have a strictly local on-device `remember_fact` tool. ")
+                    append("When the user shares durable personal information, preferences, or ongoing projects—or explicitly asks you to remember something—call `remember_fact` with a short `section` title (e.g. Profile, Preferences, Work, Projects, Interests, Goals) and a concise `fact`. ")
+                    append("Never save temporary one-off questions.")
+                }
             }
             var turnWebSearchApprovedOnce = false
             val request = LLMGenerationRequest(
@@ -871,6 +918,12 @@ class ChatViewModel(
                             markTurnApproved = { turnWebSearchApprovedOnce = true },
                         )
                     }
+                } else {
+                    null
+                },
+                enableUserMemory = enableUserMemory,
+                saveMemoryHandler = if (enableUserMemory) {
+                    { section, fact -> handleSaveMemoryToolCall(section, fact) }
                 } else {
                     null
                 },

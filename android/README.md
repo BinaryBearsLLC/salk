@@ -62,6 +62,7 @@ adb logcat -v time | grep -iE "salk|qvac|bare|llama|opencl|vulkan|AndroidRuntime
 - **Offline Chat & Reasoning**: With Airplane Mode still enabled, send a message, toggle **Think longer**, verify streaming Markdown/code blocks/tables, Copy, and **Read aloud** with paragraph highlighting.
 - **Voice & Dictation**: Test Push-to-Talk microphone dictation and the full-screen Hands-Free Voice Loop (including tapping the sun for instant barge-in and toggling speaker/mic mute).
 - **Opt-In Live Web Search**: Ask a real-time question while online to trigger the `web_search` confirmation pop-up (*Allow once*, *Always allow*, or *Keep offline*), verify persistent mode control in *Settings → Live web search*, and verify zero network requests when offline or set to *Off*.
+- **Local Personal Memory**: Ask Salk to remember personal preferences or projects, verify the strictly local `remember_fact` tool saves them into sections without network access, open *Settings → Inspect memory* to verify section/item deletion, and confirm recall in a new chat.
 - **Diagnostics & Privacy**: Open *Settings → Advanced → Diagnostics* to confirm `:qvac_worker` status, active LLM backend (OpenCL/CPU), KV cache format, RAM profile, Disk-assisted status, Live web search mode, and decode speed (`tok/s`).
 
 ## Cross-Platform Parity

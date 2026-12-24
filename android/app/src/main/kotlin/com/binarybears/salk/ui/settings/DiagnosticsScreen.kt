@@ -104,6 +104,19 @@ fun DiagnosticsScreen(
                         appState.preferences.webSearchMode.displayName,
                     )
                     SalkHairline()
+                    val memSections = appState.memorySections.size
+                    val memItems = appState.memorySections.sumOf { it.items.size }
+                    DiagnosticRow(
+                        "Personal memory",
+                        if (!appState.preferences.enableUserMemory) {
+                            "Off"
+                        } else if (memItems == 0) {
+                            "On (empty · local SQLite)"
+                        } else {
+                            "On · $memSections ${if (memSections == 1) "section" else "sections"} ($memItems items)"
+                        },
+                    )
+                    SalkHairline()
                     DiagnosticRow("Analytics & telemetry", "None")
                     SalkHairline()
                     DiagnosticRow("Cloud backup", "Disabled (allowBackup=false)")

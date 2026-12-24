@@ -11,6 +11,8 @@ import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.ConversationSummary
 import com.binarybears.salk.core.domain.GenerationStats
 import com.binarybears.salk.core.domain.MessageRole
+import com.binarybears.salk.core.domain.UserMemoryFormatter
+import com.binarybears.salk.core.domain.UserMemoryItem
 import com.binarybears.salk.core.memory.ConversationMemory
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -136,6 +138,13 @@ interface ConversationStore {
     fun removeMessages(ids: Set<String>, conversationId: String)
     fun deleteConversation(conversationId: String): String
     fun deleteAllConversations(): List<String>
+
+    // Personal on-device user memory (section-organized facts created by the LLM)
+    fun fetchMemoryItems(): List<UserMemoryItem>
+    fun upsertMemoryItem(section: String, fact: String): UserMemoryItem
+    fun deleteMemoryItem(id: String)
+    fun deleteMemorySection(section: String)
+    fun deleteAllMemory()
 }
 
 /**
@@ -378,6 +387,87 @@ class SqliteConversationStore(context: Context, dbName: String = DB_NAME) : Conv
         return result
     }
 
+    @Synchronized
+    override fun fetchMemoryItems(): List<UserMemoryItem> {
+        val db = helper.readableDatabase
+        val items = ArrayList<UserMemoryItem>()
+        db.rawQuery(
+            "SELECT id, section, fact, created_at, updated_at FROM $TABLE_USER_MEMORY ORDER BY updated_at DESC",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                items.add(
+                    UserMemoryItem(
+                        id = cursor.getString(0),
+                        section = cursor.getString(1),
+                        fact = cursor.getString(2),
+                        createdAtEpochMs = cursor.getLong(3),
+                        updatedAtEpochMs = cursor.getLong(4),
+                    ),
+                )
+            }
+        }
+        return items
+    }
+
+    @Synchronized
+    override fun upsertMemoryItem(section: String, fact: String): UserMemoryItem {
+        val cleanSection = UserMemoryFormatter.normalizeSection(section)
+        val cleanFact = UserMemoryFormatter.normalizeFact(fact)
+        require(cleanFact.isNotEmpty()) { "Memory fact must not be blank" }
+
+        val db = helper.writableDatabase
+        val now = System.currentTimeMillis()
+        // Deduplicate case-insensitively within the same section.
+        var existingId: String? = null
+        var existingCreated = now
+        db.rawQuery(
+            "SELECT id, created_at FROM $TABLE_USER_MEMORY WHERE LOWER(section) = LOWER(?) AND LOWER(fact) = LOWER(?) LIMIT 1",
+            arrayOf(cleanSection, cleanFact),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                existingId = cursor.getString(0)
+                existingCreated = cursor.getLong(1)
+            }
+        }
+        val item = UserMemoryItem(
+            id = existingId ?: UUID.randomUUID().toString(),
+            section = cleanSection,
+            fact = cleanFact,
+            createdAtEpochMs = existingCreated,
+            updatedAtEpochMs = now,
+        )
+        val cv = ContentValues().apply {
+            put("id", item.id)
+            put("section", item.section)
+            put("fact", item.fact)
+            put("created_at", item.createdAtEpochMs)
+            put("updated_at", item.updatedAtEpochMs)
+        }
+        db.insertWithOnConflict(TABLE_USER_MEMORY, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return item
+    }
+
+    @Synchronized
+    override fun deleteMemoryItem(id: String) {
+        helper.writableDatabase.delete(TABLE_USER_MEMORY, "id = ?", arrayOf(id))
+    }
+
+    @Synchronized
+    override fun deleteMemorySection(section: String) {
+        val normalized = UserMemoryFormatter.normalizeSection(section)
+        helper.writableDatabase.delete(
+            TABLE_USER_MEMORY,
+            "LOWER(section) = LOWER(?)",
+            arrayOf(normalized),
+        )
+    }
+
+    @Synchronized
+    override fun deleteAllMemory() {
+        helper.writableDatabase.delete(TABLE_USER_MEMORY, null, null)
+    }
+
     private fun ConversationRecord.toContentValues(): ContentValues = ContentValues().apply {
         put("id", id)
         put("title", title)
@@ -462,22 +552,46 @@ class SqliteConversationStore(context: Context, dbName: String = DB_NAME) : Conv
                 """.trimIndent(),
             )
             db.execSQL("CREATE INDEX idx_messages_convo_order ON $TABLE_MESSAGES(conversation_id, order_index)")
+            createUserMemoryTable(db)
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                createUserMemoryTable(db)
+            }
+        }
+
+        private fun createUserMemoryTable(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_USER_MEMORY (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    section TEXT NOT NULL,
+                    fact TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_user_memory_section ON $TABLE_USER_MEMORY(section, updated_at)",
+            )
+        }
     }
 
     companion object {
         const val DB_NAME = "salk_local.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE_CONVERSATIONS = "conversations"
         private const val TABLE_MESSAGES = "messages"
+        private const val TABLE_USER_MEMORY = "user_memory"
     }
 }
 
 /** Deterministic in-memory conversation store for fast unit tests and previews. */
 class InMemoryConversationStore : ConversationStore {
     private val conversations = LinkedHashMap<String, ConversationRecord>()
+    private val memoryItems = LinkedHashMap<String, UserMemoryItem>()
 
     @Synchronized
     override fun fetchConversations(query: String): List<ConversationRecord> {
@@ -585,6 +699,46 @@ class InMemoryConversationStore : ConversationStore {
         val ids = conversations.keys.toList()
         conversations.clear()
         return ids
+    }
+
+    @Synchronized
+    override fun fetchMemoryItems(): List<UserMemoryItem> =
+        memoryItems.values.sortedByDescending { it.updatedAtEpochMs }
+
+    @Synchronized
+    override fun upsertMemoryItem(section: String, fact: String): UserMemoryItem {
+        val cleanSection = UserMemoryFormatter.normalizeSection(section)
+        val cleanFact = UserMemoryFormatter.normalizeFact(fact)
+        require(cleanFact.isNotEmpty()) { "Memory fact must not be blank" }
+        val now = System.currentTimeMillis()
+        val existing = memoryItems.values.firstOrNull {
+            it.section.equals(cleanSection, ignoreCase = true) && it.fact.equals(cleanFact, ignoreCase = true)
+        }
+        val item = UserMemoryItem(
+            id = existing?.id ?: UUID.randomUUID().toString(),
+            section = cleanSection,
+            fact = cleanFact,
+            createdAtEpochMs = existing?.createdAtEpochMs ?: now,
+            updatedAtEpochMs = now,
+        )
+        memoryItems[item.id] = item
+        return item
+    }
+
+    @Synchronized
+    override fun deleteMemoryItem(id: String) {
+        memoryItems.remove(id)
+    }
+
+    @Synchronized
+    override fun deleteMemorySection(section: String) {
+        val normalized = UserMemoryFormatter.normalizeSection(section)
+        memoryItems.entries.removeAll { it.value.section.equals(normalized, ignoreCase = true) }
+    }
+
+    @Synchronized
+    override fun deleteAllMemory() {
+        memoryItems.clear()
     }
 }
 

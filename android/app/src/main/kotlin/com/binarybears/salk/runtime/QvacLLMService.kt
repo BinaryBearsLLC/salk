@@ -15,6 +15,7 @@ import com.binarybears.salk.core.protocols.LLMModelFitAssessment
 import com.binarybears.salk.core.protocols.LLMRuntime
 import com.binarybears.salk.core.protocols.LLMStreamEvent
 import com.binarybears.salk.core.protocols.SalkRuntimeError
+import com.binarybears.salk.core.protocols.SaveMemoryToolOutcome
 import com.binarybears.salk.core.protocols.WebSearchToolOutcome
 import io.tether.qvac.sdk.QvacCompletionCancelledException
 import io.tether.qvac.sdk.QvacCompletionEvent
@@ -466,7 +467,9 @@ class QvacLLMService(
             )
 
             val useWebSearchTool = request.enableWebSearch && request.webSearchHandler != null
-            val toolDialect = if (useWebSearchTool && request.modelID.startsWith("QWEN3_5", ignoreCase = true)) {
+            val useMemoryTool = request.enableUserMemory && request.saveMemoryHandler != null
+            val useAnyTool = useWebSearchTool || useMemoryTool
+            val toolDialect = if (useAnyTool && request.modelID.startsWith("QWEN3_5", ignoreCase = true)) {
                 "qwen35"
             } else {
                 null
@@ -481,40 +484,84 @@ class QvacLLMService(
                 requestId = qvacRequestId(),
             )
 
-            val run = if (useWebSearchTool) {
-                val handler = request.webSearchHandler!!
-                val webSearchTool = QvacTool(
-                    name = WEB_SEARCH_TOOL_NAME,
-                    description = "Search the public internet for real-time or up-to-date information " +
-                        "(such as current weather, news, live prices, recent events, or facts after your knowledge cutoff). " +
-                        "Only call this when live information is genuinely required; never call it for general knowledge.",
-                    parameters = mapOf(
-                        "query" to QvacToolParameter(
-                            type = QvacToolParameterType.STRING,
-                            description = "Concise web search query",
-                        ),
-                    ),
-                    required = setOf("query"),
-                    handler = { args ->
-                        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                        if (query.isEmpty()) {
-                            buildJsonObject {
-                                put("status", "error")
-                                put("error", "Search query must not be empty.")
-                            }
-                        } else {
-                            Log.i(TAG, "Model requested web_search tool call")
-                            val outcome = handler(query)
-                            send(LLMStreamEvent.ToolStatus(null))
-                            encodeWebSearchOutcome(query, outcome)
-                        }
-                    },
-                )
+            val run = if (useAnyTool) {
+                val tools = buildList {
+                    if (useWebSearchTool) {
+                        val handler = request.webSearchHandler!!
+                        add(
+                            QvacTool(
+                                name = WEB_SEARCH_TOOL_NAME,
+                                description = "Search the public internet for real-time or up-to-date information " +
+                                    "(such as current weather, news, live prices, recent events, or facts after your knowledge cutoff). " +
+                                    "Only call this when live information is genuinely required; never call it for general knowledge.",
+                                parameters = mapOf(
+                                    "query" to QvacToolParameter(
+                                        type = QvacToolParameterType.STRING,
+                                        description = "Concise web search query",
+                                    ),
+                                ),
+                                required = setOf("query"),
+                                handler = { args ->
+                                    val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                    if (query.isEmpty()) {
+                                        buildJsonObject {
+                                            put("status", "error")
+                                            put("error", "Search query must not be empty.")
+                                        }
+                                    } else {
+                                        Log.i(TAG, "Model requested web_search tool call")
+                                        val outcome = handler(query)
+                                        send(LLMStreamEvent.ToolStatus(null))
+                                        encodeWebSearchOutcome(query, outcome)
+                                    }
+                                },
+                            ),
+                        )
+                    }
+                    if (useMemoryTool) {
+                        val memoryHandler = request.saveMemoryHandler!!
+                        add(
+                            QvacTool(
+                                name = REMEMBER_FACT_TOOL_NAME,
+                                description = "Save a durable personal fact, preference, or ongoing project about the user " +
+                                    "to strictly local on-device memory organized into a short section title. " +
+                                    "Call this when the user asks you to remember something or shares lasting personal context useful across chats. " +
+                                    "Never save temporary one-off questions.",
+                                parameters = mapOf(
+                                    "section" to QvacToolParameter(
+                                        type = QvacToolParameterType.STRING,
+                                        description = "Short section title grouping related facts (e.g. Profile, Preferences, Work, Projects, Interests, Goals)",
+                                    ),
+                                    "fact" to QvacToolParameter(
+                                        type = QvacToolParameterType.STRING,
+                                        description = "Concise durable fact about the user to remember locally",
+                                    ),
+                                ),
+                                required = setOf("section", "fact"),
+                                handler = { args ->
+                                    val section = args["section"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                    val fact = args["fact"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                    if (fact.isEmpty()) {
+                                        buildJsonObject {
+                                            put("status", "error")
+                                            put("error", "Fact must not be empty.")
+                                        }
+                                    } else {
+                                        Log.i(TAG, "Model requested remember_fact tool call")
+                                        val outcome = memoryHandler(section.ifEmpty { "General" }, fact)
+                                        send(LLMStreamEvent.ToolStatus(null))
+                                        encodeSaveMemoryOutcome(outcome)
+                                    }
+                                },
+                            ),
+                        )
+                    }
+                }
                 client.completion.orchestrate(
                     modelId = runtimeModelID,
                     history = history,
-                    tools = listOf(webSearchTool),
-                    maxToolTurns = 3,
+                    tools = tools,
+                    maxToolTurns = 4,
                     options = options,
                 )
             } else {
@@ -551,8 +598,9 @@ class QvacLLMService(
                             }
                         }
                         is QvacCompletionEvent.ToolCallEvent -> {
-                            if (event.call.name == WEB_SEARCH_TOOL_NAME) {
-                                send(LLMStreamEvent.ToolStatus("Requesting web search…"))
+                            when (event.call.name) {
+                                WEB_SEARCH_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Requesting web search…"))
+                                REMEMBER_FACT_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Saving to memory…"))
                             }
                         }
                         is QvacCompletionEvent.Stats -> {
@@ -694,6 +742,25 @@ class QvacLLMService(
     companion object {
         private const val TAG = "SalkLLM"
         internal const val WEB_SEARCH_TOOL_NAME = "web_search"
+        internal const val REMEMBER_FACT_TOOL_NAME = "remember_fact"
+
+        internal fun encodeSaveMemoryOutcome(outcome: SaveMemoryToolOutcome) = buildJsonObject {
+            when (outcome) {
+                is SaveMemoryToolOutcome.Saved -> {
+                    put("status", "saved")
+                    put("section", outcome.section)
+                    put("fact", outcome.fact)
+                }
+                is SaveMemoryToolOutcome.Disabled -> {
+                    put("status", "disabled")
+                    put("message", "Personal memory is turned off in Settings.")
+                }
+                is SaveMemoryToolOutcome.Failed -> {
+                    put("status", "error")
+                    put("error", outcome.reason)
+                }
+            }
+        }
 
         internal fun encodeWebSearchOutcome(
             query: String,

@@ -4,6 +4,8 @@ import com.binarybears.salk.core.catalog.ModelCategory
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.RuntimeDiagnostics
+import com.binarybears.salk.core.domain.UserMemoryFormatter
+import com.binarybears.salk.core.domain.UserMemorySection
 import com.binarybears.salk.core.memory.MemoryBudgetGuard
 import com.binarybears.salk.core.memory.MemoryPressureLevel
 import com.binarybears.salk.core.memory.MemoryRecoveryAction
@@ -30,6 +32,7 @@ import kotlinx.coroutines.sync.withLock
 data class AppUiState(
     val preferences: AppPreferences,
     val diagnostics: RuntimeDiagnostics,
+    val memorySections: List<UserMemorySection> = emptyList(),
     val isOffline: Boolean = false,
     val isOnMobileData: Boolean = false,
     val memoryWarningBanner: String? = null,
@@ -70,6 +73,7 @@ class AppViewModel(
         AppUiState(
             preferences = initialPrefs,
             diagnostics = RuntimeDiagnostics(memoryProfile = initialProfile),
+            memorySections = UserMemoryFormatter.groupBySection(conversationStore.fetchMemoryItems()),
             showOnboarding = !initialPrefs.hasCompletedOnboarding,
             isVoiceHintDismissed = preferencesStore.isVoiceHintDismissed(),
         ),
@@ -90,6 +94,7 @@ class AppViewModel(
         onWebSearchModeChanged = { mode ->
             updatePreferences { it.copy(webSearchMode = mode) }
         },
+        onMemoryChanged = { refreshMemory() },
         clipboardCopy = clipboardCopy,
         onStatsUpdated = { refreshDiagnostics() },
     )
@@ -313,6 +318,26 @@ class AppViewModel(
 
     fun setSettingsPresented(presented: Boolean) {
         _uiState.update { it.copy(isSettingsPresented = presented) }
+    }
+
+    fun refreshMemory() {
+        val grouped = UserMemoryFormatter.groupBySection(conversationStore.fetchMemoryItems())
+        _uiState.update { it.copy(memorySections = grouped) }
+    }
+
+    fun deleteMemoryItem(id: String) {
+        conversationStore.deleteMemoryItem(id)
+        refreshMemory()
+    }
+
+    fun deleteMemorySection(section: String) {
+        conversationStore.deleteMemorySection(section)
+        refreshMemory()
+    }
+
+    fun deleteAllMemory() {
+        conversationStore.deleteAllMemory()
+        refreshMemory()
     }
 
     fun dismissVoiceHint() {
