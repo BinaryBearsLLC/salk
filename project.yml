@@ -1,0 +1,111 @@
+name: Salk
+
+options:
+  bundleIdPrefix: com.binarybears
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "16.3"
+  createIntermediateGroups: true
+
+packages:
+  QvacSDK:
+    url: https://github.com/tetherto/qvac-sdk-swift
+    exactVersion: "0.28.0"
+  SalkCore:
+    path: Packages/SalkCore
+
+targets:
+  Salk:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: App
+        excludes:
+          - "Info.plist"
+          - "Salk.entitlements"
+          - "PrivacyInfo.xcprivacy"
+          - "**/.DS_Store"
+          - "**/README.md"
+      - path: App/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: App/Info.plist
+        buildPhase: none
+      - path: App/Salk.entitlements
+        buildPhase: none
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.binarybears.salk
+        PRODUCT_NAME: Salk
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: App/Salk.entitlements
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+    dependencies:
+      - package: SalkCore
+        product: SalkCore
+      - package: QvacSDK
+        product: QvacSDK
+      - package: QvacSDK
+        product: QvacBareKit
+      - package: QvacSDK
+        product: QvacWorkerAll
+
+  SalkTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tests/SalkTests
+        excludes:
+          - "**/.DS_Store"
+          - "**/README.md"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.binarybears.salk.tests
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Salk.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Salk"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Salk
+      - package: SalkCore
+        product: SalkCore
+
+schemes:
+  Salk:
+    build:
+      targets:
+        Salk: all
+        SalkTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - name: SalkTests
+          parallelizable: false
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
