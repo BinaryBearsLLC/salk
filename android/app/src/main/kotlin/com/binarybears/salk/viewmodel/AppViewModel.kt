@@ -4,6 +4,7 @@ import com.binarybears.salk.core.catalog.ModelCategory
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.RuntimeDiagnostics
+import com.binarybears.salk.core.domain.SupertonicVoice
 import com.binarybears.salk.core.domain.UserMemoryFormatter
 import com.binarybears.salk.core.domain.UserMemorySection
 import com.binarybears.salk.core.memory.MemoryBudgetGuard
@@ -18,8 +19,10 @@ import com.binarybears.salk.core.protocols.TTSRuntime
 import com.binarybears.salk.core.protocols.WebSearchRuntime
 import com.binarybears.salk.persistence.ConversationStore
 import com.binarybears.salk.persistence.PreferencesStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,10 +32,28 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** Progress state for customizable startup preloading of on-device services. */
+data class StartupPreloadState(
+    val isRunning: Boolean = false,
+    val isOverlayDismissed: Boolean = false,
+    val currentStepLabel: String = "",
+    val completedSteps: Int = 0,
+    val totalSteps: Int = 0,
+) {
+    val progress: Float
+        get() = if (totalSteps <= 0) 1f else (completedSteps.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
+
+    val showSplashOverlay: Boolean
+        get() = isRunning && !isOverlayDismissed
+}
+
 data class AppUiState(
     val preferences: AppPreferences,
     val diagnostics: RuntimeDiagnostics,
     val memorySections: List<UserMemorySection> = emptyList(),
+    val startupPreload: StartupPreloadState = StartupPreloadState(),
+    val loadingPreviewVoice: SupertonicVoice? = null,
+    val playingPreviewVoice: SupertonicVoice? = null,
     val isOffline: Boolean = false,
     val isOnMobileData: Boolean = false,
     val memoryWarningBanner: String? = null,
@@ -148,6 +169,8 @@ class AppViewModel(
 
     private val lifecycleMutex = Mutex()
     private var latestForeground: Boolean? = null
+    private var startupPreloadJob: Job? = null
+    private var voicePreviewJob: Job? = null
 
     fun updatePreferences(transform: (AppPreferences) -> AppPreferences) {
         val oldValue = _uiState.value.preferences
@@ -164,6 +187,7 @@ class AppViewModel(
 
         val needsReload = newValue.contextWindow != oldValue.contextWindow ||
             newValue.contextWindowAuto != oldValue.contextWindowAuto ||
+            newValue.diskAssistedContext != oldValue.diskAssistedContext ||
             newValue.kvCacheMode != oldValue.kvCacheMode
         scope.launch {
             if (needsReload && llmRuntime.loadedChatModelID() != null) {
@@ -191,9 +215,15 @@ class AppViewModel(
                 model = prefs.resolvedChatModel,
                 kvCacheMode = prefs.kvCacheMode,
                 modelAlreadyLoaded = diag.activeChatModelID != null,
+                allowDiskExtension = prefs.diskAssistedContext,
+                freeDiskSpaceBytes = profile.freeDiskSpaceBytes,
             )
         } else {
-            prefs.contextWindow.clamped(profile.physicalMemoryBytes)
+            prefs.contextWindow.clamped(
+                physicalMemoryBytes = profile.physicalMemoryBytes,
+                allowDiskExtension = prefs.diskAssistedContext,
+                freeDiskSpaceBytes = profile.freeDiskSpaceBytes,
+            )
         }
     }
 
@@ -226,6 +256,115 @@ class AppViewModel(
 
         chatViewModel.refreshContextBudget()
         modelManagerViewModel.resumePendingDownloads()
+
+        if (!_uiState.value.showOnboarding) {
+            launchStartupPreload()
+        }
+    }
+
+    fun dismissStartupPreloadOverlay() {
+        _uiState.update { state ->
+            state.copy(startupPreload = state.startupPreload.copy(isOverlayDismissed = true))
+        }
+    }
+
+    /**
+     * Preloads the user-selected local engines (TTS / STT / Chat LLM) on launch with a Solar
+     * warm-up animation. Heavy LLM preloading is automatically skipped if free RAM is critical.
+     */
+    fun launchStartupPreload() {
+        startupPreloadJob?.cancel()
+        startupPreloadJob = scope.launch {
+            runStartupPreload()
+        }
+    }
+
+    internal suspend fun runStartupPreload() {
+        val prefs = _uiState.value.preferences
+        val diag = _uiState.value.diagnostics
+        val criticalMemory = MemoryBudgetGuard.isCriticalAvailableMemory(diag.memoryProfile.availableMemoryBytes)
+
+        val steps = ArrayList<Pair<String, suspend () -> Unit>>(3)
+        if (prefs.preloadTTSOnLaunch) {
+            val ttsModel = prefs.resolvedTTSModel
+            if (downloadRuntime.isInstalled(ttsModel.id) && ttsRuntime.loadedTTSModelID() != ttsModel.id) {
+                steps.add(
+                    "Warming up voice playback…" to {
+                        ttsRuntime.loadTTSModel(ttsModel, prefs.selectedVoice)
+                    },
+                )
+            }
+        }
+        if (prefs.preloadSTTOnLaunch && !criticalMemory) {
+            val sttModel = prefs.resolvedSTTModel
+            if (downloadRuntime.isInstalled(sttModel.id) && sttRuntime.loadedSTTModelID() != sttModel.id) {
+                steps.add(
+                    "Warming up speech recognition…" to {
+                        sttRuntime.loadSTTModel(sttModel)
+                    },
+                )
+            }
+        }
+        if (prefs.preloadLLMOnLaunch && !criticalMemory) {
+            val chatModel = prefs.resolvedChatModel
+            if (downloadRuntime.isInstalled(chatModel.id) && llmRuntime.loadedChatModelID() != chatModel.id) {
+                val targetContext = resolvedContextWindowPreset(prefs, diag).tokenCount
+                steps.add(
+                    "Warming up ${chatModel.friendlyName}…" to {
+                        llmRuntime.loadChatModel(chatModel, targetContext, prefs.kvCachePolicy)
+                    },
+                )
+            }
+        }
+
+        if (steps.isEmpty()) {
+            _uiState.update { it.copy(startupPreload = StartupPreloadState()) }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                startupPreload = StartupPreloadState(
+                    isRunning = true,
+                    isOverlayDismissed = false,
+                    currentStepLabel = steps.first().first,
+                    completedSteps = 0,
+                    totalSteps = steps.size,
+                ),
+            )
+        }
+
+        try {
+            steps.forEachIndexed { index, (label, loader) ->
+                _uiState.update { state ->
+                    state.copy(
+                        startupPreload = state.startupPreload.copy(
+                            currentStepLabel = label,
+                            completedSteps = index,
+                            totalSteps = steps.size,
+                        ),
+                    )
+                }
+                runCatching { loader() }
+                refreshDiagnostics()
+            }
+            _uiState.update { state ->
+                state.copy(
+                    startupPreload = state.startupPreload.copy(
+                        currentStepLabel = "Ready",
+                        completedSteps = steps.size,
+                        totalSteps = steps.size,
+                    ),
+                )
+            }
+        } catch (_: CancellationException) {
+            // Cancelled cleanly on backgrounding
+        } finally {
+            _uiState.update { state ->
+                state.copy(startupPreload = StartupPreloadState())
+            }
+            chatViewModel.refreshContextBudget()
+        }
     }
 
     /** Serializes foreground/background transitions so rapid lock/unlock never races. */
@@ -234,6 +373,10 @@ class AppViewModel(
         lifecycleMutex.withLock {
             if (latestForeground != isForeground) return
             if (!isForeground) {
+                startupPreloadJob?.cancel()
+                startupPreloadJob = null
+                stopVoicePreview()
+                _uiState.update { it.copy(startupPreload = StartupPreloadState()) }
                 chatViewModel.cancelGeneration()
                 chatViewModel.stopReadAloud()
                 if (voiceLoopViewModel.uiState.value.state.isActive) {
@@ -318,6 +461,52 @@ class AppViewModel(
 
     fun setSettingsPresented(presented: Boolean) {
         _uiState.update { it.copy(isSettingsPresented = presented) }
+    }
+
+    fun previewVoice(voice: SupertonicVoice) {
+        val state = _uiState.value
+        if (state.playingPreviewVoice == voice || state.loadingPreviewVoice == voice) {
+            stopVoicePreview()
+            return
+        }
+        stopVoicePreview()
+        val prefs = _uiState.value.preferences
+        val ttsModel = prefs.resolvedTTSModel
+        voicePreviewJob = scope.launch {
+            _uiState.update { it.copy(loadingPreviewVoice = voice, playingPreviewVoice = null) }
+            try {
+                chatViewModel.stopReadAloud()
+                if (!downloadRuntime.isInstalled(ttsModel.id)) return@launch
+                ttsRuntime.loadTTSModel(ttsModel, voice)
+                val sample = "Hi, I'm ${voice.firstName}. Everything I say runs privately on your phone."
+                val audio = ttsRuntime.synthesize(sample, voice, prefs.ttsSpeed)
+                _uiState.update { it.copy(loadingPreviewVoice = null, playingPreviewVoice = voice) }
+                audioPipeline.enqueuePlayback(audio)
+                audioPipeline.waitForPlaybackCompletion()
+            } catch (_: CancellationException) {
+                // Stopped by user
+            } catch (_: Throwable) {
+                // Ignore preview errors quietly
+            } finally {
+                _uiState.update { current ->
+                    if (current.loadingPreviewVoice == voice || current.playingPreviewVoice == voice) {
+                        current.copy(loadingPreviewVoice = null, playingPreviewVoice = null)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopVoicePreview() {
+        voicePreviewJob?.cancel()
+        voicePreviewJob = null
+        val hadPreview = _uiState.value.loadingPreviewVoice != null || _uiState.value.playingPreviewVoice != null
+        _uiState.update { it.copy(loadingPreviewVoice = null, playingPreviewVoice = null) }
+        if (hadPreview) {
+            scope.launch { runCatching { audioPipeline.stopPlaybackImmediately() } }
+        }
     }
 
     fun refreshMemory() {

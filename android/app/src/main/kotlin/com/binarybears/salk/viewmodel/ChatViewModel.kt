@@ -1,6 +1,8 @@
 package com.binarybears.salk.viewmodel
 
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.ChatTagColor
+import com.binarybears.salk.core.domain.ChatTagIcon
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.GenerationStats
 import com.binarybears.salk.core.domain.MessageRole
@@ -66,6 +68,7 @@ data class ChatUiState(
     val messages: List<ChatTurn> = emptyList(),
     val draftText: String = "",
     val searchQuery: String = "",
+    val selectedProjectFilter: String? = null,
     val isGenerating: Boolean = false,
     val preparation: ReplyPreparation? = null,
     val activeToolStatus: String? = null,
@@ -76,18 +79,34 @@ data class ChatUiState(
     val needsLongChatChoice: Boolean = false,
     val memory: ConversationMemory = ConversationMemory.full,
     val errorBannerMessage: String? = null,
+    val loadingReadAloudMessageID: String? = null,
     val speakingMessageID: String? = null,
     val speakingBlockID: String? = null,
     val copiedMessageID: String? = null,
 ) {
+    val availableProjects: List<String>
+        get() = conversations
+            .asSequence()
+            .filter { it.messages.isNotEmpty() }
+            .mapNotNull { it.projectName?.trim()?.takeIf(String::isNotEmpty) }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+            .toList()
+
     val filteredConversations: List<ConversationRecord>
         get() {
             val started = conversations.filter { it.messages.isNotEmpty() }
+            val byProject = if (selectedProjectFilter.isNullOrBlank()) {
+                started
+            } else {
+                started.filter { it.projectName.equals(selectedProjectFilter, ignoreCase = true) }
+            }
             val trimmed = searchQuery.trim()
-            if (trimmed.isEmpty()) return started
+            if (trimmed.isEmpty()) return byProject
             val lowered = trimmed.lowercase()
-            return started.filter { convo ->
+            return byProject.filter { convo ->
                 convo.title.lowercase().contains(lowered) ||
+                    (convo.projectName?.lowercase()?.contains(lowered) == true) ||
                     convo.messages.any { it.content.lowercase().contains(lowered) }
             }
         }
@@ -157,6 +176,34 @@ class ChatViewModel(
 
     fun setSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun setProjectFilter(project: String?) {
+        _uiState.update { it.copy(selectedProjectFilter = project?.trim()?.takeIf(String::isNotEmpty)) }
+    }
+
+    fun updateConversationOrganization(
+        conversationId: String,
+        projectName: String?,
+        tagColor: ChatTagColor,
+        tagIcon: ChatTagIcon,
+    ) {
+        val cleanProject = projectName?.trim()?.replace(Regex("\\s+"), " ")?.take(28)?.ifEmpty { null }
+        val existing = _uiState.value.conversations.firstOrNull { it.id == conversationId }
+            ?: store.fetchConversation(conversationId)
+            ?: return
+        val updated = existing.copy(
+            projectName = cleanProject,
+            tagColorRaw = tagColor.rawValue.takeIf { tagColor != ChatTagColor.NONE },
+            tagIconRaw = tagIcon.rawValue.takeIf { tagIcon != ChatTagIcon.NONE },
+        )
+        store.updateConversation(updated)
+        reloadConversations()
+        // If the currently active filter has no remaining chats, reset back to All cleanly.
+        val currentFilter = _uiState.value.selectedProjectFilter
+        if (currentFilter != null && _uiState.value.availableProjects.none { it.equals(currentFilter, ignoreCase = true) }) {
+            _uiState.update { it.copy(selectedProjectFilter = null) }
+        }
     }
 
     fun reloadConversations() {
@@ -716,7 +763,8 @@ class ChatViewModel(
     }
 
     suspend fun toggleReadAloud(turn: ChatTurn) {
-        if (_uiState.value.speakingMessageID == turn.id) {
+        val state = _uiState.value
+        if (state.speakingMessageID == turn.id || state.loadingReadAloudMessageID == turn.id) {
             stopReadAloud()
             return
         }
@@ -728,7 +776,14 @@ class ChatViewModel(
         if (segments.isEmpty()) return
 
         stopReadAloud()
-        _uiState.update { it.copy(speakingMessageID = messageID, errorBannerMessage = null) }
+        _uiState.update {
+            it.copy(
+                loadingReadAloudMessageID = messageID,
+                speakingMessageID = null,
+                speakingBlockID = null,
+                errorBannerMessage = null,
+            )
+        }
 
         val prefs = preferencesProvider()
         val ttsModel = prefs.resolvedTTSModel
@@ -755,7 +810,13 @@ class ChatViewModel(
                 for ((index, segment) in segments.withIndex()) {
                     val audio = next?.await() ?: return@launch
                     next = prepare(index + 1)
-                    _uiState.update { it.copy(speakingBlockID = segment.blockID) }
+                    _uiState.update {
+                        it.copy(
+                            loadingReadAloudMessageID = null,
+                            speakingMessageID = messageID,
+                            speakingBlockID = segment.blockID,
+                        )
+                    }
                     audioPipeline.enqueuePlayback(audio)
                     audioPipeline.waitForPlaybackCompletion()
                 }
@@ -765,8 +826,12 @@ class ChatViewModel(
                 _uiState.update { it.copy(errorBannerMessage = error.message ?: "Unable to read aloud.") }
             } finally {
                 _uiState.update { state ->
-                    if (state.speakingMessageID == messageID) {
-                        state.copy(speakingMessageID = null, speakingBlockID = null)
+                    if (state.speakingMessageID == messageID || state.loadingReadAloudMessageID == messageID) {
+                        state.copy(
+                            loadingReadAloudMessageID = null,
+                            speakingMessageID = null,
+                            speakingBlockID = null,
+                        )
                     } else {
                         state
                     }
@@ -778,7 +843,13 @@ class ChatViewModel(
     suspend fun stopReadAloud() {
         readAloudJob?.cancel()
         readAloudJob = null
-        _uiState.update { it.copy(speakingMessageID = null, speakingBlockID = null) }
+        _uiState.update {
+            it.copy(
+                loadingReadAloudMessageID = null,
+                speakingMessageID = null,
+                speakingBlockID = null,
+            )
+        }
         audioPipeline.stopPlaybackImmediately()
     }
 

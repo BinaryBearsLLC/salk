@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.ChatTagColor
+import com.binarybears.salk.core.domain.ChatTagIcon
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.ConversationSummary
 import com.binarybears.salk.core.domain.GenerationStats
@@ -29,8 +31,13 @@ data class ConversationRecord(
     val memorySummary: String? = null,
     val memoryStartID: String? = null,
     val compactionCount: Int = 0,
+    val projectName: String? = null,
+    val tagColorRaw: String? = null,
+    val tagIconRaw: String? = null,
     val messages: List<ChatMessageRecord> = emptyList(),
 ) {
+    val tagColor: ChatTagColor get() = ChatTagColor.fromRaw(tagColorRaw)
+    val tagIcon: ChatTagIcon get() = ChatTagIcon.fromRaw(tagIconRaw)
     val memory: ConversationMemory
         get() = ConversationMemory(
             summary = memorySummary,
@@ -358,10 +365,12 @@ class SqliteConversationStore(context: Context, dbName: String = DB_NAME) : Conv
 
         val convoSql = if (singleId != null) {
             "SELECT id, title, created_at, updated_at, model_id, system_prompt, estimated_tokens, " +
-                "memory_summary, memory_start_id, compaction_count FROM $TABLE_CONVERSATIONS WHERE id = ?"
+                "memory_summary, memory_start_id, compaction_count, project_name, tag_color, tag_icon " +
+                "FROM $TABLE_CONVERSATIONS WHERE id = ?"
         } else {
             "SELECT id, title, created_at, updated_at, model_id, system_prompt, estimated_tokens, " +
-                "memory_summary, memory_start_id, compaction_count FROM $TABLE_CONVERSATIONS ORDER BY updated_at DESC"
+                "memory_summary, memory_start_id, compaction_count, project_name, tag_color, tag_icon " +
+                "FROM $TABLE_CONVERSATIONS ORDER BY updated_at DESC"
         }
         val result = ArrayList<ConversationRecord>()
         db.rawQuery(convoSql, msgArgs).use { c ->
@@ -379,6 +388,9 @@ class SqliteConversationStore(context: Context, dbName: String = DB_NAME) : Conv
                         memorySummary = if (c.isNull(7)) null else c.getString(7),
                         memoryStartID = if (c.isNull(8)) null else c.getString(8),
                         compactionCount = c.getInt(9),
+                        projectName = if (c.isNull(10)) null else c.getString(10),
+                        tagColorRaw = if (c.isNull(11)) null else c.getString(11),
+                        tagIconRaw = if (c.isNull(12)) null else c.getString(12),
                         messages = messagesByConvo[id].orEmpty(),
                     ),
                 )
@@ -479,6 +491,9 @@ class SqliteConversationStore(context: Context, dbName: String = DB_NAME) : Conv
         put("memory_summary", memorySummary)
         put("memory_start_id", memoryStartID)
         put("compaction_count", compactionCount)
+        put("project_name", projectName)
+        put("tag_color", tagColorRaw)
+        put("tag_icon", tagIconRaw)
     }
 
     private fun ChatMessageRecord.toContentValues(): ContentValues = ContentValues().apply {
@@ -523,7 +538,10 @@ class SqliteConversationStore(context: Context, dbName: String = DB_NAME) : Conv
                     estimated_tokens INTEGER NOT NULL DEFAULT 0,
                     memory_summary TEXT,
                     memory_start_id TEXT,
-                    compaction_count INTEGER NOT NULL DEFAULT 0
+                    compaction_count INTEGER NOT NULL DEFAULT 0,
+                    project_name TEXT,
+                    tag_color TEXT,
+                    tag_icon TEXT
                 )
                 """.trimIndent(),
             )
@@ -559,6 +577,11 @@ class SqliteConversationStore(context: Context, dbName: String = DB_NAME) : Conv
             if (oldVersion < 2) {
                 createUserMemoryTable(db)
             }
+            if (oldVersion < 3) {
+                runCatching { db.execSQL("ALTER TABLE $TABLE_CONVERSATIONS ADD COLUMN project_name TEXT") }
+                runCatching { db.execSQL("ALTER TABLE $TABLE_CONVERSATIONS ADD COLUMN tag_color TEXT") }
+                runCatching { db.execSQL("ALTER TABLE $TABLE_CONVERSATIONS ADD COLUMN tag_icon TEXT") }
+            }
         }
 
         private fun createUserMemoryTable(db: SQLiteDatabase) {
@@ -581,7 +604,7 @@ class SqliteConversationStore(context: Context, dbName: String = DB_NAME) : Conv
 
     companion object {
         const val DB_NAME = "salk_local.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val TABLE_CONVERSATIONS = "conversations"
         private const val TABLE_MESSAGES = "messages"
         private const val TABLE_USER_MEMORY = "user_memory"

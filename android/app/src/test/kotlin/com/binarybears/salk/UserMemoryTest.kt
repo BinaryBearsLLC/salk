@@ -2,6 +2,9 @@ package com.binarybears.salk
 
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.ChatTagColor
+import com.binarybears.salk.core.domain.ChatTagIcon
+import com.binarybears.salk.core.domain.MessageRole
 import com.binarybears.salk.core.domain.UserMemoryFormatter
 import com.binarybears.salk.core.protocols.MockSalkRuntime
 import com.binarybears.salk.core.protocols.SaveMemoryToolOutcome
@@ -123,5 +126,66 @@ class UserMemoryTest {
         assertTrue(appVm.uiState.value.memorySections.isEmpty())
         appVm.chatViewModel.sendMessage("After deleting section")
         assertFalse(runtime.completionRequests.last().systemPrompt.contains("Develops offline privacy-focused software"))
+    }
+
+    @Test
+    fun sqlitePersistsChatProjectColorAndIconAndFiltersSidebar() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = SqliteConversationStore(context, dbName = "salk_projects_test.db")
+        try {
+            val workChat = store.createConversation(title = "Architecture notes")
+            store.appendMessage(workChat.id, role = MessageRole.USER, content = "Let's plan KMP")
+            val homeChat = store.createConversation(title = "Espresso recipe")
+            store.appendMessage(homeChat.id, role = MessageRole.USER, content = "18g in 36g out")
+
+            val runtime = MockSalkRuntime(preinstalledModels = ModelCatalog.fullPack, tokenDelayMs = 0L)
+            val appVm = AppViewModel(
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+                llmRuntime = runtime,
+                sttRuntime = runtime,
+                ttsRuntime = runtime,
+                downloadRuntime = runtime,
+                audioPipeline = runtime,
+                lifecycleRuntime = runtime,
+                conversationStore = store,
+                preferencesStore = InMemoryPreferencesStore(),
+            )
+
+            appVm.chatViewModel.updateConversationOrganization(
+                conversationId = workChat.id,
+                projectName = "Work",
+                tagColor = ChatTagColor.SLATE,
+                tagIcon = ChatTagIcon.CODE,
+            )
+            appVm.chatViewModel.updateConversationOrganization(
+                conversationId = homeChat.id,
+                projectName = "Personal",
+                tagColor = ChatTagColor.AMBER,
+                tagIcon = ChatTagIcon.HOME,
+            )
+
+            val reloaded = store.fetchConversation(workChat.id)
+            assertNotNull(reloaded)
+            assertEquals("Work", reloaded!!.projectName)
+            assertEquals(ChatTagColor.SLATE, reloaded.tagColor)
+            assertEquals(ChatTagIcon.CODE, reloaded.tagIcon)
+            assertEquals(listOf("Personal", "Work"), appVm.chatViewModel.uiState.value.availableProjects)
+
+            appVm.chatViewModel.setProjectFilter("Work")
+            assertEquals(1, appVm.chatViewModel.uiState.value.filteredConversations.size)
+            assertEquals(workChat.id, appVm.chatViewModel.uiState.value.filteredConversations.single().id)
+
+            // Clearing the only chat in the active filter resets filter back to All cleanly
+            appVm.chatViewModel.updateConversationOrganization(
+                conversationId = workChat.id,
+                projectName = null,
+                tagColor = ChatTagColor.NONE,
+                tagIcon = ChatTagIcon.NONE,
+            )
+            assertNull(appVm.chatViewModel.uiState.value.selectedProjectFilter)
+            assertEquals(2, appVm.chatViewModel.uiState.value.filteredConversations.size)
+        } finally {
+            context.deleteDatabase("salk_projects_test.db")
+        }
     }
 }

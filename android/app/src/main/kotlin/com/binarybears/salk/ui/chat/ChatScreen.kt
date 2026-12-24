@@ -3,6 +3,11 @@ package com.binarybears.salk.ui.chat
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -34,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.binarybears.salk.core.catalog.ByteFormatting
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.MessageRole
+import com.binarybears.salk.core.domain.StarterPrompts
 import com.binarybears.salk.core.protocols.SalkRuntimeError
 import com.binarybears.salk.core.sun.SunMode
 import com.binarybears.salk.ui.models.DownloadProgressBar
@@ -64,14 +72,11 @@ import com.binarybears.salk.ui.theme.SalkSpace
 import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
 import com.binarybears.salk.ui.theme.SunView
+import com.binarybears.salk.ui.theme.rememberReduceMotion
 import com.binarybears.salk.viewmodel.AppViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private val EMPTY_CHAT_STARTERS = listOf(
-    "Explain how vaccines work in plain English",
-    "Help me write a short note declining a meeting politely",
-    "Give me three quick weeknight dinners from pantry staples",
-)
+import kotlin.random.Random
 
 @Composable
 fun ChatScreen(
@@ -127,7 +132,9 @@ fun ChatScreen(
         Box(modifier = Modifier.weight(1f)) {
             if (messages.isEmpty()) {
                 EmptyChatState(
+                    conversationKey = chatState.activeConversation?.id ?: "new",
                     isMissingChatModel = modelState.isMissingChatModel,
+                    isUserTyping = chatState.draftText.isNotBlank(),
                     onOpenModels = { appViewModel.setModelManagerPresented(true) },
                     onSelectStarter = { prompt ->
                         scope.launch { appViewModel.chatViewModel.sendMessage(prompt) }
@@ -167,6 +174,7 @@ fun ChatScreen(
                                 thinkingStartedAtMs = if (turn.isStreaming) chatState.thinkingStartedAtMs else null,
                                 isLastAssistantMessage = index == lastAssistantIndex,
                                 canRegenerate = chatState.canRegenerate,
+                                isLoadingReadAloud = chatState.loadingReadAloudMessageID == turn.id,
                                 isSpeaking = chatState.speakingMessageID == turn.id,
                                 speakingBlockID = chatState.speakingBlockID,
                                 isCopied = chatState.copiedMessageID == turn.id,
@@ -499,11 +507,30 @@ fun ChatScreen(
 
 @Composable
 private fun EmptyChatState(
+    conversationKey: String,
     isMissingChatModel: Boolean,
+    isUserTyping: Boolean,
     onOpenModels: () -> Unit,
     onSelectStarter: (String) -> Unit,
 ) {
     val c = SalkTheme.colors
+    val reduceMotion = rememberReduceMotion()
+    val shuffledPool = remember(conversationKey) { StarterPrompts.all.shuffled(Random(System.nanoTime())) }
+    var rotationIndex by remember(conversationKey) { mutableIntStateOf(0) }
+
+    // Rotate smoothly through the 120-prompt library every 7 seconds while idle on an empty chat.
+    LaunchedEffect(conversationKey, isMissingChatModel, isUserTyping, reduceMotion) {
+        if (isMissingChatModel || isUserTyping || reduceMotion) return@LaunchedEffect
+        while (true) {
+            delay(7_000L)
+            rotationIndex = (rotationIndex + 3) % shuffledPool.size
+        }
+    }
+
+    val visibleStarters = remember(shuffledPool, rotationIndex) {
+        StarterPrompts.slice(offset = rotationIndex, count = 3, pool = shuffledPool)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -538,40 +565,67 @@ private fun EmptyChatState(
                 },
             )
         } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(SalkRadius.card))
-                    .background(c.surface)
-                    .border(1.dp, c.hairline, RoundedCornerShape(SalkRadius.card)),
-            ) {
-                EMPTY_CHAT_STARTERS.forEachIndexed { idx, prompt ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectStarter(prompt) }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = prompt,
-                            style = SalkType.subbody,
-                            color = c.inkPrimary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        androidx.compose.material3.Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = null,
-                            tint = c.inkTertiary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    if (idx < EMPTY_CHAT_STARTERS.lastIndex) {
-                        SalkHairline()
+            AnimatedContent(
+                targetState = visibleStarters,
+                transitionSpec = { fadeIn(tween(350)) togetherWith fadeOut(tween(250)) },
+                label = "rotating_starters",
+            ) { starters ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(SalkRadius.card))
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(SalkRadius.card)),
+                ) {
+                    starters.forEachIndexed { idx, prompt ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectStarter(prompt) }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = prompt,
+                                style = SalkType.subbody,
+                                color = c.inkPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                contentDescription = null,
+                                tint = c.inkTertiary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        if (idx < starters.lastIndex) {
+                            SalkHairline()
+                        }
                     }
                 }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(SalkRadius.pill))
+                    .clickable { rotationIndex = (rotationIndex + 3) % shuffledPool.size }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "More ideas",
+                    tint = c.inkTertiary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "More ideas",
+                    style = SalkType.caption,
+                    color = c.inkTertiary,
+                )
             }
         }
     }

@@ -19,13 +19,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -34,6 +37,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,11 +86,20 @@ fun SettingsScreen(
     var showMemoryInspector by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
     var showWebSearchPicker by remember { mutableStateOf(false) }
+    var showPreloadPicker by remember { mutableStateOf(false) }
     var showContextPicker by remember { mutableStateOf(false) }
     var showKVPicker by remember { mutableStateOf(false) }
     var showWhyFree by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var confirmDeleteChats by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(showAdvanced) {
+        if (showAdvanced) {
+            kotlinx.coroutines.delay(180L)
+            scrollState.animateScrollTo((scrollState.value + 520).coerceAtMost(scrollState.maxValue))
+        }
+    }
 
     if (showDiagnostics) {
         DiagnosticsScreen(
@@ -133,7 +146,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(horizontal = SalkSpace.pageHorizontal, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
@@ -211,6 +224,17 @@ fun SettingsScreen(
                         onClick = { showMemoryInspector = true },
                     )
                     SalkHairline()
+                    val preloadSummary = buildList {
+                        if (prefs.preloadTTSOnLaunch) add("TTS playback")
+                        if (prefs.preloadSTTOnLaunch) add("Speech input")
+                        if (prefs.preloadLLMOnLaunch) add("Chat AI")
+                    }.ifEmpty { listOf("Off") }.joinToString(", ")
+                    NavigationSettingRow(
+                        title = "Startup preload",
+                        subtitle = preloadSummary,
+                        onClick = { showPreloadPicker = true },
+                    )
+                    SalkHairline()
                     NavigationSettingRow(
                         title = "Live web search",
                         subtitle = prefs.webSearchMode.displayName,
@@ -267,14 +291,26 @@ fun SettingsScreen(
                         SalkHairline()
                         val effectivePreset = appViewModel.resolvedContextWindowPreset(prefs, appState.diagnostics)
                         val contextSubtitle = if (prefs.contextWindowAuto) {
-                            "Auto · ${effectivePreset.displayName} (adapts to available RAM)"
+                            val modeTag = if (prefs.diskAssistedContext) "RAM + SSD" else "RAM"
+                            "Auto · ${effectivePreset.displayName} (adapts to $modeTag)"
                         } else {
-                            "${prefs.contextWindow.displayName} · Manual (with RAM fallback)"
+                            val modeTag = if (prefs.diskAssistedContext) "SSD-assisted" else "RAM fallback"
+                            "${prefs.contextWindow.displayName} · Manual ($modeTag)"
                         }
                         NavigationSettingRow(
                             title = "Context window",
                             subtitle = contextSubtitle,
                             onClick = { showContextPicker = true },
+                        )
+                        SalkHairline()
+                        val freeDiskLabel = appState.diagnostics.memoryProfile.formattedFreeDisk
+                        ToggleSettingRow(
+                            title = "Disk-assisted context (SSD)",
+                            subtitle = "Uses mmap & up to 1 GB of your $freeDiskLabel free storage to unlock longer contexts (16K–64K; slightly slower)",
+                            checked = prefs.diskAssistedContext,
+                            onCheckedChange = { checked ->
+                                appViewModel.updatePreferences { it.copy(diskAssistedContext = checked) }
+                            },
                         )
                         SalkHairline()
                         NavigationSettingRow(
@@ -382,7 +418,13 @@ fun SettingsScreen(
     }
 
     if (showVoicePicker) {
-        SalkSheet(onDismissRequest = { showVoicePicker = false }, title = "Salk's voice") {
+        SalkSheet(
+            onDismissRequest = {
+                appViewModel.stopVoicePreview()
+                showVoicePicker = false
+            },
+            title = "Salk's voice",
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -390,32 +432,113 @@ fun SettingsScreen(
             ) {
                 SupertonicVoice.entries.forEachIndexed { idx, voice ->
                     val selected = prefs.selectedVoice == voice
+                    val isLoadingPreview = appState.loadingPreviewVoice == voice
+                    val isPlayingPreview = appState.playingPreviewVoice == voice
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
                                 appViewModel.updatePreferences { it.copy(selectedVoice = voice) }
+                                appViewModel.stopVoicePreview()
                                 showVoicePicker = false
                             }
-                            .padding(vertical = 12.dp),
+                            .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(text = voice.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
                             Text(text = voice.toneDescription, style = SalkType.caption, color = c.inkSecondary)
                         }
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected",
-                                tint = c.accent,
-                                modifier = Modifier.size(20.dp),
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (modelState.hasInstalledTTSModel) {
+                                if (isLoadingPreview) {
+                                    androidx.compose.foundation.layout.Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clickable { appViewModel.stopVoicePreview() },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = c.warning,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else {
+                                    SalkIconButton(
+                                        icon = if (isPlayingPreview) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                        contentDescription = if (isPlayingPreview) "Stop preview" else "Preview ${voice.firstName}",
+                                        onClick = { appViewModel.previewVoice(voice) },
+                                        tint = if (isPlayingPreview) c.accent else c.inkSecondary,
+                                        background = if (isPlayingPreview) c.accent.copy(alpha = 0.16f) else c.surfaceSecondary,
+                                        size = 36.dp,
+                                        iconSize = 18.dp,
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                     if (idx < SupertonicVoice.entries.lastIndex) SalkHairline()
                 }
+            }
+        }
+    }
+
+    if (showPreloadPicker) {
+        SalkSheet(onDismissRequest = { showPreloadPicker = false }, title = "Startup preload") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Choose which local engines warm up automatically when Salk opens. Heavy models are skipped automatically when free RAM is low.",
+                    style = SalkType.subbody,
+                    color = c.inkSecondary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                SalkCardContainer {
+                    ToggleSettingRow(
+                        title = "Voice playback (TTS)",
+                        subtitle = "Preload Supertonic (~130 MB RAM) so Read aloud starts immediately",
+                        checked = prefs.preloadTTSOnLaunch,
+                        onCheckedChange = { checked ->
+                            appViewModel.updatePreferences { it.copy(preloadTTSOnLaunch = checked) }
+                        },
+                    )
+                    SalkHairline()
+                    ToggleSettingRow(
+                        title = "Speech recognition (STT)",
+                        subtitle = "Preload Parakeet (~310 MB RAM) for instant dictation & voice mode",
+                        checked = prefs.preloadSTTOnLaunch,
+                        onCheckedChange = { checked ->
+                            appViewModel.updatePreferences { it.copy(preloadSTTOnLaunch = checked) }
+                        },
+                    )
+                    SalkHairline()
+                    ToggleSettingRow(
+                        title = "Chat AI model (LLM)",
+                        subtitle = "Preload ${prefs.resolvedChatModel.friendlyName} (~1.3–3.2 GB RAM) for faster first replies",
+                        checked = prefs.preloadLLMOnLaunch,
+                        onCheckedChange = { checked ->
+                            appViewModel.updatePreferences { it.copy(preloadLLMOnLaunch = checked) }
+                        },
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }
@@ -455,56 +578,30 @@ fun SettingsScreen(
     }
 
     if (showContextPicker) {
-        val safePresets = ContextWindowPreset.safePresets(appState.diagnostics.memoryProfile.physicalMemoryBytes)
+        val memProfile = appState.diagnostics.memoryProfile
+        val safePresets = ContextWindowPreset.safePresets(
+            physicalMemoryBytes = memProfile.physicalMemoryBytes,
+            allowDiskExtension = prefs.diskAssistedContext,
+            freeDiskSpaceBytes = memProfile.freeDiskSpaceBytes,
+        )
+        val ramOnlyMax = ContextWindowPreset.maximumSafe(memProfile.physicalMemoryBytes).tokenCount
         val autoPreset = appViewModel.resolvedContextWindowPreset(
             prefs.copy(contextWindowAuto = true),
             appState.diagnostics,
         )
         SalkSheet(onDismissRequest = { showContextPicker = false }, title = "Context window") {
-            // Auto (RAM-aware) option
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        appViewModel.updatePreferences {
-                            it.copy(contextWindowAuto = true, contextWindow = autoPreset)
-                        }
-                        showContextPicker = false
-                    }
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .verticalScroll(rememberScrollState()),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Auto (${autoPreset.displayName} now)",
-                        style = SalkType.bodyMedium,
-                        color = c.inkPrimary,
-                    )
-                    Text(
-                        text = "Measures available RAM automatically and steps down if memory gets tight",
-                        style = SalkType.caption,
-                        color = c.inkSecondary,
-                    )
-                }
-                if (prefs.contextWindowAuto) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Selected",
-                        tint = c.accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            SalkHairline()
-            safePresets.forEachIndexed { idx, preset ->
-                val selected = !prefs.contextWindowAuto && prefs.contextWindow == preset
+                // Auto (RAM + optional SSD-aware) option
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
                             appViewModel.updatePreferences {
-                                it.copy(contextWindowAuto = false, contextWindow = preset)
+                                it.copy(contextWindowAuto = true, contextWindow = autoPreset)
                             }
                             showContextPicker = false
                         }
@@ -513,10 +610,22 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(text = preset.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
-                        Text(text = preset.subtitle, style = SalkType.caption, color = c.inkSecondary)
+                        Text(
+                            text = "Auto (${autoPreset.displayName} now)",
+                            style = SalkType.bodyMedium,
+                            color = c.inkPrimary,
+                        )
+                        Text(
+                            text = if (prefs.diskAssistedContext) {
+                                "Adapts to available RAM + SSD storage (${memProfile.formattedFreeDisk} free) with automatic step-down"
+                            } else {
+                                "Measures available RAM automatically and steps down if memory gets tight"
+                            },
+                            style = SalkType.caption,
+                            color = c.inkSecondary,
+                        )
                     }
-                    if (selected) {
+                    if (prefs.contextWindowAuto) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = "Selected",
@@ -525,7 +634,42 @@ fun SettingsScreen(
                         )
                     }
                 }
-                if (idx < safePresets.lastIndex) SalkHairline()
+                SalkHairline()
+                safePresets.forEachIndexed { idx, preset ->
+                    val selected = !prefs.contextWindowAuto && prefs.contextWindow == preset
+                    val usesSsdExtension = preset.tokenCount > ramOnlyMax
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                appViewModel.updatePreferences {
+                                    it.copy(contextWindowAuto = false, contextWindow = preset)
+                                }
+                                showContextPicker = false
+                            }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (usesSsdExtension) "${preset.displayName} · SSD assist" else preset.displayName,
+                                style = SalkType.bodyMedium,
+                                color = c.inkPrimary,
+                            )
+                            Text(text = preset.subtitle, style = SalkType.caption, color = c.inkSecondary)
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = c.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (idx < safePresets.lastIndex) SalkHairline()
+                }
             }
         }
     }

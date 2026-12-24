@@ -202,12 +202,16 @@ class QvacLLMService(
 
         val physicalMemory = memoryObserver.currentPhysicalMemoryBytes()
         val availableMemory = memoryObserver.currentAvailableMemoryBytes()
+        val freeDiskSpace = memoryObserver.currentFreeDiskBytes()
+        val allowDiskExtension = kvPolicy.checkpointConfig.cacheCheckpoints > 1
         val contextLadder = MemoryBudgetGuard.contextFallbackLadder(
             requestedTokens = contextSize,
             physicalMemoryBytes = physicalMemory,
             availableMemoryBytes = availableMemory,
             model = model,
             kvCacheMode = kvPolicy.mode,
+            allowDiskExtension = allowDiskExtension,
+            freeDiskSpaceBytes = freeDiskSpace,
         )
         val initialContext = contextLadder.first()
 
@@ -268,7 +272,7 @@ class QvacLLMService(
                 if (forcedDevice == null && skipQuantizedForThisContext && isQuantizedKV) {
                     continue
                 }
-                // When falling back to uncompressed FP16 KV cache on tight RAM, respect the FP16 RAM ceiling.
+                // When falling back to uncompressed FP16 KV cache on tight RAM, respect the FP16 RAM/SSD ceiling.
                 val effectiveCtx = if (!isQuantizedKV && candidateContext > 8192 && availableMemory > 0L) {
                     val f16Safe = MemoryBudgetGuard.optimalContextWindow(
                         physicalMemoryBytes = physicalMemory,
@@ -276,6 +280,8 @@ class QvacLLMService(
                         model = model,
                         kvCacheMode = com.binarybears.salk.core.memory.KVCacheCompressionMode.F16,
                         modelAlreadyLoaded = false,
+                        allowDiskExtension = allowDiskExtension,
+                        freeDiskSpaceBytes = freeDiskSpace,
                     ).tokenCount
                     minOf(candidateContext, f16Safe)
                 } else {
@@ -288,7 +294,10 @@ class QvacLLMService(
                     else -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.AUTO
                 }
 
-                val useDiskAssisted = initialDiskAssisted || effectiveCtx < initialContext || forcedDevice == "cpu"
+                val useDiskAssisted = initialDiskAssisted ||
+                    (allowDiskExtension && effectiveCtx > 8192) ||
+                    effectiveCtx < initialContext ||
+                    forcedDevice == "cpu"
                 val effectiveCheckpointStorage = if (useDiskAssisted) {
                     LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage.DISK
                 } else {

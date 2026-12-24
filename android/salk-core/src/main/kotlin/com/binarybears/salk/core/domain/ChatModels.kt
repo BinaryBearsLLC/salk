@@ -3,6 +3,7 @@ package com.binarybears.salk.core.domain
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.memory.ContextWindowPreset
+import com.binarybears.salk.core.memory.HybridCheckpointConfig
 import com.binarybears.salk.core.memory.KVCacheCompressionMode
 import com.binarybears.salk.core.memory.KVCachePolicy
 import com.binarybears.salk.core.memory.MemoryBudgetGuard
@@ -102,6 +103,40 @@ enum class SupertonicVoice(
 }
 
 /** Persistent user policy for opt-in live web search tool calls from the on-device LLM. */
+/** Subtle Solar-aligned color accents for organizing chats in the sidebar. */
+@Serializable
+enum class ChatTagColor(val displayName: String, val rawValue: String) {
+    NONE("None", "none"),
+    SOLAR("Solar", "solar"),
+    AMBER("Amber", "amber"),
+    SAGE("Sage", "sage"),
+    SLATE("Slate", "slate"),
+    PLUM("Plum", "plum");
+
+    companion object {
+        fun fromRaw(raw: String?): ChatTagColor =
+            entries.firstOrNull { it.rawValue.equals(raw, ignoreCase = true) } ?: NONE
+    }
+}
+
+/** Lightweight simple icon set for organizing chats into categories or projects. */
+@Serializable
+enum class ChatTagIcon(val displayName: String, val rawValue: String) {
+    NONE("None", "none"),
+    FOLDER("Project", "folder"),
+    WORK("Work", "work"),
+    CODE("Code", "code"),
+    IDEA("Idea", "idea"),
+    STUDY("Study", "study"),
+    HOME("Personal", "home"),
+    STAR("Pinned", "star");
+
+    companion object {
+        fun fromRaw(raw: String?): ChatTagIcon =
+            entries.firstOrNull { it.rawValue.equals(raw, ignoreCase = true) } ?: NONE
+    }
+}
+
 /**
  * A single durable fact remembered locally about the user, grouped into an LLM-created section.
  * Stored strictly on-device; users inspect sections and can delete individual facts or whole sections.
@@ -219,6 +254,8 @@ data class AppPreferences(
     val contextWindow: ContextWindowPreset = ContextWindowPreset.STANDARD_8K,
     /** When true, Salk measures available RAM and picks the largest safe context window automatically. */
     val contextWindowAuto: Boolean = true,
+    /** When true and free SSD/flash storage is available, unlocks longer contexts via disk-backed checkpoints & mmap. */
+    val diskAssistedContext: Boolean = true,
     val kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
     val enableThinking: Boolean = false,
     val reasoningBudget: Int = 1024,
@@ -237,6 +274,12 @@ data class AppPreferences(
     val webSearchMode: WebSearchPermissionMode = WebSearchPermissionMode.ASK,
     /** Remember durable user facts locally across chats, organized into inspectable sections. */
     val enableUserMemory: Boolean = true,
+    /** Preload lightweight Supertonic TTS on app launch so Read Aloud starts immediately. */
+    val preloadTTSOnLaunch: Boolean = true,
+    /** Preload Parakeet STT on app launch so dictation and voice loop start immediately. */
+    val preloadSTTOnLaunch: Boolean = false,
+    /** Preload the selected Chat LLM on app launch (skipped automatically if available RAM is critical). */
+    val preloadLLMOnLaunch: Boolean = false,
     /** Show how fast each answer was written. */
     val showsSpeed: Boolean = false,
     /** Downloads the person asked for that haven't finished yet. They carry on by themselves. */
@@ -253,7 +296,14 @@ data class AppPreferences(
         get() = ModelCatalog.model(selectedTTSModelID) ?: ModelCatalog.defaultTTSModel
 
     val kvCachePolicy: KVCachePolicy
-        get() = KVCachePolicy(mode = kvCacheMode)
+        get() = KVCachePolicy(
+            mode = kvCacheMode,
+            checkpointConfig = if (diskAssistedContext) {
+                HybridCheckpointConfig.diskExtended
+            } else {
+                HybridCheckpointConfig.diskBackedDefault
+            },
+        )
 
     companion object {
         const val DEFAULT_SYSTEM_PROMPT: String =

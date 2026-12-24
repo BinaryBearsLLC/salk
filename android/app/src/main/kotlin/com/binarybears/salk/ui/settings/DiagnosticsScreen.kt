@@ -194,9 +194,10 @@ fun DiagnosticsScreen(
                     DiagnosticRow(
                         "Memory mode",
                         when {
-                            diag.isDiskAssistedMemory -> "Disk-assisted (mmap + disk cache)"
+                            diag.isDiskAssistedMemory -> "Disk-assisted (SSD + mmap)"
+                            appState.preferences.diskAssistedContext -> "RAM + SSD assist ready (1 GB cache)"
                             diag.activeChatModelID != null -> "RAM-resident (mmap)"
-                            else -> "Auto (disk assist ready)"
+                            else -> "RAM only"
                         },
                     )
                     SalkHairline()

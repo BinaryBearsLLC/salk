@@ -89,6 +89,12 @@ object MemoryBudgetGuard {
     /** Fixed minimum free-space buffer kept on disk in bytes (500 MB). */
     const val diskSafetyFloorBytes: Long = 500_000_000L
 
+    /** Minimum free SSD/flash storage required to unlock SSD-assisted extended contexts (4 GB). */
+    const val diskExtendedContextMinFreeBytes: Long = 4_000_000_000L
+
+    /** Minimum free SSD/flash storage required to unlock 64K ultra-extended context on 12 GB+ devices (8 GB). */
+    const val diskUltraContextMinFreeBytes: Long = 8_000_000_000L
+
     /** Fraction of effective context budget at which a warning badge appears. */
     const val contextWarningThreshold: Double = 0.80
 
@@ -179,19 +185,32 @@ object MemoryBudgetGuard {
         model: ModelDescriptor = ModelCatalog.recommendedChatModel(physicalMemoryBytes),
         kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
         modelAlreadyLoaded: Boolean = false,
+        allowDiskExtension: Boolean = false,
+        freeDiskSpaceBytes: Long = 0L,
     ): ContextWindowPreset {
-        val physicalCeiling = ContextWindowPreset.maximumSafe(physicalMemoryBytes)
+        val physicalCeiling = ContextWindowPreset.maximumSafe(
+            physicalMemoryBytes = physicalMemoryBytes,
+            allowDiskExtension = allowDiskExtension,
+            freeDiskSpaceBytes = freeDiskSpaceBytes,
+        )
         if (availableMemoryBytes <= 0L) {
-            return ContextWindowPreset.recommended(physicalMemoryBytes).clamped(physicalMemoryBytes)
+            return ContextWindowPreset.recommended(physicalMemoryBytes)
+                .clamped(physicalMemoryBytes, allowDiskExtension, freeDiskSpaceBytes)
         }
 
-        val effectiveAvailable = if (modelAlreadyLoaded) {
-            availableMemoryBytes + (model.estimatedActiveRAMBytes / 2L)
-        } else {
-            availableMemoryBytes
-        }
+        val hasDiskBoost = allowDiskExtension && freeDiskSpaceBytes >= diskExtendedContextMinFreeBytes
+        // When SSD-assisted memory is enabled (mmap weight paging + 0-RAM disk checkpoints),
+        // weights page cleanly from flash and checkpoints stay on disk, freeing working headroom.
+        val diskHeadroomCredit = if (hasDiskBoost) (model.estimatedActiveRAMBytes * 0.30).toLong() else 0L
+        val effectiveAvailable = availableMemoryBytes +
+            (if (modelAlreadyLoaded) model.estimatedActiveRAMBytes / 2L else 0L) +
+            diskHeadroomCredit
 
-        val candidates = ContextWindowPreset.safePresets(physicalMemoryBytes)
+        val candidates = ContextWindowPreset.safePresets(
+            physicalMemoryBytes = physicalMemoryBytes,
+            allowDiskExtension = allowDiskExtension,
+            freeDiskSpaceBytes = freeDiskSpaceBytes,
+        )
             .filter { it.tokenCount <= physicalCeiling.tokenCount }
             .sortedByDescending { it.tokenCount }
 
@@ -206,7 +225,7 @@ object MemoryBudgetGuard {
     /**
      * Produces an ordered descending list of context token counts to attempt when loading [model].
      *
-     * Respects [requestedTokens] up to the physical ceiling, clamps immediately under critical
+     * Respects [requestedTokens] up to the RAM/SSD ceiling, clamps immediately under critical
      * available RAM to prevent LMKD kills, and always provides step-down fallbacks down to 4K / 2K.
      */
     fun contextFallbackLadder(
@@ -215,8 +234,14 @@ object MemoryBudgetGuard {
         availableMemoryBytes: Long,
         model: ModelDescriptor,
         kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
+        allowDiskExtension: Boolean = false,
+        freeDiskSpaceBytes: Long = 0L,
     ): List<Int> {
-        val maxSafe = ContextWindowPreset.maximumSafe(physicalMemoryBytes).tokenCount
+        val maxSafe = ContextWindowPreset.maximumSafe(
+            physicalMemoryBytes = physicalMemoryBytes,
+            allowDiskExtension = allowDiskExtension,
+            freeDiskSpaceBytes = freeDiskSpaceBytes,
+        ).tokenCount
         var startTokens = maxOf(2048, minOf(requestedTokens, maxSafe))
         if (isCriticalAvailableMemory(availableMemoryBytes)) {
             val safeLive = optimalContextWindow(
@@ -225,6 +250,8 @@ object MemoryBudgetGuard {
                 model = model,
                 kvCacheMode = kvCacheMode,
                 modelAlreadyLoaded = false,
+                allowDiskExtension = allowDiskExtension,
+                freeDiskSpaceBytes = freeDiskSpaceBytes,
             ).tokenCount
             startTokens = minOf(startTokens, safeLive)
         }

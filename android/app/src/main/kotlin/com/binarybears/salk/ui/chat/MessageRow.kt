@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -82,6 +83,7 @@ fun AssistantMessageRow(
     thinkingStartedAtMs: Long?,
     isLastAssistantMessage: Boolean,
     canRegenerate: Boolean,
+    isLoadingReadAloud: Boolean = false,
     isSpeaking: Boolean,
     speakingBlockID: String?,
     isCopied: Boolean,
@@ -93,7 +95,7 @@ fun AssistantMessageRow(
 ) {
     val c = SalkTheme.colors
     val sunMode = when {
-        turn.isStreaming -> SunMode.THINKING
+        turn.isStreaming || isLoadingReadAloud -> SunMode.THINKING
         isSpeaking -> SunMode.SPEAKING
         else -> SunMode.IDLE
     }
@@ -104,7 +106,7 @@ fun AssistantMessageRow(
     ) {
         SunView(
             mode = sunMode,
-            still = !turn.isStreaming && !isSpeaking,
+            still = !turn.isStreaming && !isSpeaking && !isLoadingReadAloud,
             modifier = Modifier
                 .padding(top = 2.dp)
                 .size(24.dp),
@@ -184,7 +186,30 @@ fun AssistantMessageRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isSpeaking) {
+                    if (isLoadingReadAloud) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(SalkRadius.pill))
+                                .background(c.warningSurface)
+                                .clickable(onClick = onToggleReadAloud)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                color = c.warning,
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Loading",
+                                style = SalkType.captionMedium,
+                                color = c.warning,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else if (isSpeaking) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(SalkRadius.pill))
