@@ -14,6 +14,11 @@ public final class ConversationEntity {
     public var systemPrompt: String
     public var estimatedTokens: Int
 
+    // What the model still knows when the chat no longer fits. The messages below are never deleted.
+    public var memorySummary: String?
+    public var memoryStartID: UUID?
+    public var compactionCount: Int = 0
+
     @Relationship(deleteRule: .cascade, inverse: \ChatMessageEntity.conversation)
     public var messages: [ChatMessageEntity]
 
@@ -35,6 +40,21 @@ public final class ConversationEntity {
         self.systemPrompt = systemPrompt
         self.estimatedTokens = estimatedTokens
         self.messages = messages
+    }
+
+    public var memory: ConversationMemory {
+        get {
+            ConversationMemory(
+                summary: memorySummary,
+                firstRememberedID: memoryStartID,
+                compactionCount: compactionCount
+            )
+        }
+        set {
+            memorySummary = newValue.summary
+            memoryStartID = newValue.firstRememberedID
+            compactionCount = newValue.compactionCount
+        }
     }
 
     /// Messages sorted deterministically in chronological order.
@@ -83,6 +103,7 @@ public final class ChatMessageEntity {
     public var roleRaw: String
     public var content: String
     public var thinkingText: String?
+    public var thinkingSeconds: Double?
     public var createdAt: Date
     public var orderIndex: Int
     public var tokensPerSecond: Double?
@@ -102,6 +123,7 @@ public final class ChatMessageEntity {
         roleRaw: String,
         content: String,
         thinkingText: String? = nil,
+        thinkingSeconds: Double? = nil,
         createdAt: Date = Date(),
         orderIndex: Int = 0,
         tokensPerSecond: Double? = nil,
@@ -119,6 +141,7 @@ public final class ChatMessageEntity {
         self.roleRaw = roleRaw
         self.content = content
         self.thinkingText = thinkingText
+        self.thinkingSeconds = thinkingSeconds
         self.createdAt = createdAt
         self.orderIndex = orderIndex
         self.tokensPerSecond = tokensPerSecond
@@ -157,6 +180,7 @@ public final class ChatMessageEntity {
             role: role,
             content: content,
             thinkingContent: thinkingText,
+            thinkingDuration: thinkingSeconds,
             createdAt: createdAt,
             stats: stats,
             isVoiceOrigin: isVoiceOrigin,
@@ -279,6 +303,7 @@ public final class LocalConversationStore {
         role: MessageRole,
         content: String,
         thinkingText: String? = nil,
+        thinkingSeconds: Double? = nil,
         stats: GenerationStats? = nil,
         isVoiceOrigin: Bool = false,
         modelId: String? = nil,
@@ -291,6 +316,7 @@ public final class LocalConversationStore {
             roleRaw: role.rawValue,
             content: content,
             thinkingText: thinkingText,
+            thinkingSeconds: thinkingSeconds,
             createdAt: now,
             orderIndex: nextOrder,
             tokensPerSecond: stats?.tokensPerSecond,

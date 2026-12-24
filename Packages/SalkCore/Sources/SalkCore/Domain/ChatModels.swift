@@ -56,6 +56,8 @@ public struct ChatTurn: Identifiable, Codable, Sendable, Hashable {
     public let role: MessageRole
     public var content: String
     public var thinkingContent: String?
+    /// Seconds spent reasoning before the first word of the answer.
+    public var thinkingDuration: TimeInterval?
     public let createdAt: Date
     public var stats: GenerationStats?
     public var isVoiceOrigin: Bool
@@ -67,6 +69,7 @@ public struct ChatTurn: Identifiable, Codable, Sendable, Hashable {
         role: MessageRole,
         content: String,
         thinkingContent: String? = nil,
+        thinkingDuration: TimeInterval? = nil,
         createdAt: Date = Date(),
         stats: GenerationStats? = nil,
         isVoiceOrigin: Bool = false,
@@ -77,6 +80,7 @@ public struct ChatTurn: Identifiable, Codable, Sendable, Hashable {
         self.role = role
         self.content = content
         self.thinkingContent = thinkingContent
+        self.thinkingDuration = thinkingDuration
         self.createdAt = createdAt
         self.stats = stats
         self.isVoiceOrigin = isVoiceOrigin
@@ -147,6 +151,11 @@ public enum SupertonicVoice: String, Codable, Sendable, CaseIterable, Hashable, 
         }
     }
 
+    /// Just the name, without the technical code.
+    public var firstName: String {
+        displayName.split(separator: " ").first.map(String.init) ?? displayName
+    }
+
     public var toneDescription: String {
         switch self {
         case .f1: "Warm & balanced"
@@ -191,7 +200,12 @@ public struct AppPreferences: Codable, Sendable, Hashable {
     public var ttsSpeed: Double
     public var lowMemoryVoiceMode: Bool
     public var voiceIdleUnloadSeconds: TimeInterval
+    /// Sum up the oldest messages when a chat gets long.
     public var autoTrimContext: Bool
+    /// Show how fast each answer was written.
+    public var showsSpeed: Bool
+    /// Downloads the person asked for that haven't finished yet. They carry on by themselves.
+    public var pendingDownloadIDs: [String]
     public var hasCompletedOnboarding: Bool
 
     public init(
@@ -212,6 +226,8 @@ public struct AppPreferences: Codable, Sendable, Hashable {
         lowMemoryVoiceMode: Bool = false,
         voiceIdleUnloadSeconds: TimeInterval = 300,
         autoTrimContext: Bool = true,
+        showsSpeed: Bool = false,
+        pendingDownloadIDs: [String] = [],
         hasCompletedOnboarding: Bool = false
     ) {
         self.selectedChatModelID = selectedChatModelID
@@ -231,7 +247,41 @@ public struct AppPreferences: Codable, Sendable, Hashable {
         self.lowMemoryVoiceMode = lowMemoryVoiceMode
         self.voiceIdleUnloadSeconds = voiceIdleUnloadSeconds
         self.autoTrimContext = autoTrimContext
+        self.showsSpeed = showsSpeed
+        self.pendingDownloadIDs = pendingDownloadIDs
         self.hasCompletedOnboarding = hasCompletedOnboarding
+    }
+
+    /// Falls back to the default for any setting that is missing or no longer valid,
+    /// so adding one in an update never resets the others.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AppPreferences()
+        func read<Value: Decodable>(_ key: CodingKeys, _ fallback: Value) -> Value {
+            (try? values.decodeIfPresent(Value.self, forKey: key)) ?? fallback
+        }
+        self.init(
+            selectedChatModelID: read(.selectedChatModelID, defaults.selectedChatModelID),
+            selectedSTTModelID: read(.selectedSTTModelID, defaults.selectedSTTModelID),
+            selectedTTSModelID: read(.selectedTTSModelID, defaults.selectedTTSModelID),
+            contextWindow: read(.contextWindow, defaults.contextWindow),
+            kvCacheMode: read(.kvCacheMode, defaults.kvCacheMode),
+            enableThinking: read(.enableThinking, defaults.enableThinking),
+            reasoningBudget: read(.reasoningBudget, defaults.reasoningBudget),
+            temperature: read(.temperature, defaults.temperature),
+            topP: read(.topP, defaults.topP),
+            maxResponseTokens: read(.maxResponseTokens, defaults.maxResponseTokens),
+            systemPrompt: read(.systemPrompt, defaults.systemPrompt),
+            voiceSystemPrompt: read(.voiceSystemPrompt, defaults.voiceSystemPrompt),
+            selectedVoice: read(.selectedVoice, defaults.selectedVoice),
+            ttsSpeed: read(.ttsSpeed, defaults.ttsSpeed),
+            lowMemoryVoiceMode: read(.lowMemoryVoiceMode, defaults.lowMemoryVoiceMode),
+            voiceIdleUnloadSeconds: read(.voiceIdleUnloadSeconds, defaults.voiceIdleUnloadSeconds),
+            autoTrimContext: read(.autoTrimContext, defaults.autoTrimContext),
+            showsSpeed: read(.showsSpeed, defaults.showsSpeed),
+            pendingDownloadIDs: read(.pendingDownloadIDs, defaults.pendingDownloadIDs),
+            hasCompletedOnboarding: read(.hasCompletedOnboarding, defaults.hasCompletedOnboarding)
+        )
     }
 
     public var resolvedChatModel: ModelDescriptor {

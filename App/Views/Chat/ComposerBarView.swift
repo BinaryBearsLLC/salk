@@ -1,257 +1,189 @@
 import SalkCore
 import SwiftUI
 
-/// Floating ChatGPT-style composer bar with multiline input, live context usage pill,
-/// Qwen3.5 thinking toggle, Push-to-Talk dictation, Voice Loop launcher, and Stop Generation button.
-public struct ComposerBarView: View {
-    @Binding public var text: String
-    public let isGenerating: Bool
-    public let isLoadingModel: Bool
-    public let isDictating: Bool
-    public let dictationAudioLevel: Double
-    public let contextBudget: ContextBudgetStatus
-    public let thinkingEnabled: Bool
-    public let supportsThinking: Bool
-    public let onToggleThinking: @MainActor () -> Void
-    public let onSend: @MainActor () -> Void
-    public let onStop: @MainActor () -> Void
-    public let onTogglePushToTalk: @MainActor () -> Void
-    public let onOpenVoiceLoop: @MainActor () -> Void
-    public let onTrimContext: @MainActor () -> Void
+/// Where the person writes, dictates or starts talking.
+struct ComposerBarView: View {
+    @Binding var text: String
+    let isGenerating: Bool
+    let isDictating: Bool
+    let isPreparingDictation: Bool
+    let dictationLevel: Double
+    let thinksLonger: Bool
+    let canThinkLonger: Bool
+    /// `nil` while the chat is still short.
+    let contextFraction: Double?
+    let onToggleThinking: @MainActor () -> Void
+    let onSend: @MainActor () -> Void
+    let onStop: @MainActor () -> Void
+    let onDictate: @MainActor () -> Void
+    let onTalk: @MainActor () -> Void
+    let onShowContext: @MainActor () -> Void
 
-    @FocusState private var isInputFocused: Bool
+    @FocusState private var isFocused: Bool
 
-    public init(
-        text: Binding<String>,
-        isGenerating: Bool,
-        isLoadingModel: Bool,
-        isDictating: Bool,
-        dictationAudioLevel: Double,
-        contextBudget: ContextBudgetStatus,
-        thinkingEnabled: Bool,
-        supportsThinking: Bool,
-        onToggleThinking: @escaping @MainActor () -> Void,
-        onSend: @escaping @MainActor () -> Void,
-        onStop: @escaping @MainActor () -> Void,
-        onTogglePushToTalk: @escaping @MainActor () -> Void,
-        onOpenVoiceLoop: @escaping @MainActor () -> Void,
-        onTrimContext: @escaping @MainActor () -> Void
-    ) {
-        self._text = text
-        self.isGenerating = isGenerating
-        self.isLoadingModel = isLoadingModel
-        self.isDictating = isDictating
-        self.dictationAudioLevel = dictationAudioLevel
-        self.contextBudget = contextBudget
-        self.thinkingEnabled = thinkingEnabled
-        self.supportsThinking = supportsThinking
-        self.onToggleThinking = onToggleThinking
-        self.onSend = onSend
-        self.onStop = onStop
-        self.onTogglePushToTalk = onTogglePushToTalk
-        self.onOpenVoiceLoop = onOpenVoiceLoop
-        self.onTrimContext = onTrimContext
+    private var hasDraft: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var trimmedEmpty: Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var contextBadgeTint: Color {
-        switch contextBudget.level {
-        case .normal: return SalkTheme.Colors.inkSecondary
-        case .warning: return SalkTheme.Colors.warning
-        case .critical, .overflow: return SalkTheme.Colors.danger
-        }
-    }
-
-    public var body: some View {
-        VStack(spacing: 8) {
-            // Context warning banner when approaching limit
-            if contextBudget.shouldOfferTrim {
-                contextWarningStrip
+    var body: some View {
+        Group {
+            if isDictating || isPreparingDictation {
+                dictation
+            } else {
+                writing
             }
-
-            // Main glass composer surface
-            VStack(spacing: 8) {
-                if isDictating {
-                    dictationStrip
-                } else {
-                    TextField("Ask Salk anything offline…", text: $text, axis: .vertical)
-                        .font(SalkTheme.Typography.messageBody)
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                        .lineLimit(1...6)
-                        .focused($isInputFocused)
-                        .submitLabel(.send)
-                        .onSubmit {
-                            if !trimmedEmpty && !isGenerating {
-                                onSend()
-                            }
-                        }
-                        .padding(.horizontal, 4)
-                        .padding(.top, 2)
-                }
-
-                HStack(spacing: 8) {
-                    // Thinking toggle pill (Qwen3.5)
-                    if supportsThinking {
-                        Button {
-                            onToggleThinking()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "brain.head.profile")
-                                    .font(.caption2.weight(.semibold))
-                                Text("Think")
-                                    .font(SalkTheme.Typography.microBadge)
-                            }
-                            .foregroundStyle(thinkingEnabled ? SalkTheme.Colors.accent : SalkTheme.Colors.inkSecondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule()
-                                    .fill(thinkingEnabled ? SalkTheme.Colors.accentSoft : SalkTheme.Colors.surfaceSecondary.opacity(0.7))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(thinkingEnabled ? "Disable deep thinking" : "Enable deep thinking")
-                    }
-
-                    // Live context budget pill
-                    if contextBudget.usedTokens > 0 {
-                        contextPill
-                    }
-
-                    Spacer()
-
-                    SalkGlassContainer(spacing: 6) {
-                        HStack(spacing: 6) {
-                            // Push-to-Talk dictation mic button
-                            Button {
-                                onTogglePushToTalk()
-                            } label: {
-                                Image(systemName: isDictating ? "stop.circle.fill" : "mic.fill")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(isDictating ? SalkTheme.Colors.danger : SalkTheme.Colors.inkSecondary)
-                                    .frame(width: 34, height: 34)
-                                    .background(
-                                        Circle()
-                                            .fill(isDictating ? SalkTheme.Colors.danger.opacity(0.14) : SalkTheme.Colors.surfaceSecondary.opacity(0.7))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isGenerating || isLoadingModel)
-                            .accessibilityLabel(isDictating ? "Stop dictation" : "Dictate message")
-
-                            // Primary action: Stop / Send / Voice Loop
-                            if isGenerating {
-                                Button {
-                                    onStop()
-                                } label: {
-                                    Image(systemName: "stop.fill")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
-                                        .background(Circle().fill(SalkTheme.Colors.inkPrimary))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Stop generation")
-                            } else if !trimmedEmpty {
-                                Button {
-                                    isInputFocused = false
-                                    onSend()
-                                } label: {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
-                                        .background(Circle().fill(SalkTheme.Colors.accent))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(isLoadingModel)
-                                .accessibilityLabel("Send message")
-                            } else {
-                                Button {
-                                    isInputFocused = false
-                                    onOpenVoiceLoop()
-                                } label: {
-                                    Image(systemName: "waveform")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
-                                        .background(Circle().fill(SalkTheme.Colors.accent))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(isLoadingModel)
-                                .accessibilityLabel("Start hands-free voice conversation")
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .salkGlassRoundedRect(cornerRadius: SalkTheme.Layout.composerRadius)
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
-    }
-
-    private var dictationStrip: some View {
-        HStack(spacing: 10) {
-            CompactAudioBarsView(audioLevel: dictationAudioLevel, tint: SalkTheme.Colors.accent)
-            Text("Listening locally via Parakeet… Tap stop to transcribe")
-                .font(SalkTheme.Typography.label)
-                .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                .lineLimit(1)
-            Spacer()
-        }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 4)
-    }
-
-    private var contextPill: some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(contextBadgeTint)
-                .frame(width: 6, height: 6)
-            Text("\(contextBudget.percentUsed)% ctx")
-                .font(SalkTheme.Typography.metricMono)
-                .foregroundStyle(contextBadgeTint)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .frame(minHeight: 112)
         .background(
-            Capsule()
-                .fill(contextBadgeTint.opacity(0.10))
+            RoundedRectangle(cornerRadius: SalkTheme.Layout.composerRadius, style: .continuous)
+                .fill(SalkTheme.Colors.surface)
         )
-        .accessibilityLabel("Context window \(contextBudget.percentUsed) percent used")
+        .overlay(
+            RoundedRectangle(cornerRadius: SalkTheme.Layout.composerRadius, style: .continuous)
+                .strokeBorder(SalkTheme.Colors.hairline, lineWidth: 1)
+        )
     }
 
-    private var contextWarningStrip: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(contextBadgeTint)
+    // MARK: - Writing
 
-            Text(
-                contextBudget.level == .overflow || contextBudget.level == .critical
-                    ? "Context at \(contextBudget.percentUsed)% (\(contextBudget.usedTokens)/\(contextBudget.effectivePromptLimit) tokens)"
-                    : "Context nearing limit (\(contextBudget.percentUsed)%)"
+    private var writing: some View {
+        VStack(spacing: 0) {
+            TextField(
+                "Message Salk",
+                text: $text,
+                prompt: Text("Message Salk").foregroundStyle(SalkTheme.Colors.inkTertiary),
+                axis: .vertical
             )
-            .font(SalkTheme.Typography.caption)
+            .lineLimit(1...6)
+            .focused($isFocused)
+            .font(SalkTheme.Typography.messageBody)
             .foregroundStyle(SalkTheme.Colors.inkPrimary)
+            .tint(SalkTheme.Colors.accent)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { isFocused = true }
 
-            Spacer()
-
-            Button("Trim Older") {
-                onTrimContext()
+            HStack(spacing: 6) {
+                if canThinkLonger { thinkPill }
+                if let contextFraction { contextButton(contextFraction) }
+                Spacer(minLength: 0)
+                trailingButtons
             }
-            .font(SalkTheme.Typography.microBadge)
-            .foregroundStyle(SalkTheme.Colors.accent)
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .salkGlassCapsule(tint: contextBadgeTint)
+    }
+
+    private var thinkPill: some View {
+        Button(action: onToggleThinking) {
+            HStack(spacing: 9) {
+                Circle()
+                    .fill(thinksLonger ? SalkTheme.Colors.accent : .clear)
+                    .overlay {
+                        if !thinksLonger {
+                            Circle().strokeBorder(SalkTheme.Colors.inkSecondary, lineWidth: 1.5)
+                        }
+                    }
+                    .frame(width: 9, height: 9)
+                Text("Think longer")
+                    .font(SalkTheme.Typography.caption)
+                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .padding(.leading, 13)
+            .padding(.trailing, 16)
+            .frame(minHeight: SalkTheme.Layout.touchTarget)
+            .background(Capsule().fill(thinksLonger ? SalkTheme.Colors.surfaceSecondary : .clear))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(thinksLonger ? .isSelected : [])
+        .accessibilityHint("Salk reasons before answering. Better for hard questions, slower for easy ones.")
+    }
+
+    private func contextButton(_ fraction: Double) -> some View {
+        Button(action: onShowContext) {
+            ContextDiscView(fraction: fraction)
+        }
+        .buttonStyle(SalkIconButtonStyle())
+        .accessibilityLabel("This chat is getting long")
+        .accessibilityValue("\(Int((fraction * 100).rounded())) percent full")
+    }
+
+    @ViewBuilder
+    private var trailingButtons: some View {
+        if isGenerating {
+            Button(action: onStop) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(SalkTheme.Colors.onInk)
+                    .frame(width: 14, height: 14)
+            }
+            .buttonStyle(SalkIconButtonStyle(fill: SalkTheme.Colors.inkPrimary))
+            .accessibilityLabel("Stop")
+        } else {
+            Button(action: onDictate) {
+                Image(systemName: "mic")
+            }
+            .buttonStyle(SalkIconButtonStyle())
+            .accessibilityLabel("Dictate")
+
+            if hasDraft {
+                Button {
+                    isFocused = false
+                    onSend()
+                } label: {
+                    Image(systemName: "arrow.up").fontWeight(.bold)
+                }
+                .buttonStyle(accentIcon)
+                .accessibilityLabel("Send")
+            } else {
+                Button {
+                    isFocused = false
+                    onTalk()
+                } label: {
+                    Image(systemName: "waveform").fontWeight(.semibold)
+                }
+                .buttonStyle(accentIcon)
+                .accessibilityLabel("Talk to Salk")
+            }
+        }
+    }
+
+    private var accentIcon: SalkIconButtonStyle {
+        SalkIconButtonStyle(fill: SalkTheme.Colors.accent, foreground: SalkTheme.Colors.onAccent)
+    }
+
+    // MARK: - Dictation
+
+    private var dictation: some View {
+        HStack(spacing: 12) {
+            SunView(mode: isDictating ? .listening : .thinking, radius: 15, level: isDictating ? dictationLevel : nil)
+                .frame(width: 36, height: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(isDictating ? "Listening" : "Getting ready")
+                    .font(.system(.body, weight: .semibold))
+                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                Text("Tap stop and it becomes text")
+                    .font(SalkTheme.Typography.caption)
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            }
+            Spacer(minLength: 0)
+            if isDictating {
+                Button(action: onDictate) {
+                    RoundedRectangle(cornerRadius: 3.5)
+                        .fill(SalkTheme.Colors.onInk)
+                        .frame(width: 16, height: 16)
+                }
+                .buttonStyle(SalkIconButtonStyle(fill: SalkTheme.Colors.inkPrimary, size: 52))
+                .accessibilityLabel("Stop dictating")
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(minHeight: 100)
     }
 }

@@ -1,190 +1,218 @@
 import SalkCore
 import SwiftUI
 
-/// Renders an individual user or assistant message row in a clean, editorial ChatGPT-style layout.
-public struct MessageRowView: View {
-    public let turn: ChatTurn
-    public let isLastAssistantMessage: Bool
-    public let canRegenerate: Bool
-    public let isCopied: Bool
-    public let isSpeaking: Bool
-    public let onCopy: @MainActor () -> Void
-    public let onReadAloud: @MainActor () -> Void
-    public let onRegenerate: @MainActor () -> Void
+/// What the person wrote.
+struct UserMessageRow: View {
+    let text: String
 
-    public init(
-        turn: ChatTurn,
-        isLastAssistantMessage: Bool,
-        canRegenerate: Bool,
-        isCopied: Bool,
-        isSpeaking: Bool,
-        onCopy: @escaping @MainActor () -> Void,
-        onReadAloud: @escaping @MainActor () -> Void,
-        onRegenerate: @escaping @MainActor () -> Void
-    ) {
-        self.turn = turn
-        self.isLastAssistantMessage = isLastAssistantMessage
-        self.canRegenerate = canRegenerate
-        self.isCopied = isCopied
-        self.isSpeaking = isSpeaking
-        self.onCopy = onCopy
-        self.onReadAloud = onReadAloud
-        self.onRegenerate = onRegenerate
-    }
-
-    public var body: some View {
-        Group {
-            if turn.role == .user {
-                userMessageRow
-            } else {
-                assistantMessageRow
-            }
-        }
-        .frame(maxWidth: SalkTheme.Layout.messageMaxWidth, alignment: .leading)
-        .frame(maxWidth: .infinity)
-    }
-
-    // MARK: - User Message Bubble
-
-    private var userMessageRow: some View {
-        HStack {
-            Spacer(minLength: 48)
-
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(turn.content)
-                    .font(SalkTheme.Typography.messageBody)
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 11)
-                    .background(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .fill(SalkTheme.Colors.surfaceSecondary)
-                    )
-                    .contextMenu {
-                        Button {
-                            onCopy()
-                        } label: {
-                            Label("Copy", systemImage: "doc.on.doc")
-                        }
-                    }
-
-                if turn.isVoiceOrigin {
-                    HStack(spacing: 4) {
-                        Image(systemName: "waveform")
-                            .font(.caption2)
-                        Text("Voice")
-                            .font(SalkTheme.Typography.caption)
-                    }
-                    .foregroundStyle(SalkTheme.Colors.inkTertiary)
-                    .padding(.trailing, 4)
-                }
-            }
-        }
-    }
-
-    // MARK: - Assistant Editorial Flow
-
-    private var assistantMessageRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Subtle assistant header mark
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .fill(SalkTheme.Colors.accentSoft)
-                        .frame(width: 24, height: 24)
-                    Text("S")
-                        .font(.system(size: 13, weight: .bold, design: .serif))
-                        .foregroundStyle(SalkTheme.Colors.accent)
-                }
-
-                Text("Salk")
-                    .font(SalkTheme.Typography.label.weight(.semibold))
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
-
-                if turn.isVoiceOrigin {
-                    Label("Voice", systemImage: "waveform")
-                        .font(SalkTheme.Typography.microBadge)
-                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(SalkTheme.Colors.surfaceSecondary))
-                }
-
-                Spacer()
-
-                if let stats = turn.stats, !turn.isStreaming {
-                    Text("\(stats.formattedSpeed) · \(stats.backendDevice)")
-                        .font(SalkTheme.Typography.metricMono)
-                        .foregroundStyle(SalkTheme.Colors.inkTertiary)
-                }
-            }
-
-            // Collapsible Qwen3.5 thinking section
-            if let thinking = turn.thinkingContent,
-               !thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ThinkingDisclosureView(
-                    thinkingText: thinking,
-                    isActivelyThinking: turn.isStreaming && turn.content.isEmpty
+    var body: some View {
+        Text(text)
+            .font(SalkTheme.Typography.bubbleBody)
+            .foregroundStyle(SalkTheme.Colors.inkPrimary)
+            .textSelection(.enabled)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: SalkTheme.Layout.bubbleRadius,
+                    bottomLeadingRadius: SalkTheme.Layout.bubbleRadius,
+                    bottomTrailingRadius: 6,
+                    topTrailingRadius: SalkTheme.Layout.bubbleRadius,
+                    style: .continuous
                 )
-            }
-
-            // Streaming Markdown response body
-            StreamingMarkdownView(
-                markdown: turn.content,
-                isStreaming: turn.isStreaming
+                .fill(SalkTheme.Colors.bubble)
             )
+            .frame(maxWidth: 292, alignment: .trailing)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityLabel("You said: \(text)")
+    }
+}
 
-            // Action strip once streaming finishes
-            if !turn.isStreaming && !turn.content.isEmpty {
-                actionStrip
-            }
-        }
-        .padding(.vertical, 4)
+/// Salk's side of the chat: its sun, the reasoning, the answer and what can be done with it.
+struct AssistantMessageRow: View, Equatable {
+    let turn: ChatTurn
+    let canTryAgain: Bool
+    let preparation: ReplyPreparation?
+    let thinkingStartedAt: Date?
+    let isReadingAloud: Bool
+    let readingBlockID: String?
+    let isCopied: Bool
+    let showsSpeed: Bool
+    let onCopy: @MainActor () -> Void
+    let onReadAloud: @MainActor () -> Void
+    let onTryAgain: @MainActor () -> Void
+
+    nonisolated static func == (lhs: AssistantMessageRow, rhs: AssistantMessageRow) -> Bool {
+        lhs.turn == rhs.turn
+            && lhs.canTryAgain == rhs.canTryAgain
+            && lhs.preparation == rhs.preparation
+            && lhs.thinkingStartedAt == rhs.thinkingStartedAt
+            && lhs.isReadingAloud == rhs.isReadingAloud
+            && lhs.readingBlockID == rhs.readingBlockID
+            && lhs.isCopied == rhs.isCopied
+            && lhs.showsSpeed == rhs.showsSpeed
     }
 
-    private var actionStrip: some View {
-        HStack(spacing: 14) {
-            Button {
-                onCopy()
-            } label: {
-                Label(isCopied ? "Copied" : "Copy", systemImage: isCopied ? "checkmark" : "doc.on.doc")
-                    .font(SalkTheme.Typography.caption.weight(.medium))
-                    .foregroundStyle(isCopied ? SalkTheme.Colors.offlineGreen : SalkTheme.Colors.inkSecondary)
-            }
-            .buttonStyle(.plain)
+    private var reasoning: String? {
+        guard let text = turn.thinkingContent, !text.isEmpty else { return nil }
+        return text
+    }
 
-            Button {
-                onReadAloud()
-            } label: {
-                Label(
-                    isSpeaking ? "Stop" : "Read Aloud",
-                    systemImage: isSpeaking ? "stop.circle.fill" : "speaker.wave.2"
-                )
-                .font(SalkTheme.Typography.caption.weight(.medium))
-                .foregroundStyle(isSpeaking ? SalkTheme.Colors.accent : SalkTheme.Colors.inkSecondary)
-            }
-            .buttonStyle(.plain)
+    private var hasAnswer: Bool {
+        !turn.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
-            if isLastAssistantMessage && canRegenerate {
-                Button {
-                    onRegenerate()
-                } label: {
-                    Label("Regenerate", systemImage: "arrow.clockwise")
-                        .font(SalkTheme.Typography.caption.weight(.medium))
-                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+    private var wasStoppedEarly: Bool { !turn.isStreaming && !hasAnswer }
+
+    private var sunMode: SunMode {
+        if turn.isStreaming { return hasAnswer ? .speaking : .thinking }
+        if isReadingAloud { return .speaking }
+        return wasStoppedEarly ? .still : .idle
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            SunView(mode: sunMode, radius: 15, isAnimated: turn.isStreaming || isReadingAloud)
+                .frame(width: 36, height: 36)
+                .padding(.top, 4)
+
+            VStack(alignment: .leading, spacing: 0) {
+                if turn.isStreaming && !hasAnswer {
+                    waiting
+                } else {
+                    if let reasoning {
+                        ThoughtSummaryView(reasoning: reasoning, duration: turn.thinkingDuration)
+                    }
+                    if hasAnswer {
+                        StreamingMarkdownView(
+                            markdown: turn.content,
+                            isStreaming: turn.isStreaming,
+                            readingBlockID: isReadingAloud ? readingBlockID : nil
+                        )
+                        .padding(.top, reasoning == nil ? 11 : 2)
+                    } else {
+                        Text("Stopped before it answered.")
+                            .font(SalkTheme.Typography.caption)
+                            .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                            .frame(minHeight: SalkTheme.Layout.touchTarget)
+                    }
+                    if !turn.isStreaming {
+                        actions
+                    }
                 }
-                .buttonStyle(.plain)
             }
-
-            Spacer()
-
-            if let kv = turn.stats?.activeKVFormat, !kv.isEmpty, kv != "Not Loaded" {
-                Text(kv)
-                    .font(SalkTheme.Typography.microBadge)
-                    .foregroundStyle(SalkTheme.Colors.inkTertiary)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.top, 2)
+    }
+
+    // MARK: - Before the answer
+
+    @ViewBuilder
+    private var waiting: some View {
+        if let reasoning {
+            LiveReasoningView(reasoning: reasoning, startedAt: thinkingStartedAt)
+        } else {
+            Text(waitingText)
+                .font(SalkTheme.Typography.caption)
+                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                .frame(minHeight: SalkTheme.Layout.touchTarget)
+        }
+    }
+
+    private var waitingText: String {
+        switch preparation {
+        case .loadingModel: return "Waking up. The first answer takes a little longer."
+        case .makingRoom: return "Summing up the oldest messages to make room"
+        case nil: return "Thinking"
+        }
+    }
+
+    // MARK: - After the answer
+
+    @ViewBuilder
+    private var actions: some View {
+        if isReadingAloud {
+            Button(action: onReadAloud) {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 2.5)
+                        .fill(SalkTheme.Colors.accent)
+                        .frame(width: 11, height: 11)
+                    Text("Stop reading")
+                        .font(SalkTheme.Typography.caption)
+                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 16)
+                .frame(minHeight: SalkTheme.Layout.touchTarget)
+                .background(Capsule().fill(SalkTheme.Colors.bubble))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 10)
+        } else {
+            HStack(spacing: 0) {
+                if hasAnswer {
+                    Button(action: onCopy) {
+                        Image(systemName: isCopied ? "checkmark" : "square.on.square")
+                    }
+                    .accessibilityLabel(isCopied ? "Copied" : "Copy")
+
+                    Button(action: onReadAloud) {
+                        Image(systemName: "speaker.wave.2")
+                    }
+                    .accessibilityLabel("Read aloud")
+                }
+                if canTryAgain {
+                    Button(action: onTryAgain) {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("Try again")
+                }
+                if showsSpeed, let speed = turn.stats?.formattedSpeed {
+                    Text(speed)
+                        .font(SalkTheme.Typography.metricMono)
+                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                        .padding(.leading, 6)
+                }
+            }
+            .buttonStyle(SalkIconButtonStyle(foreground: SalkTheme.Colors.inkSecondary))
+            .padding(.leading, -12)
+            .padding(.top, hasAnswer ? 4 : 0)
+        }
+    }
+}
+
+/// Marks the point before which the model only has notes, or nothing.
+/// Every message above it can still be read.
+struct MemoryNoteRow: View {
+    let summary: String?
+    let onOpen: @MainActor () -> Void
+
+    var body: some View {
+        if summary != nil {
+            Button(action: onOpen) {
+                HStack(spacing: 6) {
+                    Text("Salk summed up the messages above")
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .label()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows the summary")
+        } else {
+            Text("Salk no longer remembers the messages above")
+                .label()
+        }
+    }
+}
+
+private extension View {
+    func label() -> some View {
+        font(SalkTheme.Typography.caption)
+            .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, minHeight: SalkTheme.Layout.touchTarget)
+            .overlay(alignment: .top) { SalkHairline() }
     }
 }

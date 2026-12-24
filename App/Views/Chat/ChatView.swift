@@ -1,358 +1,492 @@
+import AVFAudio
 import SalkCore
 import SwiftUI
 
-/// Primary conversational chat screen with smooth streaming auto-scroll,
-/// Jonas Salk editorial empty state, offline readiness banner, and floating glass composer.
-public struct ChatView: View {
-    @Bindable public var chatViewModel: ChatViewModel
-    @Bindable public var voiceLoopViewModel: VoiceLoopViewModel
-    public let hasInstalledChatModel: Bool
-    public let thinkingEnabled: Bool
-    public let supportsThinking: Bool
-    public let isOfflineMode: Bool
-    public let onToggleThinking: @MainActor () -> Void
-    public let onOpenVoiceLoop: @MainActor () -> Void
-    public let onOpenModels: @MainActor () -> Void
+/// The chat: what was said, and the composer to say more.
+struct ChatView: View {
+    @Bindable var chatViewModel: ChatViewModel
+    @Bindable var voiceLoopViewModel: VoiceLoopViewModel
+    @Bindable var modelManager: ModelManagerViewModel
+    let preferences: AppPreferences
+    let onToggleThinking: @MainActor () -> Void
+    let onOpenVoiceMode: @MainActor () -> Void
+    let onOpenModels: @MainActor () -> Void
 
-    @State private var shouldAutoScroll = true
+    @State private var followsAnswer = true
+    @State private var sheet: ChatSheet?
+    /// What the person wanted to do when a sheet had to come first.
+    @State private var pendingVoiceAction: VoiceAction?
+    /// Set only by the button that says yes: closing the sheet any other way means no.
+    @State private var isVoiceActionConfirmed = false
+    @State private var closedSheetWasMicrophone = false
+    @AppStorage("salk.voiceHintDismissed") private var isVoiceHintDismissed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let bottomAnchorID = "salk-chat-bottom-anchor"
+    private static let bottomID = "chat-bottom"
 
-    private let starterPrompts: [(icon: String, title: String, prompt: String)] = [
-        ("sparkles", "Explain clearly", "Explain how Apple Silicon unified memory helps local AI models run fast on an iPhone."),
-        ("chevron.left.forwardslash.chevron.right", "Write Swift code", "Write a clean Swift 6 actor that debounces async search queries with cancellation support."),
-        ("text.alignleft", "Draft privately", "Help me structure a concise technical design memo for an offline-first mobile app."),
-        ("lightbulb", "Think step by step", "Give me a 5-day study plan to understand quantized neural networks and KV-cache compression.")
+    private enum VoiceAction { case dictate, talk }
+
+    private enum ChatSheet: Identifiable {
+        case summary(String)
+        case longChat
+        case microphone
+        case voiceDownload([ModelDescriptor])
+
+        var id: String {
+            switch self {
+            case .summary: return "summary"
+            case .longChat: return "longChat"
+            case .microphone: return "microphone"
+            case .voiceDownload: return "voiceDownload"
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if chatViewModel.messages.isEmpty {
+                newChat
+            } else {
+                transcript
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SalkTheme.Colors.canvas)
+        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        .sheet(item: $sheet, onDismiss: continueVoiceAction) { sheet in
+            switch sheet {
+            case .summary(let text): SummarySheet(text: text)
+            case .longChat: longChatSheet
+            case .microphone: MicrophoneSheet(onAccept: confirmVoiceAction, onDecline: { self.sheet = nil })
+            case .voiceDownload(let models):
+                VoiceDownloadSheet(
+                    modelManager: modelManager,
+                    models: models,
+                    onReady: confirmVoiceAction,
+                    onClose: { self.sheet = nil }
+                )
+            }
+        }
+    }
+
+    // MARK: - New chat
+
+    private static let starters = [
+        "Write a message I've been putting off",
+        "Explain a letter I received",
+        "Help me choose between two things"
     ]
 
-    public init(
-        chatViewModel: ChatViewModel,
-        voiceLoopViewModel: VoiceLoopViewModel,
-        hasInstalledChatModel: Bool,
-        thinkingEnabled: Bool,
-        supportsThinking: Bool,
-        isOfflineMode: Bool,
-        onToggleThinking: @escaping @MainActor () -> Void,
-        onOpenVoiceLoop: @escaping @MainActor () -> Void,
-        onOpenModels: @escaping @MainActor () -> Void
-    ) {
-        self.chatViewModel = chatViewModel
-        self.voiceLoopViewModel = voiceLoopViewModel
-        self.hasInstalledChatModel = hasInstalledChatModel
-        self.thinkingEnabled = thinkingEnabled
-        self.supportsThinking = supportsThinking
-        self.isOfflineMode = isOfflineMode
-        self.onToggleThinking = onToggleThinking
-        self.onOpenVoiceLoop = onOpenVoiceLoop
-        self.onOpenModels = onOpenModels
-    }
-
-    private var lastAssistantMessageID: UUID? {
-        chatViewModel.messages.last(where: { $0.role == .assistant })?.id
-    }
-
-    public var body: some View {
-        ZStack(alignment: .top) {
-            SalkTheme.Colors.canvas
-                .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                topBanners
-
-                if chatViewModel.messages.isEmpty {
-                    emptyStateScroll
-                } else {
-                    transcriptScroll
-                }
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            ComposerBarView(
-                text: $chatViewModel.draftText,
-                isGenerating: chatViewModel.isGenerating,
-                isLoadingModel: chatViewModel.isLoadingModel,
-                isDictating: voiceLoopViewModel.isPushToTalkRecording,
-                dictationAudioLevel: voiceLoopViewModel.audioLevel,
-                contextBudget: chatViewModel.contextBudget,
-                thinkingEnabled: thinkingEnabled,
-                supportsThinking: supportsThinking,
-                onToggleThinking: onToggleThinking,
-                onSend: {
-                    shouldAutoScroll = true
-                    Task { await chatViewModel.sendDraft() }
-                },
-                onStop: {
-                    Task { await chatViewModel.cancelGeneration() }
-                },
-                onTogglePushToTalk: {
-                    Task { await voiceLoopViewModel.togglePushToTalk() }
-                },
-                onOpenVoiceLoop: onOpenVoiceLoop,
-                onTrimContext: {
-                    Task { _ = await chatViewModel.trimActiveConversationHistory() }
-                }
-            )
-        }
-    }
-
-    // MARK: - Top Inline Status & Error Banners
-
-    @ViewBuilder
-    private var topBanners: some View {
-        VStack(spacing: 6) {
-            if chatViewModel.isLoadingModel, let status = chatViewModel.loadingStatusText {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(SalkTheme.Colors.accent)
-                    Text(status)
-                        .font(SalkTheme.Typography.caption.weight(.medium))
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .salkGlassCapsule()
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-            }
-
-            if let statusMessage = chatViewModel.statusBannerMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundStyle(SalkTheme.Colors.accent)
-                    Text(statusMessage)
-                        .font(SalkTheme.Typography.caption)
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                    Spacer()
-                    Button {
-                        chatViewModel.dismissStatusBanner()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .salkContentCard(cornerRadius: 12)
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-            }
-
-            if let err = chatViewModel.errorBannerMessage ?? voiceLoopViewModel.errorMessage {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(SalkTheme.Colors.danger)
-                        .padding(.top, 2)
-
-                    Text(err)
-                        .font(SalkTheme.Typography.caption)
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Spacer(minLength: 6)
-
-                    if !hasInstalledChatModel {
-                        Button("Models") {
-                            onOpenModels()
+    private var newChat: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 12)
+                    SunView(mode: .idle, radius: min(108, proxy.size.height * 0.2))
+                        .frame(maxWidth: .infinity)
+                    Spacer(minLength: 24)
+                    Text("What's on your mind?")
+                        .salkTitle(32)
+                        .padding(.bottom, 18)
+                    ForEach(Self.starters, id: \.self) { starter in
+                        Button {
+                            chatViewModel.draftText = starter
+                        } label: {
+                            Text(starter)
+                                .font(SalkTheme.Typography.messageBody)
+                                .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                                .multilineTextAlignment(.leading)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        .font(SalkTheme.Typography.microBadge)
-                        .foregroundStyle(SalkTheme.Colors.accent)
                         .buttonStyle(.plain)
+                        .overlay(alignment: .top) { SalkHairline() }
                     }
-
-                    Button {
-                        chatViewModel.dismissErrorBanner()
-                        Task { await voiceLoopViewModel.clearError() }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                    }
-                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(SalkTheme.Colors.danger.opacity(0.10))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(SalkTheme.Colors.danger.opacity(0.28), lineWidth: 1)
-                )
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.horizontal, 28)
+                .padding(.bottom, 16)
+                .frame(minHeight: proxy.size.height)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
-    // MARK: - Message List
+    // MARK: - Transcript
 
-    private var transcriptScroll: some View {
+    private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 22) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     ForEach(chatViewModel.messages) { turn in
-                        MessageRowView(
-                            turn: turn,
-                            isLastAssistantMessage: turn.id == lastAssistantMessageID,
-                            canRegenerate: chatViewModel.canRegenerate,
-                            isCopied: chatViewModel.copiedMessageID == turn.id,
-                            isSpeaking: chatViewModel.speakingMessageID == turn.id,
-                            onCopy: {
-                                chatViewModel.copyMessage(turn)
-                            },
-                            onReadAloud: {
-                                Task { await chatViewModel.toggleReadAloud(for: turn) }
-                            },
-                            onRegenerate: {
-                                shouldAutoScroll = true
-                                Task { await chatViewModel.regenerateLastResponse() }
+                        if turn.id == chatViewModel.memory.firstRememberedID {
+                            MemoryNoteRow(summary: chatViewModel.memory.summary) {
+                                sheet = chatViewModel.memory.summary.map(ChatSheet.summary)
                             }
-                        )
-                        .id(turn.id)
+                        }
+                        row(for: turn)
                     }
-
-                    Color.clear
-                        .frame(height: 14)
-                        .id(bottomAnchorID)
-                }
-                .padding(.horizontal, SalkTheme.Layout.horizontalPadding)
-                .padding(.top, 14)
-            }
-            .salkSoftScrollEdge()
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: chatViewModel.messages.count) { _, _ in
-                guard shouldAutoScroll else { return }
-                withAnimation(.easeOut(duration: 0.2)) {
-                    proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-                }
-            }
-            .onChange(
-                of: (chatViewModel.messages.last?.content.count ?? 0)
-                    + (chatViewModel.messages.last?.thinkingContent?.count ?? 0)
-            ) { _, _ in
-                guard shouldAutoScroll && chatViewModel.isGenerating else { return }
-                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-            }
-        }
-    }
-
-    // MARK: - Editorial Empty State
-
-    private var emptyStateScroll: some View {
-        ScrollView {
-            VStack(spacing: 24) {
-                Spacer(minLength: 28)
-
-                VStack(spacing: 12) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(SalkTheme.Colors.offlineGreen)
-                            .frame(width: 7, height: 7)
-                        Text(isOfflineMode ? "Airplane Mode · 100% On-Device" : "Free · Private · 100% Offline AI")
-                            .font(SalkTheme.Typography.microBadge)
-                            .foregroundStyle(SalkTheme.Colors.offlineGreen)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule()
-                            .fill(SalkTheme.Colors.offlineGreen.opacity(0.11))
-                    )
-
-                    Text("What can I help with?")
-                        .font(SalkTheme.Typography.editorialHero)
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                        .multilineTextAlignment(.center)
-
-                    Text("Every word stays on your iPhone. Powered locally by \(chatViewModel.activeModelDisplayName) on Apple Silicon.")
-                        .font(SalkTheme.Typography.label)
-                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 340)
-                }
-
-                if !hasInstalledChatModel {
-                    missingModelCard
-                } else {
-                    starterGrid
-                }
-
-                Spacer(minLength: 20)
-            }
-            .padding(.horizontal, 20)
-            .frame(maxWidth: SalkTheme.Layout.messageMaxWidth)
-            .frame(maxWidth: .infinity)
-        }
-        .salkSoftScrollEdge()
-        .scrollDismissesKeyboard(.interactively)
-    }
-
-    private var missingModelCard: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "arrow.down.circle")
-                .font(.system(size: 32, weight: .light))
-                .foregroundStyle(SalkTheme.Colors.accent)
-
-            Text("Download a local model to begin")
-                .font(SalkTheme.Typography.sectionHeader)
-                .foregroundStyle(SalkTheme.Colors.inkPrimary)
-
-            Text("Install Qwen 3.5 4B once (~2.74 GB), then chat and think completely offline—even in Airplane Mode.")
-                .font(SalkTheme.Typography.caption)
-                .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                .multilineTextAlignment(.center)
-
-            Button {
-                onOpenModels()
-            } label: {
-                Label("Open Model Manager", systemImage: "cpu")
-                    .font(SalkTheme.Typography.label.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-            }
-            .salkProminentActionButtonStyle()
-        }
-        .padding(20)
-        .salkContentCard(cornerRadius: 20)
-        .frame(maxWidth: 420)
-    }
-
-    private var starterGrid: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 155), spacing: 10)],
-            spacing: 10
-        ) {
-            ForEach(starterPrompts, id: \.title) { item in
-                Button {
-                    shouldAutoScroll = true
-                    Task { await chatViewModel.sendMessage(item.prompt) }
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: item.icon)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(SalkTheme.Colors.accent)
-
-                        Text(item.title)
-                            .font(SalkTheme.Typography.label.weight(.semibold))
-                            .foregroundStyle(SalkTheme.Colors.inkPrimary)
-
-                        Text(item.prompt)
+                    if chatViewModel.isCompacting, chatViewModel.preparation == nil {
+                        Text("Summing up the oldest messages")
                             .font(SalkTheme.Typography.caption)
                             .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .salkContentCard(cornerRadius: 16)
+                    Color.clear.frame(height: 1).id(Self.bottomID)
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(maxWidth: SalkTheme.Layout.messageMaxWidth)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.top, for: .alignment)
+            .id(chatViewModel.activeConversation?.id)
+            .onScrollPhaseChange { _, phase, context in
+                // Scrolling back while Salk writes means "let me read"; returning to the end means "go on".
+                let geometry = context.geometry
+                if phase == .interacting {
+                    followsAnswer = false
+                } else if phase == .idle, geometry.contentSize.height - geometry.visibleRect.maxY < 80 {
+                    followsAnswer = true
+                }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.visibleRect.height } action: { _, _ in
+                // The keyboard or a card took some room.
+                if followsAnswer { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
+            .onChange(of: chatViewModel.messages.count) {
+                followsAnswer = true
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) {
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
+            }
+            .onChange(of: streamedLength) {
+                if followsAnswer, chatViewModel.isGenerating {
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
             }
         }
+    }
+
+    private var streamedLength: Int {
+        guard let last = chatViewModel.messages.last else { return 0 }
+        return last.content.utf8.count + (last.thinkingContent?.utf8.count ?? 0)
+    }
+
+    @ViewBuilder
+    private func row(for turn: ChatTurn) -> some View {
+        let isLast = turn.id == chatViewModel.messages.last?.id
+        if turn.role == .assistant {
+            AssistantMessageRow(
+                turn: turn,
+                canTryAgain: isLast && modelManager.hasInstalledChatModel && !chatViewModel.isGenerating,
+                preparation: turn.isStreaming ? chatViewModel.preparation : nil,
+                thinkingStartedAt: turn.isStreaming ? chatViewModel.thinkingStartedAt : nil,
+                isReadingAloud: chatViewModel.speakingMessageID == turn.id,
+                readingBlockID: chatViewModel.speakingMessageID == turn.id ? chatViewModel.speakingBlockID : nil,
+                isCopied: chatViewModel.copiedMessageID == turn.id,
+                showsSpeed: preferences.showsSpeed,
+                onCopy: { chatViewModel.copyMessage(turn) },
+                onReadAloud: { readAloud(turn) },
+                onTryAgain: { Task { await chatViewModel.regenerateLastResponse() } }
+            )
+            .equatable()
+        } else if turn.role == .user {
+            UserMessageRow(text: turn.content)
+        }
+    }
+
+    // MARK: - Footer
+
+    private var footer: some View {
+        VStack(spacing: 10) {
+            notice
+            if modelManager.isMissingChatModel {
+                MissingModelCard(modelManager: modelManager, onOpenModels: onOpenModels)
+            } else {
+                composer
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .frame(maxWidth: SalkTheme.Layout.messageMaxWidth)
+        .frame(maxWidth: .infinity)
+        .background(SalkTheme.Colors.canvas)
+    }
+
+    @ViewBuilder
+    private var notice: some View {
+        if let error = chatViewModel.errorBannerMessage ?? voiceLoopViewModel.dictationErrorMessage,
+           modelManager.hasInstalledChatModel {
+            SalkNoticeCard(title: nil, message: error) {
+                if chatViewModel.isLastMessageUnanswered {
+                    Button("Try again") { Task { await chatViewModel.regenerateLastResponse() } }
+                        .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+                }
+                Button("Close") {
+                    chatViewModel.dismissErrorBanner()
+                    voiceLoopViewModel.dismissDictationError()
+                }
+            }
+        } else if chatViewModel.needsLongChatChoice, !chatViewModel.isGenerating {
+            SalkNoticeCard(
+                title: "This chat is almost full",
+                message: "To keep going, Salk can forget the oldest messages, or you can start again."
+            ) {
+                Button("Forget the oldest") { Task { await chatViewModel.forgetOldestMessages() } }
+                    .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+                Button("Start a new chat") { _ = chatViewModel.createNewConversation() }
+            }
+        } else if chatViewModel.isLastMessageUnanswered, modelManager.hasInstalledChatModel {
+            SalkNoticeCard(title: nil, message: "Your last message is still waiting for an answer.") {
+                Button("Answer it") { Task { await chatViewModel.regenerateLastResponse() } }
+                    .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+            }
+        } else if showsVoiceHint {
+            Text("Rather talk? Tap the orange button.")
+                .font(SalkTheme.Typography.caption)
+                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 10)
+        }
+    }
+
+    /// Only after the very first answer.
+    private var showsVoiceHint: Bool {
+        !isVoiceHintDismissed
+            && !chatViewModel.isGenerating
+            && chatViewModel.filteredConversations.count == 1
+            && chatViewModel.messages.count == 2
+            && chatViewModel.draftText.isEmpty
+    }
+
+    private var composer: some View {
+        ComposerBarView(
+            text: $chatViewModel.draftText,
+            isGenerating: chatViewModel.isGenerating,
+            isDictating: voiceLoopViewModel.isPushToTalkRecording,
+            isPreparingDictation: voiceLoopViewModel.isPreparingModels && voiceLoopViewModel.state == .idle,
+            dictationLevel: voiceLoopViewModel.audioLevel,
+            thinksLonger: preferences.enableThinking,
+            canThinkLonger: preferences.resolvedChatModel.supportsThinking,
+            contextFraction: chatViewModel.visibleContextFraction,
+            onToggleThinking: onToggleThinking,
+            onSend: {
+                followsAnswer = true
+                Task { await chatViewModel.sendDraft() }
+            },
+            onStop: { Task { await chatViewModel.cancelGeneration() } },
+            onDictate: {
+                if voiceLoopViewModel.isPushToTalkRecording {
+                    Task { await voiceLoopViewModel.finishPushToTalk() }
+                } else {
+                    begin(.dictate)
+                }
+            },
+            onTalk: { begin(.talk) },
+            onShowContext: { sheet = .longChat }
+        )
+    }
+
+    // MARK: - Voice
+
+    /// Voice needs its files and the microphone. Asks for whatever is missing, one thing at a time.
+    private func begin(_ action: VoiceAction, hasExplainedMicrophone: Bool = false) {
+        isVoiceHintDismissed = true
+        let needed: [ModelDescriptor]
+        switch action {
+        case .dictate: needed = [preferences.resolvedSTTModel]
+        case .talk: needed = [preferences.resolvedSTTModel, preferences.resolvedTTSModel]
+        }
+        let missing = needed.filter { !modelManager.isInstalled($0) }
+        if !missing.isEmpty {
+            pendingVoiceAction = action
+            sheet = .voiceDownload(missing)
+        } else if !hasExplainedMicrophone, AVAudioApplication.shared.recordPermission == .undetermined {
+            pendingVoiceAction = action
+            sheet = .microphone
+        } else {
+            Task {
+                await chatViewModel.stopReadAloud()
+                switch action {
+                case .dictate: await voiceLoopViewModel.startPushToTalk()
+                case .talk: onOpenVoiceMode()
+                }
+            }
+        }
+    }
+
+    private func confirmVoiceAction() {
+        isVoiceActionConfirmed = true
+        if case .microphone? = sheet { closedSheetWasMicrophone = true }
+        sheet = nil
+    }
+
+    /// Runs once a sheet has closed, whatever closed it.
+    private func continueVoiceAction() {
+        let action = pendingVoiceAction
+        let isConfirmed = isVoiceActionConfirmed
+        let hasExplainedMicrophone = closedSheetWasMicrophone
+        pendingVoiceAction = nil
+        isVoiceActionConfirmed = false
+        closedSheetWasMicrophone = false
+        if let action, isConfirmed {
+            begin(action, hasExplainedMicrophone: hasExplainedMicrophone)
+        }
+    }
+
+    private func readAloud(_ turn: ChatTurn) {
+        if chatViewModel.speakingMessageID == nil, !modelManager.isInstalled(preferences.resolvedTTSModel) {
+            sheet = .voiceDownload([preferences.resolvedTTSModel])
+        } else {
+            Task { await chatViewModel.toggleReadAloud(for: turn) }
+        }
+    }
+
+    // MARK: - Long chat
+
+    private var longChatSheet: some View {
+        SalkSheet("This chat is getting long") {
+            Text("Salk can only keep so much in mind at once. When it runs out of room, it sums up the oldest messages and carries on.")
+            Text("You can still read all of them.")
+                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            Button("Make room now") {
+                sheet = nil
+                Task { await chatViewModel.makeRoom() }
+            }
+            .buttonStyle(SalkFilledButtonStyle(.neutral))
+            .disabled(!chatViewModel.canMakeRoom)
+            .padding(.top, 14)
+            Button("Not now") { sheet = nil }
+                .buttonStyle(SalkQuietButtonStyle())
+        }
+    }
+}
+
+// MARK: - Sheets
+
+private struct SummarySheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        SalkSheet("What Salk kept") {
+            Text("The messages above are still here for you. Salk itself now goes by these notes:")
+                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            StreamingMarkdownView(markdown: text)
+            Button("Got it") { dismiss() }
+                .buttonStyle(SalkFilledButtonStyle(.neutral))
+                .padding(.top, 14)
+        }
+    }
+}
+
+private struct MicrophoneSheet: View {
+    let onAccept: @MainActor () -> Void
+    let onDecline: @MainActor () -> Void
+
+    var body: some View {
+        SalkSheet("Talk to Salk") {
+            Text("Your iPhone will ask if Salk can use the microphone. Your voice is turned into text right here, and no audio is sent to anyone.")
+            Button("Continue", action: onAccept)
+                .buttonStyle(SalkFilledButtonStyle())
+                .padding(.top, 14)
+            Button("Keep typing", action: onDecline)
+                .buttonStyle(SalkQuietButtonStyle())
+        }
+    }
+}
+
+/// Offers the voice files when they were never downloaded or have been deleted.
+private struct VoiceDownloadSheet: View {
+    @Bindable var modelManager: ModelManagerViewModel
+    let models: [ModelDescriptor]
+    let onReady: @MainActor () -> Void
+    let onClose: @MainActor () -> Void
+
+    private var progress: DownloadPackProgress { modelManager.progress(of: models) }
+    private var isDownloading: Bool { models.contains { modelManager.state(for: $0).isActive } }
+    private var size: String { ByteFormatting.formatShort(models.reduce(0) { $0 + $1.downloadSize }) }
+
+    var body: some View {
+        SalkSheet("Give Salk a voice") {
+            Text("To listen and speak, Salk needs \(size) more. It stays on this iPhone, and voice works in English for now.")
+            if isDownloading {
+                DownloadProgressBar(fraction: progress.fraction)
+                    .padding(.top, 10)
+                Text(DownloadText.remaining(progress))
+                    .font(SalkTheme.Typography.caption)
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                Button("Close", action: onClose)
+                    .buttonStyle(SalkQuietButtonStyle())
+            } else {
+                if let problem = modelManager.errorMessage ?? modelManager.diskWarningMessage {
+                    Text(problem).foregroundStyle(SalkTheme.Colors.danger)
+                } else if modelManager.isOffline {
+                    Text("You're offline. Connect to download it.").foregroundStyle(SalkTheme.Colors.danger)
+                } else if modelManager.isOnMobileData {
+                    Text("You're on mobile data.").foregroundStyle(SalkTheme.Colors.inkSecondary)
+                }
+                Button("Download \(size)") {
+                    Task { await modelManager.requestDownloads(models, allowMobileData: true) }
+                }
+                .buttonStyle(SalkFilledButtonStyle())
+                .disabled(modelManager.isOffline)
+                .padding(.top, 14)
+                Button("Not now", action: onClose)
+                    .buttonStyle(SalkQuietButtonStyle())
+            }
+        }
+        .onChange(of: progress.isComplete) { _, isComplete in
+            if isComplete { onReady() }
+        }
+    }
+}
+
+/// Takes the composer's place when every chat model has been deleted.
+private struct MissingModelCard: View {
+    @Bindable var modelManager: ModelManagerViewModel
+    let onOpenModels: @MainActor () -> Void
+
+    private var downloading: ModelDescriptor? {
+        ModelCatalog.chatModels.first { modelManager.state(for: $0).isActive }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(downloading == nil ? "Salk can't answer yet" : "Salk is on its way back")
+                .font(.system(.body, weight: .semibold))
+                .foregroundStyle(SalkTheme.Colors.inkPrimary)
+            if let downloading {
+                let progress = modelManager.progress(of: [downloading])
+                DownloadProgressBar(fraction: progress.fraction)
+                    .padding(.vertical, 8)
+                Text(DownloadText.remaining(progress))
+                    .font(SalkTheme.Typography.label)
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                Button("See downloads", action: onOpenModels)
+                    .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+            } else {
+                Text("There's no model on this iPhone. Your chats are still here to read. To ask something new, download one again.")
+                    .font(SalkTheme.Typography.label)
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Choose a model", action: onOpenModels)
+                    .buttonStyle(SalkFilledButtonStyle(height: 52))
+                    .padding(.vertical, 8)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.top, 16)
+        .padding(.bottom, 8)
+        .background(
+            RoundedRectangle(cornerRadius: SalkTheme.Layout.composerRadius, style: .continuous)
+                .fill(SalkTheme.Colors.bubble)
+        )
     }
 }

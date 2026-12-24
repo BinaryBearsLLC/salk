@@ -12,6 +12,7 @@ public enum SalkRuntimeError: Error, LocalizedError, Sendable, Equatable {
     case checksumMismatch(modelID: String, expected: String, actual: String)
     case downloadFailed(modelID: String, reason: String)
     case downloadCancelled(modelID: String)
+    case deletionFailed(modelID: String)
     case contextOverflow(usedTokens: Int, maxTokens: Int)
     case inferenceFailed(reason: String)
     case audioPermissionDenied
@@ -21,41 +22,49 @@ public enum SalkRuntimeError: Error, LocalizedError, Sendable, Equatable {
     case offlineDownloadUnavailable
     case cancelled
 
+    /// Shown to the person as is, so it says what happened and what to do next.
+    /// Technical reasons are kept for Diagnostics.
     public var errorDescription: String? {
         switch self {
         case .workerNotStarted:
-            return "The on-device AI worker is not running yet."
+            return "Salk is still waking up. Try again in a moment."
         case .modelNotInstalled(let modelID):
-            return "Model \(modelID) is not installed on this device."
+            return "\(Self.name(of: modelID)) isn't on this iPhone. You can download it in Models."
         case .modelLoadFailed(let modelID, let reason):
-            return "Could not load \(modelID): \(reason)"
+            return "\(Self.name(of: modelID)) couldn't start. Close other apps and try again. (\(reason))"
         case .insufficientDiskSpace(let requiredBytes, let availableBytes):
-            return "Not enough free storage. Need \(ByteFormatting.formatBytes(requiredBytes)), have \(ByteFormatting.formatBytes(availableBytes))."
-        case .insufficientMemory(let reason):
-            return "Not enough available memory to run this model: \(reason)"
-        case .checksumMismatch(let modelID, let expected, let actual):
-            return "Integrity check failed for \(modelID) (expected \(expected.prefix(8)), got \(actual.prefix(8)))."
+            return "Not enough room: this needs \(ByteFormatting.formatBytes(requiredBytes)) free, and this iPhone has \(ByteFormatting.formatBytes(availableBytes))."
+        case .insufficientMemory:
+            return "This iPhone doesn't have enough free memory right now. Close other apps, or choose a smaller model."
+        case .checksumMismatch(let modelID, _, _):
+            return "\(Self.name(of: modelID)) didn't arrive intact, so Salk won't use it. Download it again."
         case .downloadFailed(let modelID, let reason):
-            return "Download failed for \(modelID): \(reason)"
-        case .downloadCancelled(let modelID):
-            return "Download cancelled for \(modelID)."
-        case .contextOverflow(let usedTokens, let maxTokens):
-            return "Conversation reached \(usedTokens) / \(maxTokens) context tokens."
+            return "\(Self.name(of: modelID)) didn't finish downloading. (\(reason))"
+        case .downloadCancelled:
+            return "Download cancelled."
+        case .deletionFailed(let modelID):
+            return "\(Self.name(of: modelID)) couldn't be deleted. Close Salk, open it again and retry."
+        case .contextOverflow:
+            return "This chat is full. Let Salk forget the oldest messages, or start a new chat."
         case .inferenceFailed(let reason):
-            return "Local inference error: \(reason)"
+            return "Salk had a problem while answering. (\(reason))"
         case .audioPermissionDenied:
-            return "Microphone access is required for on-device voice features."
+            return "Salk can't hear you. Turn on the microphone for Salk in the Settings app."
         case .audioSessionFailed(let reason):
-            return "Audio session configuration failed: \(reason)"
+            return "The microphone couldn't start. (\(reason))"
         case .transcriptionFailed(let reason):
-            return "Local speech recognition failed: \(reason)"
+            return "Salk couldn't turn your voice into text. (\(reason))"
         case .synthesisFailed(let reason):
-            return "Local speech synthesis failed: \(reason)"
+            return "Salk couldn't speak. (\(reason))"
         case .offlineDownloadUnavailable:
-            return "Cannot download new models while offline. Already installed models continue working in Airplane Mode."
+            return "You're offline. What's already on this iPhone keeps working, but downloads need a connection."
         case .cancelled:
-            return "Operation cancelled."
+            return "Stopped."
         }
+    }
+
+    private static func name(of modelID: String) -> String {
+        ModelCatalog.model(id: modelID)?.friendlyName ?? "This model"
     }
 }
 
@@ -330,19 +339,46 @@ public struct InstalledModelRecord: Codable, Sendable, Hashable, Identifiable {
     public let installedSizeBytes: Int64
     public let sha256Verified: Bool
     public let installedAt: Date
+    /// Size of each downloaded file, by path inside the engine's folder.
+    public let files: [String: Int64]?
 
     public init(
         modelID: String,
         localPath: String? = nil,
         installedSizeBytes: Int64,
         sha256Verified: Bool,
-        installedAt: Date = Date()
+        installedAt: Date = Date(),
+        files: [String: Int64]? = nil
     ) {
         self.modelID = modelID
         self.localPath = localPath
         self.installedSizeBytes = max(0, installedSizeBytes)
         self.sha256Verified = sha256Verified
         self.installedAt = installedAt
+        self.files = files
+    }
+}
+
+/// The list of downloaded models, kept on disk next to them and read again after every app update.
+public struct InstalledModelManifest: Codable, Sendable, Hashable {
+    public var version: Int
+    public var records: [String: InstalledModelRecord]
+
+    public init(version: Int = 1, records: [String: InstalledModelRecord] = [:]) {
+        self.version = version
+        self.records = records
+    }
+
+    /// Reads each model on its own: one entry this version can't understand
+    /// must never make the app forget gigabytes of other downloads.
+    public init(from decoder: Decoder) throws {
+        struct Entry: Decodable {
+            let record: InstalledModelRecord?
+            init(from decoder: Decoder) { record = try? InstalledModelRecord(from: decoder) }
+        }
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        version = (try? values.decode(Int.self, forKey: .version)) ?? 1
+        records = try values.decode([String: Entry].self, forKey: .records).compactMapValues(\.record)
     }
 }
 
@@ -515,6 +551,8 @@ public actor MockSalkRuntime:
     public var tokenDelayNanoseconds: UInt64
     public var downloadStepDelayNanoseconds: UInt64
     public var downloadSteps: Int
+    /// How long the pretend speaker takes to finish what it was given.
+    public var playbackNanoseconds: UInt64
     public var simulatedFreeDiskBytes: Int64
     public var simulatedPhysicalMemoryBytes: UInt64
     public var simulatedAvailableMemoryBytes: UInt64
@@ -532,6 +570,7 @@ public actor MockSalkRuntime:
     public private(set) var currentBackendDevice: String = "Metal (Mock)"
     public private(set) var speakerMuted = false
     public private(set) var generationCancelledCount = 0
+    public private(set) var completionRequests: [LLMGenerationRequest] = []
     public private(set) var clearedConversationKVCaches: [UUID] = []
     public private(set) var autoKVCacheClearCount = 0
     public private(set) var playbackChunksReceived = 0
@@ -563,6 +602,7 @@ public actor MockSalkRuntime:
         tokenDelayNanoseconds: UInt64 = 5_000_000,
         downloadStepDelayNanoseconds: UInt64 = 10_000_000,
         downloadSteps: Int = 5,
+        playbackNanoseconds: UInt64 = 0,
         simulatedFreeDiskBytes: Int64 = 32_000_000_000,
         simulatedPhysicalMemoryBytes: UInt64 = 8_589_934_592,
         simulatedAvailableMemoryBytes: UInt64 = 5_400_000_000,
@@ -576,6 +616,7 @@ public actor MockSalkRuntime:
         self.tokenDelayNanoseconds = tokenDelayNanoseconds
         self.downloadStepDelayNanoseconds = downloadStepDelayNanoseconds
         self.downloadSteps = max(1, downloadSteps)
+        self.playbackNanoseconds = playbackNanoseconds
         self.simulatedFreeDiskBytes = simulatedFreeDiskBytes
         self.simulatedPhysicalMemoryBytes = simulatedPhysicalMemoryBytes
         self.simulatedAvailableMemoryBytes = simulatedAvailableMemoryBytes
@@ -588,7 +629,7 @@ public actor MockSalkRuntime:
             initialRecords[model.id] = InstalledModelRecord(
                 modelID: model.id,
                 localPath: "/mock/models/\(model.modelId)",
-                installedSizeBytes: model.expectedSize,
+                installedSizeBytes: model.downloadSize,
                 sha256Verified: true
             )
         }
@@ -621,7 +662,7 @@ public actor MockSalkRuntime:
         installed[model.id] = InstalledModelRecord(
             modelID: model.id,
             localPath: "/mock/models/\(model.modelId)",
-            installedSizeBytes: model.expectedSize,
+            installedSizeBytes: model.downloadSize,
             sha256Verified: verified
         )
     }
@@ -788,6 +829,7 @@ public actor MockSalkRuntime:
 
     public func streamCompletion(_ request: LLMGenerationRequest) async -> AsyncThrowingStream<LLMStreamEvent, Error> {
         activeGenerationCancelled = false
+        completionRequests.append(request)
         let tokens = scriptedReplyTokens
         let thinking = scriptedThinkingTokens
         let delay = tokenDelayNanoseconds
@@ -1000,20 +1042,20 @@ public actor MockSalkRuntime:
                     return
                 }
 
-                let remaining = max(0, model.expectedSize - startBytes)
+                let remaining = max(0, model.downloadSize - startBytes)
                 for step in 1...steps {
                     if Task.isCancelled || self.isDownloadPausedOrCancelled(modelID: model.id) {
                         continuation.finish()
                         return
                     }
                     if stepDelay > 0 { try? await Task.sleep(nanoseconds: stepDelay) }
-                    let downloaded = min(model.expectedSize, startBytes + (remaining * Int64(step)) / Int64(steps))
+                    let downloaded = min(model.downloadSize, startBytes + (remaining * Int64(step)) / Int64(steps))
                     self.recordPartialDownload(modelID: model.id, bytes: downloaded)
                     continuation.yield(
                         ModelDownloadProgress(
                             modelID: model.id,
                             bytesDownloaded: downloaded,
-                            totalBytes: model.expectedSize,
+                            totalBytes: model.downloadSize,
                             bytesPerSecond: 45_000_000,
                             isVerifying: step == steps
                         )
@@ -1043,7 +1085,7 @@ public actor MockSalkRuntime:
         installed[model.id] = InstalledModelRecord(
             modelID: model.id,
             localPath: "/mock/models/\(model.modelId)",
-            installedSizeBytes: model.expectedSize,
+            installedSizeBytes: model.downloadSize,
             sha256Verified: true
         )
     }
@@ -1115,7 +1157,9 @@ public actor MockSalkRuntime:
         playbackChunksReceived += 1
     }
 
-    public func waitForPlaybackCompletion() async {}
+    public func waitForPlaybackCompletion() async {
+        if playbackNanoseconds > 0 { try? await Task.sleep(nanoseconds: playbackNanoseconds) }
+    }
 
     public func stopPlaybackImmediately() async {
         playbackStopCount += 1

@@ -2,6 +2,25 @@ import Foundation
 import Observation
 import SalkCore
 
+/// Combined progress of several downloads.
+public struct DownloadPackProgress: Sendable, Hashable {
+    public var downloadedBytes: Int64 = 0
+    public var totalBytes: Int64 = 0
+    public var bytesPerSecond: Double = 0
+    public var isComplete = false
+    /// Nothing is moving any more and at least one download needs attention.
+    public var isStopped = false
+
+    public var fraction: Double {
+        isComplete ? 1 : min(1, max(0, Double(downloadedBytes) / Double(max(1, totalBytes))))
+    }
+
+    public var secondsRemaining: TimeInterval? {
+        guard bytesPerSecond > 1, !isComplete else { return nil }
+        return Double(max(0, totalBytes - downloadedBytes)) / bytesPerSecond
+    }
+}
+
 /// Observable ViewModel managing curated on-device model downloads, pause/resume/cancel,
 /// SHA-256 verification status, free-disk headroom checks, active model switching, and cache cleanup.
 @MainActor
@@ -22,6 +41,14 @@ public final class ModelManagerViewModel {
     public private(set) var loadedTTSModelID: String?
 
     public var isOffline: Bool = false
+    /// The only connection is one that may cost money.
+    public private(set) var isOnMobileData: Bool = false
+    /// The person agreed to use mobile data for downloads, until the app is closed.
+    public private(set) var allowsMobileData: Bool = false
+    /// Downloads that were asked for and carry on by themselves after an interruption.
+    public private(set) var pendingDownloadIDs: [String]
+    /// False until the files on this iPhone have been looked at once.
+    public private(set) var hasCheckedFiles: Bool = false
     public private(set) var isClearingCaches: Bool = false
     public private(set) var diskWarningMessage: String?
     public private(set) var errorMessage: String?
@@ -34,10 +61,13 @@ public final class ModelManagerViewModel {
     private let ttsRuntime: any TTSRuntimeProtocol
     private let onSelectionChanged: (@MainActor (ModelCategory, ModelDescriptor) -> Void)?
     private let onModelsChanged: (@MainActor () async -> Void)?
+    private let onPendingDownloadsChanged: (@MainActor ([String]) -> Void)?
+    private let onWillDelete: (@MainActor (ModelDescriptor) async -> Void)?
 
     private var downloadTasks: [String: Task<Void, Never>] = [:]
     private var activeDownloadTokens: [String: UUID] = [:]
     private var pausedOrCancelledIDs: Set<String> = []
+    private var isInBackground = false
 
     // MARK: - Init
 
@@ -49,8 +79,11 @@ public final class ModelManagerViewModel {
         initialChatModelID: String = ModelCatalog.defaultChatModel.id,
         initialSTTModelID: String = ModelCatalog.defaultSTTModel.id,
         initialTTSModelID: String = ModelCatalog.defaultTTSModel.id,
+        initialPendingDownloadIDs: [String] = [],
         onSelectionChanged: (@MainActor (ModelCategory, ModelDescriptor) -> Void)? = nil,
-        onModelsChanged: (@MainActor () async -> Void)? = nil
+        onModelsChanged: (@MainActor () async -> Void)? = nil,
+        onPendingDownloadsChanged: (@MainActor ([String]) -> Void)? = nil,
+        onWillDelete: (@MainActor (ModelDescriptor) async -> Void)? = nil
     ) {
         self.downloadRuntime = downloadRuntime
         self.llmRuntime = llmRuntime
@@ -61,6 +94,9 @@ public final class ModelManagerViewModel {
         self.activeTTSModelID = initialTTSModelID
         self.onSelectionChanged = onSelectionChanged
         self.onModelsChanged = onModelsChanged
+        self.pendingDownloadIDs = initialPendingDownloadIDs
+        self.onPendingDownloadsChanged = onPendingDownloadsChanged
+        self.onWillDelete = onWillDelete
     }
 
     // MARK: - State Queries
@@ -93,6 +129,11 @@ public final class ModelManagerViewModel {
         ModelCatalog.chatModels.contains { stateMachine.state(for: $0.id).isInstalled }
     }
 
+    /// Known for sure, so that opening the app never claims that a model is missing while still looking.
+    public var isMissingChatModel: Bool {
+        hasCheckedFiles && !hasInstalledChatModel
+    }
+
     public var hasInstalledSTTModel: Bool {
         ModelCatalog.sttModels.contains { stateMachine.state(for: $0.id).isInstalled }
     }
@@ -109,6 +150,44 @@ public final class ModelManagerViewModel {
         ModelCatalog.all.contains { stateMachine.state(for: $0.id).isActive }
     }
 
+    public var installedModels: [ModelDescriptor] {
+        ModelCatalog.all.filter { stateMachine.state(for: $0.id).isInstalled }
+    }
+
+    /// Downloads are waiting for Wi-Fi rather than spending the person's mobile data.
+    public var isWaitingForWiFi: Bool {
+        !pendingDownloadIDs.isEmpty && isOnMobileData && !allowsMobileData && !isOffline
+    }
+
+    public func progress(of models: [ModelDescriptor]) -> DownloadPackProgress {
+        var result = DownloadPackProgress()
+        var isMoving = false
+        var needsAttention = false
+        for model in models {
+            let state = stateMachine.state(for: model.id)
+            let size = max(model.downloadSize, state.totalBytes)
+            result.totalBytes += size
+            result.downloadedBytes += min(size, state.bytesDownloaded)
+            result.bytesPerSecond += state.bytesPerSecond ?? 0
+            if state.isActive { isMoving = true }
+            if !state.isActive && !state.isInstalled { needsAttention = true }
+        }
+        result.isComplete = !models.isEmpty && models.allSatisfy(isInstalled)
+        result.isStopped = needsAttention && !isMoving
+        return result
+    }
+
+    /// Free room needed to download all of `models`, counting only what is still missing.
+    public func requiredBytes(for models: [ModelDescriptor]) -> Int64 {
+        let missing = models.filter { !isInstalled($0) }.reduce(Int64(0)) { $0 + $1.downloadSize }
+        guard missing > 0 else { return 0 }
+        return Int64(Double(missing) * MemoryBudgetGuard.diskHeadroomMultiplier) + MemoryBudgetGuard.diskSafetyFloorBytes
+    }
+
+    public func hasRoom(for models: [ModelDescriptor]) -> Bool {
+        storageSummary.freeDiskBytes <= 0 || storageSummary.freeDiskBytes >= requiredBytes(for: models)
+    }
+
     public func diskAssessment(for model: ModelDescriptor) -> DiskSpaceAssessment {
         MemoryBudgetGuard.assessDiskSpace(
             for: model,
@@ -121,10 +200,22 @@ public final class ModelManagerViewModel {
     public func refresh() async {
         let installed = await downloadRuntime.installedModels()
         stateMachine.syncInstalledRecords(installed)
+        hasCheckedFiles = true
         storageSummary = await downloadRuntime.storageSummary()
         loadedChatModelID = await llmRuntime.loadedChatModelID()
         loadedSTTModelID = await sttRuntime.loadedSTTModelID()
         loadedTTSModelID = await ttsRuntime.loadedTTSModelID()
+        for category in ModelCategory.allCases {
+            await switchAwayFromMissingModel(in: category)
+        }
+    }
+
+    /// If the model in use is gone, from this iPhone or from the catalog, but another one can do its job, use that one.
+    private func switchAwayFromMissingModel(in category: ModelCategory) async {
+        let models = ModelCatalog.models(in: category)
+        if let current = models.first(where: isSelected), isInstalled(current) { return }
+        guard let replacement = models.first(where: isInstalled) else { return }
+        await selectModel(replacement)
     }
 
     public func syncSelectedModels(chatID: String, sttID: String, ttsID: String) {
@@ -133,11 +224,81 @@ public final class ModelManagerViewModel {
         activeTTSModelID = ttsID
     }
 
+    // MARK: - Interruptions
+
+    /// Call whenever the connection changes: downloads stop on mobile data and carry on over Wi-Fi.
+    public func connectionChanged(isOffline: Bool, isOnMobileData: Bool) async {
+        guard self.isOffline != isOffline || self.isOnMobileData != isOnMobileData else { return }
+        self.isOffline = isOffline
+        self.isOnMobileData = isOnMobileData
+        if isOffline || isWaitingForWiFi {
+            await interruptDownloads()
+        } else {
+            await resumePendingDownloads()
+        }
+    }
+
+    /// The screen was locked or another app is in front: nothing downloads until Salk is back.
+    public func appWentToBackground() async {
+        isInBackground = true
+        await interruptDownloads()
+    }
+
+    public func appCameBack() async {
+        isInBackground = false
+        await refresh()
+        await resumePendingDownloads()
+    }
+
+    private var canDownloadNow: Bool { !isOffline && !isWaitingForWiFi && !isInBackground }
+
+    /// Pauses what is being downloaded, remembering to carry on later. Nothing already downloaded is lost.
+    public func interruptDownloads() async {
+        for model in ModelCatalog.all where state(for: model).canPause {
+            await suspendDownload(model)
+        }
+    }
+
+    /// Carries on with the downloads that were interrupted by a lost connection, a locked screen or a closed app.
+    public func resumePendingDownloads() async {
+        for id in pendingDownloadIDs {
+            guard canDownloadNow else { return }
+            guard let model = ModelCatalog.model(id: id) else { continue }
+            let state = state(for: model)
+            if state.isInstalled {
+                setPending(false, model)
+            } else if !state.isActive {
+                await startDownload(model)
+            }
+        }
+    }
+
+    /// Downloads `models` now, or as soon as there is Wi-Fi.
+    public func requestDownloads(_ models: [ModelDescriptor], allowMobileData: Bool = false) async {
+        if allowMobileData { allowsMobileData = true }
+        for model in models where !isInstalled(model) {
+            setPending(true, model)
+        }
+        await resumePendingDownloads()
+    }
+
+    private func setPending(_ isPending: Bool, _ model: ModelDescriptor) {
+        guard pendingDownloadIDs.contains(model.id) != isPending else { return }
+        if isPending {
+            pendingDownloadIDs.append(model.id)
+        } else {
+            pendingDownloadIDs.removeAll { $0 == model.id }
+        }
+        onPendingDownloadsChanged?(pendingDownloadIDs)
+    }
+
     // MARK: - Download Lifecycle
 
     public func startDownload(_ model: ModelDescriptor) async {
         errorMessage = nil
         diskWarningMessage = nil
+        guard !isInstalled(model) else { return }
+        setPending(true, model)
 
         if isOffline {
             let message = SalkRuntimeError.offlineDownloadUnavailable.localizedDescription
@@ -148,6 +309,8 @@ public final class ModelManagerViewModel {
 
         // Refresh disk headroom prior to download.
         storageSummary = await downloadRuntime.storageSummary()
+        // Meanwhile the screen may have been locked, or the same download asked for twice.
+        guard canDownloadNow, pendingDownloadIDs.contains(model.id), !state(for: model).isActive else { return }
         if storageSummary.freeDiskBytes > 0 {
             let assessment = MemoryBudgetGuard.assessDiskSpace(
                 for: model,
@@ -160,6 +323,7 @@ public final class ModelManagerViewModel {
                 )
                 let msg = err.localizedDescription
                 diskWarningMessage = msg
+                setPending(false, model)
                 stateMachine.apply(.fail(message: msg), for: model.id)
                 return
             }
@@ -172,9 +336,9 @@ public final class ModelManagerViewModel {
 
         let previousState = stateMachine.state(for: model.id)
         if previousState.isPaused || previousState.canResume {
-            stateMachine.apply(.resume(totalBytes: model.expectedSize), for: model.id)
+            stateMachine.apply(.resume(totalBytes: model.downloadSize), for: model.id)
         } else {
-            stateMachine.apply(.enqueue(totalBytes: model.expectedSize), for: model.id)
+            stateMachine.apply(.enqueue(totalBytes: model.downloadSize), for: model.id)
         }
 
         let task = Task { @MainActor [weak self] in
@@ -223,7 +387,7 @@ public final class ModelManagerViewModel {
                     let normalized = ModelDownloadProgress(
                         modelID: update.modelID,
                         bytesDownloaded: update.bytesDownloaded,
-                        totalBytes: update.totalBytes > 0 ? update.totalBytes : model.expectedSize,
+                        totalBytes: update.totalBytes > 0 ? update.totalBytes : model.downloadSize,
                         fractionCompleted: update.fractionCompleted,
                         bytesPerSecond: measuredRate,
                         isVerifying: update.isVerifying
@@ -241,10 +405,11 @@ public final class ModelManagerViewModel {
                 let installed = await self.downloadRuntime.installedModels()
                 if let record = installed[model.id] {
                     self.stateMachine.apply(.hydrateInstalled(record), for: model.id)
+                    self.setPending(false, model)
                     await self.autoSelectIfNeeded(model)
                 } else {
                     self.stateMachine.apply(
-                        .fail(message: "Download ended without verified local asset."),
+                        .fail(message: "The download stopped before the end."),
                         for: model.id
                     )
                 }
@@ -271,12 +436,17 @@ public final class ModelManagerViewModel {
     }
 
     public func pauseDownload(_ model: ModelDescriptor) async {
+        setPending(false, model)
+        await suspendDownload(model)
+    }
+
+    private func suspendDownload(_ model: ModelDescriptor) async {
         pausedOrCancelledIDs.insert(model.id)
         activeDownloadTokens.removeValue(forKey: model.id)
-        downloadTasks[model.id]?.cancel()
-        downloadTasks.removeValue(forKey: model.id)
+        let task = downloadTasks.removeValue(forKey: model.id)
         stateMachine.apply(.pause, for: model.id)
         await downloadRuntime.pauseDownload(modelID: model.id)
+        task?.cancel()
     }
 
     public func resumeDownload(_ model: ModelDescriptor) async {
@@ -284,12 +454,13 @@ public final class ModelManagerViewModel {
     }
 
     public func cancelDownload(_ model: ModelDescriptor, clearPartialData: Bool = true) async {
+        setPending(false, model)
         pausedOrCancelledIDs.insert(model.id)
         activeDownloadTokens.removeValue(forKey: model.id)
-        downloadTasks[model.id]?.cancel()
-        downloadTasks.removeValue(forKey: model.id)
+        let task = downloadTasks.removeValue(forKey: model.id)
         stateMachine.apply(.cancel(clearPartialData: clearPartialData), for: model.id)
         await downloadRuntime.cancelDownload(modelID: model.id, clearPartialData: clearPartialData)
+        task?.cancel()
         storageSummary = await downloadRuntime.storageSummary()
     }
 
@@ -298,6 +469,7 @@ public final class ModelManagerViewModel {
         if downloadTasks[model.id] != nil {
             await cancelDownload(model, clearPartialData: true)
         }
+        await onWillDelete?(model)
 
         // Unload active runtime handle before removing weights from disk.
         switch model.category {
@@ -321,7 +493,14 @@ public final class ModelManagerViewModel {
             await refresh()
             await onModelsChanged?()
         } catch {
-            errorMessage = "Could not delete \(model.shortName): \(error.localizedDescription)"
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func deleteAllModels() async {
+        for model in installedModels {
+            await deleteModel(model)
+            if errorMessage != nil { return }
         }
     }
 
@@ -359,21 +538,6 @@ public final class ModelManagerViewModel {
         await onModelsChanged?()
     }
 
-    /// Downloads the recommended chat model and optionally the offline voice pack (Parakeet STT + Supertonic TTS).
-    public func downloadStarterPack(
-        recommendedChatModel: ModelDescriptor = ModelCatalog.defaultChatModel,
-        includeVoicePack: Bool
-    ) async {
-        if !isInstalled(recommendedChatModel) {
-            await startDownload(recommendedChatModel)
-        }
-        if includeVoicePack {
-            for voiceModel in ModelCatalog.voicePack where !isInstalled(voiceModel) {
-                await startDownload(voiceModel)
-            }
-        }
-    }
-
     public func clearCaches() async {
         isClearingCaches = true
         errorMessage = nil
@@ -383,7 +547,7 @@ public final class ModelManagerViewModel {
             storageSummary = await downloadRuntime.storageSummary()
             await onModelsChanged?()
         } catch {
-            errorMessage = "Could not clear local caches: \(error.localizedDescription)"
+            errorMessage = "Salk couldn't clear its temporary files. \(error.localizedDescription)"
         }
     }
 

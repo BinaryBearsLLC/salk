@@ -19,36 +19,17 @@ public final class VoiceLoopViewModel {
     public private(set) var preparationStatus: String?
     public private(set) var errorMessage: String?
 
+    /// A problem with dictation, to show in the chat. Problems in voice mode have their own screen.
+    public var dictationErrorMessage: String? {
+        stateMachine.state == .idle ? errorMessage : nil
+    }
+
     public var state: VoiceLoopState { stateMachine.state }
     public var mode: VoiceMode { stateMachine.mode }
     public var isSpeakerMuted: Bool { stateMachine.isSpeakerMuted }
     public var isMicMuted: Bool { stateMachine.isMicMuted }
     public var livePartialTranscript: String { stateMachine.livePartialTranscript }
     public var liveAssistantText: String { stateMachine.liveAssistantText }
-
-    public var statusBadgeText: String {
-        if let prep = preparationStatus, isPreparingModels {
-            return prep
-        }
-        return stateMachine.state.statusBadge(
-            usesCoreMLANE: usesCoreMLANE,
-            speakerMuted: isSpeakerMuted
-        )
-    }
-
-    public var waveformMode: WaveformVisualMode {
-        if isSpeakerMuted && stateMachine.state == .thinking {
-            return .muted
-        }
-        switch stateMachine.state {
-        case .idle: return .idle
-        case .listening: return isMicMuted ? .muted : .listening
-        case .transcribing: return .transcribing
-        case .thinking: return .thinking
-        case .speaking: return .speaking
-        case .error: return .error
-        }
-    }
 
     // MARK: - Dependencies
 
@@ -58,7 +39,7 @@ public final class VoiceLoopViewModel {
     private let downloadRuntime: any ModelDownloadRuntimeProtocol
     private let audioPipeline: any AudioPipelineProtocol
     private let preferencesProvider: @MainActor () -> AppPreferences
-    private let conversationContextProvider: @MainActor () -> (conversationID: UUID, history: [ChatTurn])
+    private let conversationContextProvider: @MainActor () async -> VoiceConversationContext
     private let onVoiceTurnCompleted: (@MainActor (_ userTranscript: String, _ assistantReply: String, _ thinking: String?, _ stats: GenerationStats?) -> Void)?
     private let onDictationCompleted: (@MainActor (String) -> Void)?
     private let onDiagnosticsChanged: (@MainActor () async -> Void)?
@@ -83,7 +64,7 @@ public final class VoiceLoopViewModel {
         downloadRuntime: any ModelDownloadRuntimeProtocol,
         audioPipeline: any AudioPipelineProtocol,
         preferencesProvider: @escaping @MainActor () -> AppPreferences,
-        conversationContextProvider: @escaping @MainActor () -> (conversationID: UUID, history: [ChatTurn]),
+        conversationContextProvider: @escaping @MainActor () async -> VoiceConversationContext,
         onVoiceTurnCompleted: (@MainActor (_ userTranscript: String, _ assistantReply: String, _ thinking: String?, _ stats: GenerationStats?) -> Void)? = nil,
         onDictationCompleted: (@MainActor (String) -> Void)? = nil,
         onDiagnosticsChanged: (@MainActor () async -> Void)? = nil
@@ -123,14 +104,14 @@ public final class VoiceLoopViewModel {
         let prefs = preferencesProvider()
         let sttModel = prefs.resolvedSTTModel
         guard await downloadRuntime.isInstalled(modelID: sttModel.id) else {
-            errorMessage = "Download \(sttModel.shortName) in Models to use offline dictation."
+            errorMessage = SalkRuntimeError.modelNotInstalled(modelID: sttModel.id).localizedDescription
             return
         }
 
         do {
             if await sttRuntime.loadedSTTModelID() != sttModel.id {
                 isPreparingModels = true
-                preparationStatus = "Loading \(sttModel.shortName)…"
+                preparationStatus = "Waking up"
                 defer {
                     isPreparingModels = false
                     preparationStatus = nil
@@ -232,13 +213,13 @@ public final class VoiceLoopViewModel {
         let ttsModel = prefs.resolvedTTSModel
 
         guard await downloadRuntime.isInstalled(modelID: chatModel.id) else {
-            let msg = "Download \(chatModel.shortName) in Models to start Voice Loop."
+            let msg = SalkRuntimeError.modelNotInstalled(modelID: chatModel.id).localizedDescription
             errorMessage = msg
             await dispatch(.fail(msg))
             return
         }
         guard await downloadRuntime.isInstalled(modelID: sttModel.id) else {
-            let msg = "Download \(sttModel.shortName) in Models for offline speech recognition."
+            let msg = SalkRuntimeError.modelNotInstalled(modelID: sttModel.id).localizedDescription
             errorMessage = msg
             await dispatch(.fail(msg))
             return
@@ -252,14 +233,14 @@ public final class VoiceLoopViewModel {
 
         do {
             if await sttRuntime.loadedSTTModelID() != sttModel.id {
-                preparationStatus = "Loading \(sttModel.shortName)…"
+                preparationStatus = "Waking up"
                 try await sttRuntime.loadSTTModel(sttModel)
             }
             let sttDiag = await sttRuntime.lastCoreMLDiagnostics()
             usesCoreMLANE = sttDiag.encoder ?? sttModel.supportsCoreMLANE
 
             if await llmRuntime.loadedChatModelID() != chatModel.id {
-                preparationStatus = "Loading \(chatModel.shortName)…"
+                preparationStatus = "Waking up"
                 _ = try await llmRuntime.loadChatModel(
                     chatModel,
                     contextSize: prefs.contextWindow.tokenCount,
@@ -270,7 +251,7 @@ public final class VoiceLoopViewModel {
             if !stateMachine.isSpeakerMuted,
                await downloadRuntime.isInstalled(modelID: ttsModel.id),
                await ttsRuntime.loadedTTSModelID() != ttsModel.id {
-                preparationStatus = "Loading \(ttsModel.shortName)…"
+                preparationStatus = "Waking up"
                 try await ttsRuntime.loadTTSModel(ttsModel, voice: prefs.selectedVoice)
             }
         } catch {
@@ -324,6 +305,10 @@ public final class VoiceLoopViewModel {
 
     public func setMicMuted(_ muted: Bool) async {
         await dispatch(.setMicMuted(muted))
+    }
+
+    public func dismissDictationError() {
+        errorMessage = nil
     }
 
     public func clearError() async {
@@ -484,24 +469,26 @@ public final class VoiceLoopViewModel {
         let prefs = preferencesProvider()
         let chatModel = prefs.resolvedChatModel
         let ttsModel = prefs.resolvedTTSModel
-        let context = conversationContextProvider()
-
         let userTurn = ChatTurn(role: .user, content: transcript, isVoiceOrigin: true)
-        let request = LLMGenerationRequest(
-            conversationID: context.conversationID,
-            modelID: chatModel.id,
-            messages: context.history + [userTurn],
-            systemPrompt: prefs.voiceSystemPrompt,
-            maxTokens: min(prefs.maxResponseTokens, 768),
-            temperature: prefs.temperature,
-            topP: prefs.topP,
-            captureThinking: false,
-            reasoningBudget: nil,
-            contextSize: prefs.contextWindow.tokenCount
-        )
 
         llmTurnTask = Task { @MainActor [weak self] in
             guard let self else { return }
+
+            // Summing up a long chat can take a moment, and the person may interrupt meanwhile.
+            let context = await self.conversationContextProvider()
+            guard !Task.isCancelled else { return }
+            let request = LLMGenerationRequest(
+                conversationID: context.conversationID,
+                modelID: chatModel.id,
+                messages: context.history + [userTurn],
+                systemPrompt: ConversationCompactor.systemPrompt(prefs.voiceSystemPrompt, memory: context.memory),
+                maxTokens: min(prefs.maxResponseTokens, 768),
+                temperature: prefs.temperature,
+                topP: prefs.topP,
+                captureThinking: false,
+                reasoningBudget: nil,
+                contextSize: prefs.contextWindow.tokenCount
+            )
 
             // Start duplex streaming TTS if speaker isn't muted and TTS model is installed.
             var ttsSession: (any TTSStreamingSessionProtocol)?

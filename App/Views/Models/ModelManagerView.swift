@@ -1,224 +1,257 @@
 import SalkCore
 import SwiftUI
 
-/// Model Manager sheet organizing curated Chat LLM, Parakeet STT, and Supertonic TTS models
-/// with live storage breakdown, cache cleanup, and Airplane Mode awareness.
-public struct ModelManagerView: View {
-    @Bindable public var viewModel: ModelManagerViewModel
+/// What Salk has downloaded: use, delete, download again.
+struct ModelManagerView: View {
+    @Bindable var viewModel: ModelManagerViewModel
 
-    @Environment(\.dismiss) private var dismiss
+    @State private var modelToDelete: ModelDescriptor?
+    @State private var modelForMobileData: ModelDescriptor?
+    @State private var isDeletingAll = false
 
-    public init(viewModel: ModelManagerViewModel) {
-        self.viewModel = viewModel
+    private var installedBytes: Int64 {
+        viewModel.installedModels.reduce(0) { $0 + $1.downloadSize }
     }
 
-    public var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(storageText)
+                        .font(SalkTheme.Typography.messageBody)
+                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if viewModel.isOffline {
-                        offlineBanner
+                        Text("You're offline. What's already here works. Connect to download more.")
+                            .font(SalkTheme.Typography.label)
+                            .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                    } else if viewModel.isWaitingForWiFi {
+                        Text("Waiting for Wi-Fi to carry on with the download.")
+                            .font(SalkTheme.Typography.label)
+                            .foregroundStyle(SalkTheme.Colors.inkPrimary)
                     }
-
-                    if let warning = viewModel.diskWarningMessage ?? viewModel.errorMessage {
-                        alertBanner(message: warning)
-                    }
-
-                    storageOverviewCard
-
-                    ForEach(ModelCategory.allCases) { category in
-                        categorySection(category)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 16)
-            }
-            .background(SalkTheme.Colors.canvas)
-            .salkSoftScrollEdge()
-            .navigationTitle("On-Device Models")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
-            .task {
-                await viewModel.refresh()
-            }
-            .refreshable {
-                await viewModel.refresh()
-            }
-        }
-    }
-
-    // MARK: - Banners
-
-    private var offlineBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "airplane")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SalkTheme.Colors.offlineGreen)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Offline / Airplane Mode")
-                    .font(SalkTheme.Typography.label.weight(.semibold))
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                Text("Installed models run 100% locally. Reconnect to download additional models.")
-                    .font(SalkTheme.Typography.caption)
-                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
-            }
-            Spacer()
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(SalkTheme.Colors.offlineGreen.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(SalkTheme.Colors.offlineGreen.opacity(0.25), lineWidth: 1)
-        )
-    }
-
-    private func alertBanner(message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(SalkTheme.Colors.warning)
-            Text(message)
-                .font(SalkTheme.Typography.caption)
-                .foregroundStyle(SalkTheme.Colors.inkPrimary)
-            Spacer()
-            Button {
-                viewModel.dismissMessages()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(14)
-        .salkContentCard(cornerRadius: 14)
-    }
-
-    // MARK: - Storage Breakdown
-
-    private var storageOverviewCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Local Storage", systemImage: "internaldrive")
-                    .font(SalkTheme.Typography.sectionHeader)
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
-
-                Spacer()
-
-                Button {
-                    Task { await viewModel.clearCaches() }
-                } label: {
-                    HStack(spacing: 5) {
-                        if viewModel.isClearingCaches {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "sparkles")
-                                .font(.caption2)
-                        }
-                        Text("Clear Cache")
-                            .font(SalkTheme.Typography.microBadge)
+                    if let problem = viewModel.diskWarningMessage ?? viewModel.errorMessage {
+                        Text(problem)
+                            .font(SalkTheme.Typography.label)
+                            .foregroundStyle(SalkTheme.Colors.danger)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .salkSecondaryActionButtonStyle()
-                .disabled(viewModel.isClearingCaches)
-            }
 
-            HStack(spacing: 12) {
-                storageMetric(
-                    title: "Models",
-                    value: ByteFormatting.formatBytes(viewModel.storageSummary.modelsBytes),
-                    tint: SalkTheme.Colors.accent
-                )
-                storageMetric(
-                    title: "KV Cache",
-                    value: ByteFormatting.formatBytes(viewModel.storageSummary.kvCacheBytes),
-                    tint: SalkTheme.Colors.voiceSpeaking
-                )
-                storageMetric(
-                    title: "Free Disk",
-                    value: viewModel.storageSummary.freeDiskBytes > 0
-                        ? ByteFormatting.formatBytes(viewModel.storageSummary.freeDiskBytes)
-                        : "—",
-                    tint: SalkTheme.Colors.offlineGreen
-                )
+                ForEach(ModelCategory.allCases) { category in
+                    section(for: category)
+                }
+
+                if !viewModel.installedModels.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Button("Delete all models") { isDeletingAll = true }
+                            .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+                            .foregroundStyle(SalkTheme.Colors.danger)
+                        Text("Your chats stay on this iPhone, and you can download everything again.")
+                            .font(SalkTheme.Typography.caption)
+                            .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .frame(maxWidth: SalkTheme.Layout.messageMaxWidth)
+            .frame(maxWidth: .infinity)
         }
-        .padding(16)
-        .salkContentCard(cornerRadius: SalkTheme.Layout.cardRadius)
+        .background(SalkTheme.Colors.canvas)
+        .navigationTitle("Models")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await viewModel.refresh() }
+        .alert(
+            "Delete \(modelToDelete?.friendlyName ?? "")?",
+            isPresented: isPresented($modelToDelete),
+            presenting: modelToDelete
+        ) { model in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { Task { await viewModel.deleteModel(model) } }
+        } message: { model in
+            Text(deletionMessage(for: model))
+        }
+        .alert(
+            "Delete all models?",
+            isPresented: $isDeletingAll
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete all", role: .destructive) { Task { await viewModel.deleteAllModels() } }
+        } message: {
+            Text("This frees \(ByteFormatting.formatShort(installedBytes)). Your chats stay, but Salk can't answer until you download a model again.")
+        }
+        .alert(
+            "Use mobile data?",
+            isPresented: isPresented($modelForMobileData),
+            presenting: modelForMobileData
+        ) { model in
+            Button("Cancel", role: .cancel) {}
+            Button("Wait for Wi-Fi") { Task { await viewModel.requestDownloads([model]) } }
+            Button("Use mobile data") { Task { await viewModel.requestDownloads([model], allowMobileData: true) } }
+        } message: { model in
+            Text("\(model.friendlyName) is a \(model.shortSize) download.")
+        }
     }
 
-    private func storageMetric(title: String, value: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(SalkTheme.Typography.caption)
-                .foregroundStyle(SalkTheme.Colors.inkSecondary)
-            Text(value)
-                .font(SalkTheme.Typography.metricMono.weight(.semibold))
-                .foregroundStyle(tint)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(SalkTheme.Colors.surfaceSecondary.opacity(0.6))
-        )
+    private var storageText: String {
+        let free = viewModel.storageSummary.freeDiskBytes
+        let freeText = free > 0 ? " \(ByteFormatting.formatShort(free)) free." : ""
+        guard installedBytes > 0 else { return "Nothing downloaded yet.\(freeText)" }
+        return "Salk uses \(ByteFormatting.formatShort(installedBytes)) of this iPhone.\(freeText)"
     }
 
-    // MARK: - Curated Model Category Section
-
-    private func categorySection(_ category: ModelCategory) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: category.systemImage)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SalkTheme.Colors.accent)
-                Text(category.displayName)
-                    .font(SalkTheme.Typography.sectionHeader)
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+    private func deletionMessage(for model: ModelDescriptor) -> String {
+        let others = viewModel.installedModels.filter { $0.category == model.category && $0.id != model.id }
+        let consequence: String
+        if let next = others.first {
+            consequence = viewModel.isSelected(model) ? "Salk switches to \(next.friendlyName)." : ""
+        } else {
+            switch model.category {
+            case .chat: consequence = "Salk can't answer until you download a model again. Your chats stay."
+            case .stt: consequence = "You won't be able to talk or dictate until you download it again."
+            case .tts: consequence = "Salk won't be able to speak until you download it again."
             }
-            .padding(.horizontal, 2)
+        }
+        return "This frees \(model.shortSize). \(consequence)".trimmingCharacters(in: .whitespaces)
+    }
 
+    private func isPresented(_ model: Binding<ModelDescriptor?>) -> Binding<Bool> {
+        Binding(get: { model.wrappedValue != nil }, set: { if !$0 { model.wrappedValue = nil } })
+    }
+
+    // MARK: - Sections
+
+    private func section(for category: ModelCategory) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(category.displayName)
+                .salkTitle(20)
+                .padding(.bottom, 8)
             ForEach(ModelCatalog.models(in: category)) { model in
-                ModelCardView(
+                ModelRow(
                     model: model,
-                    downloadState: viewModel.state(for: model),
-                    isSelected: viewModel.isSelected(model),
-                    isLoadedInMemory: viewModel.isLoadedInMemory(model),
-                    diskAssessment: viewModel.storageSummary.freeDiskBytes > 0
-                        ? viewModel.diskAssessment(for: model)
-                        : nil,
+                    state: viewModel.state(for: model),
+                    progress: viewModel.progress(of: [model]),
+                    isInUse: viewModel.isSelected(model) && viewModel.isInstalled(model),
+                    hasRoom: viewModel.hasRoom(for: [model]),
                     isOffline: viewModel.isOffline,
-                    onDownload: {
-                        Task { await viewModel.startDownload(model) }
-                    },
-                    onPause: {
-                        Task { await viewModel.pauseDownload(model) }
-                    },
-                    onResume: {
-                        Task { await viewModel.resumeDownload(model) }
-                    },
-                    onCancel: {
-                        Task { await viewModel.cancelDownload(model, clearPartialData: true) }
-                    },
-                    onDelete: {
-                        Task { await viewModel.deleteModel(model) }
-                    },
-                    onSelect: {
-                        Task { await viewModel.selectModel(model) }
-                    }
+                    onDownload: { download(model) },
+                    onPause: { Task { await viewModel.pauseDownload(model) } },
+                    onCancel: { Task { await viewModel.cancelDownload(model) } },
+                    onUse: { Task { await viewModel.selectModel(model) } },
+                    onDelete: { modelToDelete = model }
                 )
             }
+        }
+    }
+
+    private func download(_ model: ModelDescriptor) {
+        if viewModel.isOnMobileData && !viewModel.allowsMobileData {
+            modelForMobileData = model
+        } else {
+            Task { await viewModel.requestDownloads([model]) }
+        }
+    }
+}
+
+/// One model, with the actions that make sense in its current state.
+private struct ModelRow: View {
+    let model: ModelDescriptor
+    let state: DownloadState
+    let progress: DownloadPackProgress
+    let isInUse: Bool
+    let hasRoom: Bool
+    let isOffline: Bool
+    let onDownload: @MainActor () -> Void
+    let onPause: @MainActor () -> Void
+    let onCancel: @MainActor () -> Void
+    let onUse: @MainActor () -> Void
+    let onDelete: @MainActor () -> Void
+
+    private var isHalfDownloaded: Bool { !state.isActive && !state.isInstalled && state.bytesDownloaded > 0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(model.friendlyName)
+                    .font(.system(.body, weight: .semibold))
+                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                Spacer(minLength: 0)
+                Text(model.shortSize)
+                    .font(SalkTheme.Typography.messageBody)
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            }
+            Text(model.summary)
+                .font(SalkTheme.Typography.label)
+                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(model.displayName)
+                .font(SalkTheme.Typography.metricMono)
+                .foregroundStyle(SalkTheme.Colors.inkTertiary)
+
+            if state.isActive || isHalfDownloaded {
+                VStack(alignment: .leading, spacing: 6) {
+                    DownloadProgressBar(fraction: progress.fraction, isPaused: !state.isActive)
+                    Text(progressText)
+                        .font(SalkTheme.Typography.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                }
+                .padding(.top, 10)
+            }
+
+            HStack(spacing: 22) { actions }
+                .buttonStyle(SalkInlineButtonStyle())
+        }
+        .padding(.top, 14)
+        .padding(.bottom, 4)
+        .overlay(alignment: .top) { SalkHairline() }
+    }
+
+    private var progressText: String {
+        let percent = "\(min(99, Int(progress.fraction * 100)))%"
+        if !state.isActive { return "\(percent). Paused, nothing is lost." }
+        return "\(percent). \(DownloadText.remaining(progress))"
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if state.isInstalled {
+            if isInUse {
+                HStack(spacing: 9) {
+                    Circle().fill(SalkTheme.Colors.accent).frame(width: 9, height: 9)
+                    Text("In use")
+                }
+                .font(SalkTheme.Typography.label)
+                .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                .frame(minHeight: SalkTheme.Layout.touchTarget)
+            } else {
+                Button("Use this one", action: onUse)
+                    .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+            }
+            Spacer(minLength: 0)
+            Button("Delete", action: onDelete)
+                .accessibilityLabel("Delete \(model.friendlyName)")
+        } else if state.isActive {
+            if state.canPause { Button("Pause", action: onPause) }
+            if state.canCancel { Button("Cancel", action: onCancel) }
+        } else if isHalfDownloaded {
+            Button("Resume", action: onDownload)
+                .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+                .disabled(isOffline)
+            Button("Cancel", action: onCancel)
+        } else if hasRoom {
+            Button("Download", action: onDownload)
+                .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+                .disabled(isOffline)
+                .opacity(isOffline ? 0.4 : 1)
+                .accessibilityLabel("Download \(model.friendlyName)")
+        } else {
+            Text("Not enough room on this iPhone")
+                .font(SalkTheme.Typography.label)
+                .foregroundStyle(SalkTheme.Colors.danger)
+                .frame(minHeight: SalkTheme.Layout.touchTarget)
         }
     }
 }

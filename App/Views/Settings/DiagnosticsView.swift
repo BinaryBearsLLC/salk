@@ -25,22 +25,22 @@ public struct DiagnosticsView: View {
                 diagnosticRow(
                     title: "Cloud Inference",
                     value: diagnostics.zeroCloudVerified ? "Disabled (0 endpoints)" : "Unverified",
-                    tint: diagnostics.zeroCloudVerified ? SalkTheme.Colors.offlineGreen : SalkTheme.Colors.danger
+                    tint: diagnostics.zeroCloudVerified ? SalkTheme.Colors.inkPrimary : SalkTheme.Colors.danger
                 )
                 diagnosticRow(
                     title: "Telemetry & Analytics",
                     value: "None (Verified)",
-                    tint: SalkTheme.Colors.offlineGreen
+                    tint: SalkTheme.Colors.inkPrimary
                 )
                 diagnosticRow(
                     title: "SwiftData Persistence",
                     value: "Local-Only (No iCloud)",
-                    tint: SalkTheme.Colors.offlineGreen
+                    tint: SalkTheme.Colors.inkPrimary
                 )
                 diagnosticRow(
                     title: "Airplane Mode Ready",
                     value: diagnostics.offlineCapable ? "Ready" : "Download a Chat Model",
-                    tint: diagnostics.offlineCapable ? SalkTheme.Colors.offlineGreen : SalkTheme.Colors.warning
+                    tint: diagnostics.offlineCapable ? SalkTheme.Colors.inkPrimary : SalkTheme.Colors.danger
                 )
             }
 
@@ -53,8 +53,8 @@ public struct DiagnosticsView: View {
                     title: "Available Proc Memory",
                     value: diagnostics.memoryProfile.formattedAvailableMemory,
                     tint: diagnostics.memoryProfile.availableMemoryBytes < MemoryBudgetGuard.tightAvailableRAMThresholdBytes
-                        ? SalkTheme.Colors.warning
-                        : SalkTheme.Colors.offlineGreen
+                        ? SalkTheme.Colors.danger
+                        : SalkTheme.Colors.inkPrimary
                 )
                 diagnosticRow(
                     title: "Memory Pressure",
@@ -84,7 +84,7 @@ public struct DiagnosticsView: View {
                     title: "Worker State",
                     value: workerStatusText,
                     tint: diagnostics.workerRunning && !diagnostics.workerPaused
-                        ? SalkTheme.Colors.offlineGreen
+                        ? SalkTheme.Colors.inkPrimary
                         : SalkTheme.Colors.inkSecondary
                 )
                 diagnosticRow(
@@ -96,7 +96,7 @@ public struct DiagnosticsView: View {
                     value: diagnostics.activeKVCacheFormat,
                     tint: diagnostics.activeKVCacheFormat == "Not Loaded"
                         ? SalkTheme.Colors.inkSecondary
-                        : SalkTheme.Colors.accent
+                        : SalkTheme.Colors.inkPrimary
                 )
                 diagnosticRow(
                     title: "Configured Policy",
@@ -117,7 +117,7 @@ public struct DiagnosticsView: View {
                     title: "Parakeet Encoder (Core ML ANE)",
                     value: coreMLStatusLabel(diagnostics.sttEncoderUsedCoreML),
                     tint: diagnostics.sttEncoderUsedCoreML == true
-                        ? SalkTheme.Colors.offlineGreen
+                        ? SalkTheme.Colors.inkPrimary
                         : SalkTheme.Colors.inkSecondary
                 )
                 diagnosticRow(
@@ -153,7 +153,7 @@ public struct DiagnosticsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Last Runtime Notice")
                             .font(SalkTheme.Typography.caption.weight(.semibold))
-                            .foregroundStyle(SalkTheme.Colors.warning)
+                            .foregroundStyle(SalkTheme.Colors.danger)
                         Text(err)
                             .font(SalkTheme.Typography.metricMono)
                             .foregroundStyle(SalkTheme.Colors.inkSecondary)
@@ -215,8 +215,8 @@ public struct DiagnosticsView: View {
 
     private func pressureTint(_ level: MemoryPressureLevel) -> Color {
         switch level {
-        case .nominal: return SalkTheme.Colors.offlineGreen
-        case .warning: return SalkTheme.Colors.warning
+        case .nominal: return SalkTheme.Colors.inkPrimary
+        case .warning: return SalkTheme.Colors.danger
         case .critical: return SalkTheme.Colors.danger
         }
     }

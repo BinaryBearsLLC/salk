@@ -199,7 +199,7 @@ public enum MemoryBudgetGuard: Sendable {
         for model: ModelDescriptor,
         availableFreeBytes: Int64
     ) -> DiskSpaceAssessment {
-        assessDiskSpace(expectedBytes: model.expectedSize, availableFreeBytes: availableFreeBytes)
+        assessDiskSpace(expectedBytes: model.downloadSize, availableFreeBytes: availableFreeBytes)
     }
 
     public static func assessDiskSpace(

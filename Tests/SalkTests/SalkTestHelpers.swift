@@ -43,7 +43,8 @@ enum SalkTestFactory {
         simulatedAvailableMemoryBytes: UInt64 = 5_400_000_000,
         simulatedMicrophoneGranted: Bool = true,
         simulateTurboQuantFallback: Bool = true,
-        completeOnboarding: Bool = true
+        completeOnboarding: Bool = true,
+        selectedChatModelID: String? = nil
     ) throws -> SalkTestHarness {
         let suiteName = "com.binarybears.salk.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
@@ -53,6 +54,7 @@ enum SalkTestFactory {
         if completeOnboarding {
             var prefs = AppPreferences()
             prefs.hasCompletedOnboarding = true
+            if let selectedChatModelID { prefs.selectedChatModelID = selectedChatModelID }
             prefsStore.save(prefs)
         }
 

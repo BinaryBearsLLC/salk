@@ -52,6 +52,15 @@ public struct SentenceChunker: Sendable, Hashable {
 
     // MARK: - Markdown Speech Cleaning
 
+    /// The words of an answer as shown while they are spoken: no formatting marks, paragraphs kept apart.
+    public static func caption(for raw: String) -> String {
+        raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n\n")
+            .map(cleanForSpeech)
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+    }
+
     /// Strips visual Markdown syntax so spoken output reads naturally.
     public static func cleanForSpeech(_ raw: String) -> String {
         var text = raw

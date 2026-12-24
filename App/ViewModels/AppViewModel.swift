@@ -30,7 +30,16 @@ public final class AppViewModel {
                 sttID: preferences.selectedSTTModelID,
                 ttsID: preferences.selectedTTSModelID
             )
-            Task { await chatViewModel.refreshContextBudget() }
+            let needsReload = preferences.contextWindow != oldValue.contextWindow
+                || preferences.kvCacheMode != oldValue.kvCacheMode
+            Task {
+                if needsReload, await llmRuntime.loadedChatModelID() != nil {
+                    // The model starts again with the new settings at the next message.
+                    await chatViewModel.cancelGeneration()
+                    await llmRuntime.unloadChatModel()
+                }
+                await chatViewModel.refreshContextBudget()
+            }
         }
     }
 
@@ -60,6 +69,9 @@ public final class AppViewModel {
     private let observerHolder = SystemObserverHolder()
 
     // MARK: - Initializers
+
+    private var latestPhase: ScenePhase?
+    private var phaseChange: Task<Void, Never>?
 
     public init(
         llmRuntime: any LLMRuntimeProtocol,
@@ -116,6 +128,7 @@ public final class AppViewModel {
             initialChatModelID: loadedPrefs.selectedChatModelID,
             initialSTTModelID: loadedPrefs.selectedSTTModelID,
             initialTTSModelID: loadedPrefs.selectedTTSModelID,
+            initialPendingDownloadIDs: loadedPrefs.pendingDownloadIDs,
             onSelectionChanged: { category, descriptor in
                 guard let appVM = coordinatorBox.value else { return }
                 switch category {
@@ -129,6 +142,12 @@ public final class AppViewModel {
             },
             onModelsChanged: {
                 await coordinatorBox.value?.refreshDiagnostics()
+            },
+            onPendingDownloadsChanged: { ids in
+                coordinatorBox.value?.preferences.pendingDownloadIDs = ids
+            },
+            onWillDelete: { model in
+                await coordinatorBox.value?.stopUsing(model)
             }
         )
 
@@ -140,11 +159,8 @@ public final class AppViewModel {
             audioPipeline: audioPipeline,
             preferencesProvider: { coordinatorBox.value?.preferences ?? loadedPrefs },
             conversationContextProvider: {
-                guard let appVM = coordinatorBox.value else {
-                    return (UUID(), [])
-                }
-                let convo = appVM.chatViewModel.activeConversation ?? appVM.chatViewModel.createNewConversation()
-                return (convo?.id ?? UUID(), appVM.chatViewModel.messages)
+                await coordinatorBox.value?.chatViewModel.prepareVoiceTurn()
+                    ?? VoiceConversationContext(conversationID: UUID(), history: [])
             },
             onVoiceTurnCompleted: { userText, assistantText, thinking, stats in
                 coordinatorBox.value?.chatViewModel.recordVoiceTurn(
@@ -224,7 +240,6 @@ public final class AppViewModel {
         if !preferences.hasCompletedOnboarding && diagnostics.memoryProfile.isBelowRecommendedRAM {
             preferences.selectedChatModelID = diagnostics.memoryProfile.recommendedChatModelID
             preferences.contextWindow = diagnostics.memoryProfile.recommendedMaxContext
-            memoryWarningBanner = "This device has \(diagnostics.memoryProfile.formattedPhysicalMemory) RAM. Salk recommends \(preferences.resolvedChatModel.shortName) for smooth offline performance."
         }
 
         // If user already has an installed chat model from an earlier session, let them skip onboarding smoothly.
@@ -233,9 +248,27 @@ public final class AppViewModel {
         }
 
         await chatViewModel.refreshContextBudget()
+        await modelManagerViewModel.resumePendingDownloads()
     }
 
+    /// Locking and unlocking quickly must never let "wake up" overtake "go to sleep", so changes run one at a time
+    /// and those already out of date are skipped.
     public func handleScenePhase(_ phase: ScenePhase) async {
+        guard phase != .inactive else { return }
+        latestPhase = phase
+        let previous = phaseChange
+        // iOS freezes the app moments after the screen locks: ask for the time to stop everything properly.
+        let extraTime = phase == .background ? ExtraTime() : nil
+        let change = Task {
+            await previous?.value
+            if latestPhase == phase { await apply(phase) }
+            extraTime?.end()
+        }
+        phaseChange = change
+        await change.value
+    }
+
+    private func apply(_ phase: ScenePhase) async {
         switch phase {
         case .background:
             await chatViewModel.cancelGeneration()
@@ -246,12 +279,13 @@ public final class AppViewModel {
             if voiceLoopViewModel.isPushToTalkRecording {
                 await voiceLoopViewModel.cancelPushToTalk()
             }
+            await modelManagerViewModel.appWentToBackground()
             await lifecycleRuntime.pauseForBackground()
             await refreshDiagnostics()
 
         case .active:
             await lifecycleRuntime.resumeFromBackground()
-            await modelManagerViewModel.refresh()
+            await modelManagerViewModel.appCameBack()
             await refreshDiagnostics()
 
         case .inactive:
@@ -264,31 +298,32 @@ public final class AppViewModel {
 
     // MARK: - Onboarding & Actions
 
-    public func completeOnboarding() {
+    /// - Parameter firstQuestion: What the person chose to ask while Salk was downloading.
+    public func completeOnboarding(firstQuestion: String? = nil) {
         preferences.hasCompletedOnboarding = true
         showOnboarding = false
+        guard let question = firstQuestion?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty else { return }
+        Task { await chatViewModel.sendMessage(question) }
+    }
+
+    /// Stops whatever is using `model`, so its files can be removed.
+    private func stopUsing(_ model: ModelDescriptor) async {
+        if model.category == .chat {
+            await chatViewModel.cancelGeneration()
+        }
+        if model.category == .tts {
+            await chatViewModel.stopReadAloud()
+        }
+        if voiceLoopViewModel.state.isActive {
+            await voiceLoopViewModel.stopSession()
+        }
+        if model.category == .stt, voiceLoopViewModel.isPushToTalkRecording {
+            await voiceLoopViewModel.cancelPushToTalk()
+        }
     }
 
     public func refreshDiagnostics() async {
         diagnostics = await lifecycleRuntime.diagnostics()
-    }
-
-    public func reloadActiveChatModel() async {
-        let model = preferences.resolvedChatModel
-        await llmRuntime.unloadChatModel()
-        if await downloadRuntime.isInstalled(modelID: model.id) {
-            do {
-                _ = try await llmRuntime.loadChatModel(
-                    model,
-                    contextSize: preferences.contextWindow.tokenCount,
-                    kvPolicy: preferences.kvCachePolicy
-                )
-            } catch {
-                memoryWarningBanner = error.localizedDescription
-            }
-        }
-        await modelManagerViewModel.refresh()
-        await refreshDiagnostics()
     }
 
     public func handleMemoryPressure(level: MemoryPressureLevel) async {
@@ -299,11 +334,7 @@ public final class AppViewModel {
         guard !actions.isEmpty else { return }
 
         if actions.contains(.unloadLLM) {
-            memoryWarningBanner = "High memory pressure: unloaded the chat model and cleared caches to keep Salk stable. Tap Send to reload."
-        } else if actions.contains(.unloadIdleVoice) {
-            memoryWarningBanner = "Memory pressure detected: unloaded idle voice models and cleared temporary caches."
-        } else if actions.contains(.clearAutoCaches) {
-            memoryWarningBanner = "Memory pressure detected: reclaimed automatic KV caches."
+            memoryWarningBanner = "Your iPhone needed memory, so Salk is resting. It wakes up when you send a message."
         }
     }
 
@@ -321,10 +352,11 @@ public final class AppViewModel {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let offline = (path.status != .satisfied)
+            let mobileData = !offline && path.isExpensive
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isOffline = offline
-                self.modelManagerViewModel.isOffline = offline
+                await self.modelManagerViewModel.connectionChanged(isOffline: offline, isOnMobileData: mobileData)
             }
         }
         monitor.start(queue: DispatchQueue(label: "com.binarybears.salk.reachability", qos: .utility))
@@ -342,6 +374,22 @@ public final class AppViewModel {
             }
         }
         observerHolder.setMemoryObserver(token)
+    }
+}
+
+/// Time that iOS grants after the app leaves the screen.
+@MainActor
+private final class ExtraTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        id = UIApplication.shared.beginBackgroundTask { [weak self] in self?.end() }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 

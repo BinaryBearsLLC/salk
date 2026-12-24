@@ -1,16 +1,18 @@
 import SalkCore
 import SwiftUI
 
-/// Root view coordinating adaptive iPhone slide-over drawer / iPad `NavigationSplitView`,
-/// Onboarding gate, memory pressure banner, Voice Loop sheet, Model Manager, and Settings.
+/// Decides between the onboarding and the chat, and holds the header, the drawer and the sheets.
 public struct RootView: View {
     @Bindable public var appViewModel: AppViewModel
 
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(appViewModel: AppViewModel) {
         self.appViewModel = appViewModel
+    }
+
+    private var keepsScreenOn: Bool {
+        appViewModel.modelManagerViewModel.anyActiveDownload || appViewModel.isVoiceSheetPresented
     }
 
     public var body: some View {
@@ -18,277 +20,196 @@ public struct RootView: View {
             if appViewModel.showOnboarding {
                 OnboardingView(
                     modelManager: appViewModel.modelManagerViewModel,
-                    memoryProfile: appViewModel.diagnostics.memoryProfile,
-                    onComplete: {
-                        appViewModel.completeOnboarding()
+                    recommendedChatModel: appViewModel.preferences.resolvedChatModel,
+                    onComplete: { question in
+                        appViewModel.completeOnboarding(firstQuestion: question)
                     }
                 )
-            } else if horizontalSizeClass == .regular {
-                regularSplitLayout
+                .transition(.opacity)
             } else {
-                compactDrawerLayout
+                main
+                    .transition(.opacity)
             }
         }
-        .tint(SalkTheme.Colors.accent)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: appViewModel.showOnboarding)
+        .tint(SalkTheme.Colors.inkPrimary)
         .task {
             await appViewModel.bootstrap()
         }
-        .sheet(isPresented: $appViewModel.isVoiceSheetPresented) {
+        .onChange(of: keepsScreenOn, initial: true) { _, isOn in
+            UIApplication.shared.isIdleTimerDisabled = isOn
+        }
+        .fullScreenCover(isPresented: $appViewModel.isVoiceSheetPresented) {
             VoiceLoopSheetView(
                 voiceLoopViewModel: appViewModel.voiceLoopViewModel,
-                selectedVoice: appViewModel.preferences.selectedVoice,
-                onOpenModels: {
-                    appViewModel.isModelManagerPresented = true
-                }
+                onOpenModels: { appViewModel.isModelManagerPresented = true }
             )
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $appViewModel.isModelManagerPresented) {
-            ModelManagerView(viewModel: appViewModel.modelManagerViewModel)
+            NavigationStack {
+                ModelManagerView(viewModel: appViewModel.modelManagerViewModel)
+                    .salkSheetToolbar()
+            }
         }
         .sheet(isPresented: $appViewModel.isSettingsPresented) {
-            SettingsView(
-                preferences: $appViewModel.preferences,
-                diagnostics: appViewModel.diagnostics,
-                onRefreshDiagnostics: {
-                    await appViewModel.refreshDiagnostics()
-                },
-                onReloadModel: {
-                    await appViewModel.reloadActiveChatModel()
-                },
-                onClearCaches: {
-                    await appViewModel.modelManagerViewModel.clearCaches()
-                },
-                onClearAllChats: {
-                    await appViewModel.chatViewModel.deleteAllConversations()
-                },
-                onOpenModels: {
-                    appViewModel.isModelManagerPresented = true
-                }
-            )
+            SettingsView(appViewModel: appViewModel)
         }
     }
 
-    // MARK: - Compact iPhone Layout with Smooth Slide-Over Drawer
+    // MARK: - Chat and drawer
 
-    private var compactDrawerLayout: some View {
-        ZStack(alignment: .leading) {
-            NavigationStack {
-                chatContentContainer
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                withAnimation(.snappy(duration: 0.28)) {
-                                    appViewModel.isSidebarPresented.toggle()
-                                }
-                            } label: {
-                                Image(systemName: "line.3.horizontal")
-                                    .font(.system(size: 16, weight: .semibold))
-                            }
-                            .accessibilityLabel("Open conversation history")
-                        }
-
-                        ToolbarItem(placement: .principal) {
-                            modelStatusTitleButton
-                        }
-
-                        ToolbarItemGroup(placement: .topBarTrailing) {
-                            Button {
-                                _ = appViewModel.chatViewModel.createNewConversation()
-                            } label: {
-                                Image(systemName: "square.and.pencil")
-                            }
-                            .accessibilityLabel("New chat")
-
-                            Button {
-                                appViewModel.isSettingsPresented = true
-                            } label: {
-                                Image(systemName: "slider.horizontal.3")
-                            }
-                            .accessibilityLabel("Settings and diagnostics")
+    private var main: some View {
+        GeometryReader { proxy in
+            let drawerWidth = min(318, proxy.size.width * 0.86)
+            ZStack(alignment: .leading) {
+                ChatView(
+                    chatViewModel: appViewModel.chatViewModel,
+                    voiceLoopViewModel: appViewModel.voiceLoopViewModel,
+                    modelManager: appViewModel.modelManagerViewModel,
+                    preferences: appViewModel.preferences,
+                    onToggleThinking: { appViewModel.toggleThinking() },
+                    onOpenVoiceMode: { appViewModel.isVoiceSheetPresented = true },
+                    onOpenModels: { appViewModel.isModelManagerPresented = true }
+                )
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        header
+                        if let notice = appViewModel.memoryWarningBanner {
+                            memoryNotice(notice)
                         }
                     }
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-
-            // Dimmed backdrop & slide-over sidebar drawer
-            if appViewModel.isSidebarPresented {
-                Color.black.opacity(0.35)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.snappy(duration: 0.25)) {
-                            appViewModel.isSidebarPresented = false
-                        }
-                    }
-                    .transition(.opacity)
-
-                sidebarContent
-                    .frame(width: 304)
                     .background(SalkTheme.Colors.canvas)
-                    .shadow(color: Color.black.opacity(0.24), radius: 24, x: 6, y: 0)
-                    .transition(.move(edge: .leading))
-                    .zIndex(2)
-            }
-        }
-        .animation(.snappy(duration: 0.28), value: appViewModel.isSidebarPresented)
-    }
+                }
+                .accessibilityHidden(appViewModel.isSidebarPresented)
 
-    // MARK: - Regular Width Split Layout
+                if appViewModel.isSidebarPresented {
+                    Color(red: 7 / 255, green: 7 / 255, blue: 8 / 255).opacity(0.62)
+                        .ignoresSafeArea()
+                        .onTapGesture { showDrawer(false) }
+                        .accessibilityLabel("Close your chats")
+                        .accessibilityAddTraits(.isButton)
+                        .transition(.opacity)
 
-    private var regularSplitLayout: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebarContent
-                .navigationSplitViewColumnWidth(min: 270, ideal: 300, max: 350)
-        } detail: {
-            NavigationStack {
-                chatContentContainer
-                    .toolbar {
-                        ToolbarItem(placement: .principal) {
-                            modelStatusTitleButton
-                        }
-
-                        ToolbarItemGroup(placement: .topBarTrailing) {
-                            Button {
-                                _ = appViewModel.chatViewModel.createNewConversation()
-                            } label: {
-                                Image(systemName: "square.and.pencil")
+                    drawer
+                        .frame(width: drawerWidth)
+                        .transition(.move(edge: .leading))
+                        .gesture(
+                            DragGesture(minimumDistance: 24).onEnded { drag in
+                                if drag.translation.width < -60 { showDrawer(false) }
                             }
-                            .accessibilityLabel("New chat")
-
-                            Button {
-                                appViewModel.isSettingsPresented = true
-                            } label: {
-                                Image(systemName: "slider.horizontal.3")
-                            }
-                            .accessibilityLabel("Settings and diagnostics")
-                        }
-                    }
-                    .navigationBarTitleDisplayMode(.inline)
+                        )
+                        .zIndex(1)
+                }
             }
         }
     }
 
-    // MARK: - Shared Subviews
+    private func showDrawer(_ isShown: Bool) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) {
+            appViewModel.isSidebarPresented = isShown
+        }
+        if isShown {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        } else {
+            appViewModel.chatViewModel.searchQuery = ""
+        }
+    }
 
-    private var sidebarContent: some View {
+    private var header: some View {
+        HStack {
+            Button { showDrawer(true) } label: { MenuGlyph() }
+                .accessibilityLabel("Your chats")
+            Spacer()
+            VStack(spacing: 0) {
+                Text("Salk")
+                    .font(.system(.body, weight: .semibold))
+                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                Text("On this iPhone")
+                    .font(.system(.footnote))
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer()
+            Button {
+                _ = appViewModel.chatViewModel.createNewConversation()
+            } label: {
+                Image(systemName: "square.and.pencil")
+            }
+            .accessibilityLabel("New chat")
+        }
+        .buttonStyle(SalkIconButtonStyle())
+        .padding(.horizontal, 8)
+        .frame(minHeight: 52)
+    }
+
+    private var drawer: some View {
         ConversationSidebarView(
             chatViewModel: appViewModel.chatViewModel,
-            activeModelName: appViewModel.preferences.resolvedChatModel.shortName,
-            isOfflineMode: appViewModel.isOffline,
-            onSelectConversation: { conversation in
-                appViewModel.chatViewModel.selectConversation(conversation)
-                withAnimation(.snappy(duration: 0.25)) {
-                    appViewModel.isSidebarPresented = false
-                }
-            },
-            onNewChat: {
-                _ = appViewModel.chatViewModel.createNewConversation()
-                withAnimation(.snappy(duration: 0.25)) {
-                    appViewModel.isSidebarPresented = false
-                }
-            },
-            onOpenModels: {
-                appViewModel.isSidebarPresented = false
-                appViewModel.isModelManagerPresented = true
+            onSelect: { chat in
+                appViewModel.chatViewModel.selectConversation(chat)
+                showDrawer(false)
             },
             onOpenSettings: {
-                appViewModel.isSidebarPresented = false
+                showDrawer(false)
                 appViewModel.isSettingsPresented = true
             }
         )
-    }
-
-    private var chatContentContainer: some View {
-        VStack(spacing: 0) {
-            if let memBanner = appViewModel.memoryWarningBanner {
-                memoryPressureBanner(message: memBanner)
-            }
-
-            ChatView(
-                chatViewModel: appViewModel.chatViewModel,
-                voiceLoopViewModel: appViewModel.voiceLoopViewModel,
-                hasInstalledChatModel: appViewModel.modelManagerViewModel.hasInstalledChatModel,
-                thinkingEnabled: appViewModel.preferences.enableThinking,
-                supportsThinking: appViewModel.preferences.resolvedChatModel.supportsThinking,
-                isOfflineMode: appViewModel.isOffline,
-                onToggleThinking: {
-                    appViewModel.toggleThinking()
-                },
-                onOpenVoiceLoop: {
-                    appViewModel.isVoiceSheetPresented = true
-                },
-                onOpenModels: {
-                    appViewModel.isModelManagerPresented = true
-                }
+        .background {
+            UnevenRoundedRectangle(
+                bottomTrailingRadius: SalkTheme.Layout.sheetRadius,
+                topTrailingRadius: SalkTheme.Layout.sheetRadius,
+                style: .continuous
             )
+            .fill(SalkTheme.Colors.surface)
+            .ignoresSafeArea()
         }
     }
 
-    private var modelStatusTitleButton: some View {
-        Button {
-            appViewModel.isModelManagerPresented = true
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(
-                        appViewModel.modelManagerViewModel.hasInstalledChatModel
-                            ? SalkTheme.Colors.offlineGreen
-                            : SalkTheme.Colors.warning
-                    )
-                    .frame(width: 7, height: 7)
-
-                Text(appViewModel.preferences.resolvedChatModel.shortName)
-                    .font(SalkTheme.Typography.label.weight(.semibold))
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
-
-                if appViewModel.isOffline {
-                    Image(systemName: "airplane")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(SalkTheme.Colors.offlineGreen)
-                }
-
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(SalkTheme.Colors.inkTertiary)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .salkGlassCapsule(interactive: true)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Active model \(appViewModel.preferences.resolvedChatModel.displayName). Open Model Manager.")
-    }
-
-    private func memoryPressureBanner(message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "memorychip")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(SalkTheme.Colors.warning)
-                .padding(.top, 2)
-
+    private func memoryNotice(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 4) {
             Text(message)
                 .font(SalkTheme.Typography.caption)
-                .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                .foregroundStyle(SalkTheme.Colors.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 6)
-
+                .frame(maxWidth: .infinity, minHeight: SalkTheme.Layout.touchTarget, alignment: .leading)
             Button {
                 appViewModel.dismissMemoryWarningBanner()
             } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss memory notice")
+            .buttonStyle(SalkIconButtonStyle(foreground: SalkTheme.Colors.inkSecondary))
+            .accessibilityLabel("Close")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(SalkTheme.Colors.warning.opacity(0.12))
-        .overlay(alignment: .bottom) {
-            Divider().overlay(SalkTheme.Colors.warning.opacity(0.28))
+        .padding(.leading, 20)
+        .padding(.trailing, 8)
+    }
+}
+
+/// Two uneven lines, lighter than the usual three.
+private struct MenuGlyph: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Capsule().frame(width: 20, height: 2)
+            Capsule().frame(width: 13, height: 2)
+        }
+    }
+}
+
+extension View {
+    /// Same bar for every sheet that is a full screen of its own.
+    func salkSheetToolbar() -> some View {
+        modifier(SheetToolbarModifier())
+    }
+}
+
+private struct SheetToolbarModifier: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
         }
     }
 }

@@ -31,6 +31,10 @@ struct SalkApp: App {
             self.modelContainer = container
             self.runtimeContainer = nil
             self._appViewModel = State(initialValue: nil)
+        } else if let demo = SalkDemo.makeFromEnvironment() {
+            self.modelContainer = demo.container
+            self.runtimeContainer = nil
+            self._appViewModel = State(initialValue: demo.appViewModel)
         } else {
             do {
                 container = try SalkModelContainerFactory.makeContainer(isStoredInMemoryOnly: false)

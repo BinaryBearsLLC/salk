@@ -14,7 +14,11 @@ public actor QvacRuntimeActor {
 
     private var client: QvacClient?
     private var startupTask: Task<QvacClient, Error>?
+    /// The worker is asleep, or falling asleep.
     private var paused = false
+    private var isInBackground = false
+    /// Callers waiting for the worker to wake up.
+    private var waiting: [CheckedContinuation<Void, Never>] = []
     private var lastErrorMessage: String?
 
     public init(
@@ -51,15 +55,14 @@ public actor QvacRuntimeActor {
         _ = try await ensureClient()
     }
 
-    /// Returns the active `QvacClient`, launching the BareKit worklet lazily if needed
-    /// and resuming it automatically if previously paused for backgrounding.
+    /// Returns the active `QvacClient`, launching the BareKit worklet lazily if needed.
+    /// While the app is in the background this waits: only `resume()` wakes the worker up. Woken any earlier,
+    /// it would open connections that iOS cuts a moment later, and nobody would open them again.
     public func ensureClient() async throws -> QvacClient {
-        if let existing = client {
-            if paused {
-                await resume()
-            }
-            return existing
+        while paused || isInBackground {
+            await withCheckedContinuation { waiting.append($0) }
         }
+        if let existing = client { return existing }
 
         if let pending = startupTask {
             return try await pending.value
@@ -116,36 +119,71 @@ public actor QvacRuntimeActor {
 
     /// Suspends the BareKit worklet cleanly when the app moves to the background.
     public func pause() async {
+        isInBackground = true
+        _ = try? await startupTask?.value
+        await suspendWorker()
+    }
+
+    /// Resumes the BareKit worklet when the app returns to foreground.
+    /// - Returns: False if it had to be closed because it didn't wake up. The next call starts a new one, with no model loaded.
+    @discardableResult
+    public func resume() async -> Bool {
+        isInBackground = false
+        return await wakeWorker()
+    }
+
+    /// Closes the worker's connections and opens new ones. Loaded models and downloaded blocks stay.
+    public func reconnect() async {
+        guard client != nil, !isInBackground, !paused else { return }
+        await suspendWorker()
+        if !isInBackground { await wakeWorker() }
+    }
+
+    private func suspendWorker() async {
         guard let client, !paused else { return }
+        paused = true
         do {
             _ = try await client.system.pause()
-            paused = true
         } catch {
+            // The worker counts as asleep even when a part of it failed to stop.
             lastErrorMessage = QvacErrorMapper.map(error, context: .inference).localizedDescription
         }
     }
 
-    /// Resumes a previously suspended BareKit worklet when the app returns to foreground.
-    public func resume() async {
-        guard let client, paused else { return }
-        do {
-            _ = try await client.system.resume()
-            paused = false
-        } catch {
-            lastErrorMessage = QvacErrorMapper.map(error, context: .inference).localizedDescription
+    @discardableResult
+    private func wakeWorker() async -> Bool {
+        defer { releaseWaiting() }
+        guard let client, paused else { return true }
+        for attempt in 1...2 {
+            do {
+                _ = try await client.system.resume()
+                paused = false
+                // Locked again in the meantime.
+                if isInBackground { await suspendWorker() }
+                return true
+            } catch {
+                lastErrorMessage = QvacErrorMapper.map(error, context: .inference).localizedDescription
+                if attempt == 1 { try? await Task.sleep(for: .milliseconds(500)) }
+            }
         }
+        await close()
+        return false
+    }
+
+    private func releaseWaiting() {
+        let ready = waiting
+        waiting = []
+        ready.forEach { $0.resume() }
     }
 
     /// Cleanly terminates the BareKit worklet and releases the client.
     public func close() async {
         startupTask?.cancel()
         startupTask = nil
-        guard let activeClient = client else {
-            paused = false
-            return
-        }
-        client = nil
         paused = false
+        defer { releaseWaiting() }
+        guard let activeClient = client else { return }
+        client = nil
         await activeClient.close()
     }
 
@@ -205,6 +243,73 @@ public actor QvacRuntimeActor {
         } catch {
             throw QvacErrorMapper.map(error, context: .inference)
         }
+    }
+}
+
+// MARK: - Downloads
+
+extension QvacRuntimeActor: ModelFetching {
+    func fetch(_ model: ModelDescriptor, requestID: String) async throws -> AsyncThrowingStream<ModelFetchEvent, Error> {
+        let client = try await ensureClient()
+        let events = client.downloadAssetWithProgress(
+            DownloadAssetRequest(
+                assetSrc: model.src,
+                withProgress: true,
+                sha256Checksum: model.sha256Checksum.isEmpty ? nil : model.sha256Checksum,
+                requireSecureTransport: true,
+                requestId: requestID
+            )
+        )
+        let context = QvacOperationContext.download(modelID: model.id, expectedChecksum: model.sha256Checksum)
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await event in events {
+                        switch event {
+                        case .progress(let progress):
+                            if let set = progress.fileSetInfo, set.overallTotal > 0 {
+                                continuation.yield(.progress(downloaded: Int64(set.overallDownloaded), total: Int64(set.overallTotal)))
+                            } else {
+                                continuation.yield(.progress(downloaded: Int64(progress.downloaded), total: Int64(progress.total)))
+                            }
+                        case .result(let response):
+                            guard response.success else {
+                                throw SalkRuntimeError.downloadFailed(
+                                    modelID: model.id, reason: response.error ?? "The engine gave no reason."
+                                )
+                            }
+                            continuation.yield(.finished)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: QvacErrorMapper.map(error, context: context))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func stopFetch(requestID: String, clearCache: Bool) async {
+        _ = try? await cancel(requestId: requestID, clearCache: clearCache)
+    }
+
+    func removeFiles(of model: ModelDescriptor) async {
+        // Errors here are settled by looking at the disk: the files may already be gone.
+        try? await deleteCache(.model(source: model.src))
+        _ = try? await cleanupStorage(
+            .cleanupStorageRemoveModelRequest(CleanupStorageRemoveModelRequest(model: model.modelId, force: true))
+        )
+    }
+
+    func removeUnfinishedFiles() async {
+        guard client != nil else { return }
+        _ = try? await cleanupStorage(.cleanupStorageRemovePartialsRequest(CleanupStorageRemovePartialsRequest()))
+    }
+
+    func clearConversationCaches() async throws {
+        guard client != nil else { return }
+        try await deleteCache(.auto)
     }
 }
 

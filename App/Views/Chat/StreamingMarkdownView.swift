@@ -7,10 +7,13 @@ import SwiftUI
 public struct StreamingMarkdownView: View {
     public let markdown: String
     public let isStreaming: Bool
+    /// Paragraph being read aloud: the others step back.
+    public let readingBlockID: String?
 
-    public init(markdown: String, isStreaming: Bool = false) {
+    public init(markdown: String, isStreaming: Bool = false, readingBlockID: String? = nil) {
         self.markdown = markdown
         self.isStreaming = isStreaming
+        self.readingBlockID = readingBlockID
     }
 
     private var blocks: [MarkdownBlock] {
@@ -18,15 +21,13 @@ public struct StreamingMarkdownView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if blocks.isEmpty && isStreaming {
-                StreamingPulseIndicator()
-            } else {
-                ForEach(blocks) { block in
-                    renderBlock(block)
-                }
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(blocks) { block in
+                renderBlock(block)
+                    .opacity(readingBlockID == nil || readingBlockID == block.id ? 1 : 0.5)
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: readingBlockID)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -60,7 +61,7 @@ public struct StreamingMarkdownView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.indentLevel > 0 ? "◦" : "•")
                             .font(SalkTheme.Typography.messageBody.weight(.semibold))
-                            .foregroundStyle(SalkTheme.Colors.accent)
+                            .foregroundStyle(SalkTheme.Colors.inkSecondary)
                             .frame(width: 12, alignment: .center)
 
                         Text(InlineMarkdownRenderer.attributedString(from: item.inlines, baseFont: SalkTheme.Typography.messageBody))
@@ -79,8 +80,8 @@ public struct StreamingMarkdownView: View {
                 ForEach(items) { item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(item.ordinal ?? 1).")
-                            .font(SalkTheme.Typography.label.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(SalkTheme.Colors.accent)
+                            .font(SalkTheme.Typography.messageBody.monospacedDigit())
+                            .foregroundStyle(SalkTheme.Colors.inkSecondary)
                             .frame(minWidth: 22, alignment: .trailing)
 
                         Text(InlineMarkdownRenderer.attributedString(from: item.inlines, baseFont: SalkTheme.Typography.messageBody))
@@ -194,13 +195,13 @@ private enum InlineMarkdownRenderer {
         case .inlineCode(let code):
             var attr = AttributedString(" \(code) ")
             attr.font = .system(.footnote, design: .monospaced)
-            attr.foregroundColor = SalkTheme.Colors.accent
-            attr.backgroundColor = SalkTheme.Colors.surfaceSecondary
+            attr.foregroundColor = SalkTheme.Colors.inkPrimary
+            attr.backgroundColor = SalkTheme.Colors.bubble
             return attr
 
         case .link(let label, let urlString):
             var attr = AttributedString(label.isEmpty ? urlString : label)
-            attr.foregroundColor = SalkTheme.Colors.accent
+            attr.foregroundColor = SalkTheme.Colors.inkPrimary
             attr.underlineStyle = .single
             if let url = URL(string: urlString),
                let scheme = url.scheme?.lowercased(),
@@ -293,25 +294,5 @@ private struct MarkdownTableView: View {
         case .center: return .center
         case .right: return .trailing
         }
-    }
-}
-
-// MARK: - Streaming Indicator
-
-private struct StreamingPulseIndicator: View {
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 0.12)) { timeline in
-            let tick = Int(timeline.date.timeIntervalSinceReferenceDate * 4.0) % 3
-            HStack(spacing: 5) {
-                ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(SalkTheme.Colors.accent.opacity(index == tick ? 0.95 : 0.28))
-                        .frame(width: 7, height: 7)
-                        .scaleEffect(index == tick ? 1.15 : 0.85)
-                }
-            }
-            .padding(.vertical, 6)
-        }
-        .accessibilityLabel("Generating response")
     }
 }

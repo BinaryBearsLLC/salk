@@ -1,308 +1,520 @@
 import SalkCore
 import SwiftUI
 
-/// Minimalist Jonas Salk onboarding manifesto with hardware RAM capability check
-/// and one-tap Starter Pack download (`Qwen3.5-4B` + optional offline Voice Pack).
-public struct OnboardingView: View {
-    @Bindable public var modelManager: ModelManagerViewModel
-    public let memoryProfile: DeviceMemoryProfile
-    public let onComplete: @MainActor () -> Void
+/// First run: what Salk is, the download as a sunrise, and the proof that it works offline.
+struct OnboardingView: View {
+    @Bindable var modelManager: ModelManagerViewModel
+    /// The best chat model for this iPhone.
+    let recommendedChatModel: ModelDescriptor
+    /// Receives the question picked during the download, if any.
+    let onComplete: @MainActor (String?) -> Void
 
-    @State private var includeVoicePack: Bool = true
-    @State private var didTriggerDownload: Bool = false
+    private enum Step { case welcome, move, sunrise, ready }
 
-    public init(
+    private enum InfoSheet: Identifiable {
+        case whyFree, contents
+        var id: Self { self }
+    }
+
+    @State private var step: Step
+    @State private var pack: [ModelDescriptor]
+    @State private var pickedQuestion: String?
+    @State private var customQuestion = ""
+    @State private var sheet: InfoSheet?
+    @State private var isAskingAboutMobileData = false
+    @FocusState private var isWriting: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(
         modelManager: ModelManagerViewModel,
-        memoryProfile: DeviceMemoryProfile,
-        onComplete: @escaping @MainActor () -> Void
+        recommendedChatModel: ModelDescriptor,
+        onComplete: @escaping @MainActor (String?) -> Void
     ) {
         self.modelManager = modelManager
-        self.memoryProfile = memoryProfile
+        self.recommendedChatModel = recommendedChatModel
         self.onComplete = onComplete
+
+        // The app may have been closed halfway through the download.
+        let pending = modelManager.pendingDownloadIDs.compactMap(ModelCatalog.model(id:))
+        let chatModel = pending.first { $0.category == .chat } ?? recommendedChatModel
+        _pack = State(initialValue: [chatModel] + ModelCatalog.voicePack)
+        _step = State(initialValue: pending.isEmpty ? .welcome : .sunrise)
     }
 
-    private var recommendedChatModel: ModelDescriptor {
-        ModelCatalog.model(id: memoryProfile.recommendedChatModelID) ?? ModelCatalog.defaultChatModel
+    private var progress: DownloadPackProgress { modelManager.progress(of: pack) }
+
+    /// What to ask first: the person's own words win over a suggestion.
+    private var question: String? {
+        let custom = customQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? pickedQuestion : custom
     }
 
-    private var totalPackSizeBytes: Int64 {
-        let voiceBytes = includeVoicePack
-            ? ModelCatalog.voicePack.reduce(Int64(0)) { $0 + $1.expectedSize }
-            : 0
-        return recommendedChatModel.expectedSize + voiceBytes
-    }
+    var body: some View {
+        GeometryReader { proxy in
+            // The design is drawn on an 844-point-tall screen.
+            let height = proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
+            let scale = min(1.1, height / 844)
+            ZStack {
+                sun(width: proxy.size.width, scale: scale)
+                    .ignoresSafeArea()
 
-    private var packModels: [ModelDescriptor] {
-        includeVoicePack ? ([recommendedChatModel] + ModelCatalog.voicePack) : [recommendedChatModel]
-    }
-
-    public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                manifestoHeader
-
-                privacyPillars
-
-                hardwareCheckCard
-
-                starterPackCard
-
-                if didTriggerDownload || modelManager.anyActiveDownload || modelManager.hasInstalledChatModel {
-                    liveProgressCard
+                Group {
+                    switch step {
+                    case .welcome: welcome
+                    case .move: move(top: 318 * scale - proxy.safeAreaInsets.top)
+                    case .sunrise: sunrise(top: 340 * scale - proxy.safeAreaInsets.top)
+                    case .ready: ready
+                    }
                 }
-
-                footerActions
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+                .transition(.opacity)
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 28)
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity)
         }
-        .background(SalkTheme.Colors.canvas.ignoresSafeArea())
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+        .background(SalkTheme.Colors.canvas)
+        .ignoresSafeArea(.keyboard, edges: step == .sunrise ? [] : .bottom)
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .whyFree: WhyFreeSheet()
+            case .contents: DownloadContentsSheet(models: pack)
+            }
+        }
+        .onChange(of: modelManager.isOffline) { _, isOffline in
+            if !isOffline, step == .move { isAskingAboutMobileData = false }
+        }
+    }
+
+    private func go(to next: Step) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { step = next }
+    }
+
+    // MARK: - Sun
+
+    /// One sun for the whole onboarding: it moves from step to step instead of being replaced.
+    private func sun(width: CGFloat, scale: CGFloat) -> some View {
+        let middle = width / 2
+        let fraction = progress.fraction
+        let isStill = step == .sunrise && (progress.isStopped || modelManager.isWaitingForWiFi)
+        let mode: SunMode
+        var y: CGFloat
+        var radius: CGFloat = 132
+        var horizon: CGFloat?
+        var glow = 0.0
+
+        switch step {
+        case .welcome:
+            mode = .idle
+            y = 291
+        case .move:
+            mode = .idle
+            y = 351
+            horizon = 270
+            glow = 0.55
+        case .sunrise:
+            mode = isStill ? .still : .idle
+            y = 408 - fraction * 228
+            radius = 120
+            horizon = 300
+            glow = isStill ? 0 : 0.35 + 0.65 * fraction
+        case .ready:
+            mode = modelManager.isOffline ? .speaking : .idle
+            y = 258
+            glow = modelManager.isOffline ? 1 : 0
+        }
+        if typeSize.isAccessibilitySize, horizon == nil {
+            // Very large words need the room: the sun makes way for them.
+            radius = 56
+            y = 124
+        }
+        return SunView(
+            mode: mode,
+            radius: radius * scale,
+            center: CGPoint(x: middle, y: y * scale),
+            horizon: horizon.map { $0 * scale },
+            glow: glow
+        )
+    }
+
+    // MARK: - 1. Welcome
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 0)
+            Text("The AI that never leaves your phone")
+                .salkTitle(38)
+                .padding(.bottom, 14)
+            lead("Ask, write, talk. It's free, there's no account, and what you say stays on this iPhone.")
+                .padding(.bottom, 30)
+            Button("Get started") { go(to: .move) }
+                .buttonStyle(SalkFilledButtonStyle())
+            Button("Why is it free?") { sheet = .whyFree }
+                .buttonStyle(SalkQuietButtonStyle())
+                .padding(.top, 4)
+        }
+        .padding(.horizontal, 28)
+    }
+
+    // MARK: - 2. The download, explained
+
+    /// What is still missing: some of it may already be on this iPhone.
+    private var packSize: String {
+        ByteFormatting.formatShort(pack.filter { !modelManager.isInstalled($0) }.reduce(0) { $0 + $1.downloadSize })
+    }
+
+    /// The best chat model that fits, when the recommended one doesn't.
+    private var smallerPack: [ModelDescriptor]? {
+        ModelCatalog.chatModels
+            .filter { $0.downloadSize < recommendedChatModel.downloadSize }
+            .sorted { $0.downloadSize > $1.downloadSize }
+            .map { [$0] + ModelCatalog.voicePack }
+            .first(where: modelManager.hasRoom)
+    }
+
+    private func move(top: CGFloat) -> some View {
+        let recommendedPack = [recommendedChatModel] + ModelCatalog.voicePack
+        return StepLayout(top: top) {
+            if !modelManager.hasRoom(for: recommendedPack) {
+                noRoom(needed: recommendedPack)
+            } else if isAskingAboutMobileData || (modelManager.isOnMobileData && !modelManager.allowsMobileData) {
+                Text("You're on mobile data").salkTitle(32)
+                lead("Salk is a \(packSize) download, enough to use up some monthly plans. Connect to Wi-Fi and it starts by itself.")
+            } else {
+                Text("Salk moves into your iPhone").salkTitle(32)
+                lead("Other assistants send your words to a company's computers. Salk downloads once, then does everything here, without internet.")
+                VStack(spacing: 0) {
+                    factRow(packSize, "like a film in HD")
+                    factRow("A few minutes", "on a good Wi-Fi")
+                }
+                .padding(.top, 6)
+                if modelManager.isOffline {
+                    Text("You're offline now. Connect to Wi-Fi to start.")
+                        .foregroundStyle(SalkTheme.Colors.danger)
+                }
+            }
+        } footer: {
+            if !modelManager.hasRoom(for: recommendedPack) {
+                if let smallerPack {
+                    Button("Download the smaller Salk") {
+                        pack = smallerPack
+                        startDownload()
+                    }
+                    .buttonStyle(SalkFilledButtonStyle())
+                }
+                Button("I'll free up space first") { go(to: .welcome) }
+                    .buttonStyle(SalkQuietButtonStyle())
+            } else if modelManager.isOnMobileData && !modelManager.allowsMobileData {
+                Button("Wait for Wi-Fi") { startDownload() }
+                    .buttonStyle(SalkFilledButtonStyle())
+                Button("Use mobile data anyway") { startDownload(allowMobileData: true) }
+                    .buttonStyle(SalkQuietButtonStyle())
+            } else {
+                Button("Download Salk") { startDownload() }
+                    .buttonStyle(SalkFilledButtonStyle())
+                    .disabled(modelManager.isOffline)
+                Button("What am I downloading?") { sheet = .contents }
+                    .buttonStyle(SalkQuietButtonStyle())
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            Button { go(to: .welcome) } label: {
+                Image(systemName: "chevron.left").fontWeight(.semibold)
+            }
+            .buttonStyle(SalkIconButtonStyle())
+            .accessibilityLabel("Back")
+            .padding(.leading, 12)
+        }
         .task {
             await modelManager.refresh()
+            if progress.isComplete { go(to: .ready) }
         }
     }
 
-    // MARK: - Editorial Header
-
-    private var manifestoHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(SalkTheme.Colors.accent)
-                        .frame(width: 40, height: 40)
-                    Text("S")
-                        .font(.system(size: 23, weight: .bold, design: .serif))
-                        .foregroundStyle(.white)
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Salk")
-                        .font(SalkTheme.Typography.editorialTitle)
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                    Text("Free · Private · Offline AI")
-                        .font(SalkTheme.Typography.microBadge)
-                        .foregroundStyle(SalkTheme.Colors.accent)
-                }
+    @ViewBuilder
+    private func noRoom(needed recommendedPack: [ModelDescriptor]) -> some View {
+        Text(smallerPack == nil ? "Not enough room for Salk" : "Not enough room for the full Salk")
+            .salkTitle(32)
+        lead(
+            smallerPack == nil
+                ? "Free up some space, for example by deleting old videos, then come back."
+                : "There's a smaller one that fits. It does the same things, with simpler answers."
+        )
+        VStack(spacing: 0) {
+            factRow("Free on this iPhone", ByteFormatting.formatShort(modelManager.storageSummary.freeDiskBytes))
+            factRow("Full Salk needs", ByteFormatting.formatShort(modelManager.requiredBytes(for: recommendedPack)))
+            if let smallerPack {
+                factRow("Smaller Salk needs", ByteFormatting.formatShort(modelManager.requiredBytes(for: smallerPack)))
             }
-
-            Text("Intelligence that belongs solely to you.")
-                .font(SalkTheme.Typography.editorialHero)
-                .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text("Named after Jonas Salk, who gifted the polio vaccine to the world without a patent. Salk runs open-weight AI models entirely on your iPhone—zero servers, zero accounts, zero tracking.")
-                .font(SalkTheme.Typography.messageBody)
-                .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                .lineSpacing(3.5)
         }
+        .padding(.top, 6)
     }
 
-    // MARK: - Privacy Guarantees
-
-    private var privacyPillars: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            pillarRow(
-                icon: "airplane",
-                title: "Works in Airplane Mode",
-                subtitle: "Chat and voice run locally on Apple Silicon Metal & Core ML Neural Engine."
-            )
-            pillarRow(
-                icon: "lock.shield.fill",
-                title: "Zero Cloud, Zero Telemetry",
-                subtitle: "Conversations stay in local-only SwiftData storage. No iCloud sync, no analytics."
-            )
-            pillarRow(
-                icon: "checkmark.seal.fill",
-                title: "Cryptographically Verified Weights",
-                subtitle: "Every downloaded open-weight model is SHA-256 verified before execution."
-            )
-        }
-        .padding(16)
-        .salkContentCard(cornerRadius: SalkTheme.Layout.cardRadius)
+    private func startDownload(allowMobileData: Bool = false) {
+        go(to: .sunrise)
+        Task { await modelManager.requestDownloads(pack, allowMobileData: allowMobileData) }
     }
 
-    private func pillarRow(icon: String, title: String, subtitle: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SalkTheme.Colors.offlineGreen)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(SalkTheme.Colors.offlineGreen.opacity(0.12)))
+    // MARK: - 3. Sunrise
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(SalkTheme.Typography.label.weight(.semibold))
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                Text(subtitle)
+    private static let questions = [
+        "How do I ask my boss for a raise?",
+        "What can I cook with eggs and rice?",
+        "Help me turn down a wedding invite"
+    ]
+
+    private func sunrise(top: CGFloat) -> some View {
+        let progress = progress
+        return StepLayout(top: isWriting ? 24 : top) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                // Never shows 100% before the files have been checked.
+                Text("\(progress.isComplete ? 100 : min(99, Int(progress.fraction * 100)))%")
+                    .salkTitle(52)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                Spacer(minLength: 0)
+                Text(sunriseStatus(progress))
+                    .font(SalkTheme.Typography.messageBody)
+                    .monospacedDigit()
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                    .multilineTextAlignment(.trailing)
+            }
+            .accessibilityElement(children: .combine)
+
+            if modelManager.isWaitingForWiFi {
+                Text("Waiting for Wi-Fi").salkTitle(28).padding(.top, 12)
+                lead("The download starts by itself as soon as you're connected. You can close Salk and come back.")
+            } else if progress.isStopped {
+                stoppedText(progress)
+            } else {
+                questionPicker
+            }
+        } footer: {
+            if modelManager.isWaitingForWiFi {
+                Button("Use mobile data anyway") { startDownload(allowMobileData: true) }
+                    .buttonStyle(SalkFilledButtonStyle(.outline))
+            } else if progress.isStopped {
+                Button("Try again") { startDownload() }
+                    .buttonStyle(SalkFilledButtonStyle())
+                    .disabled(modelManager.isOffline)
+                if modelManager.hasInstalledChatModel {
+                    Button("Start without voice") { go(to: .ready) }
+                        .buttonStyle(SalkQuietButtonStyle())
+                }
+            } else if progress.isComplete {
+                Button("Continue") {
+                    isWriting = false
+                    go(to: .ready)
+                }
+                .buttonStyle(SalkFilledButtonStyle())
+            } else if !isWriting {
+                Text("Keep Salk open. The screen stays on by itself until it's done.")
                     .font(SalkTheme.Typography.caption)
                     .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 8)
             }
         }
     }
 
-    // MARK: - RAM Capability Check
+    private func sunriseStatus(_ progress: DownloadPackProgress) -> String {
+        if progress.isComplete { return "Salk is ready" }
+        if modelManager.isWaitingForWiFi { return "Not started" }
+        if progress.isStopped { return "Stopped" }
+        return DownloadText.remaining(progress)
+    }
 
-    private var hardwareCheckCard: some View {
-        let isOptimal = !memoryProfile.isBelowRecommendedRAM
-        let tint = isOptimal ? SalkTheme.Colors.offlineGreen : SalkTheme.Colors.warning
+    @ViewBuilder
+    private func stoppedText(_ progress: DownloadPackProgress) -> some View {
+        Text(modelManager.isOffline ? "The connection dropped" : "The download stopped")
+            .salkTitle(28)
+            .padding(.top, 12)
+        let problem = modelManager.diskWarningMessage ?? (modelManager.isOffline ? nil : modelManager.errorMessage)
+        if let problem { lead(problem) }
+        // Right after reopening the app the amount isn't known yet.
+        let kept = progress.downloadedBytes > 1_000_000
+            ? "Salk kept the first \(ByteFormatting.formatShort(progress.downloadedBytes)) and carries on from there"
+            : "Salk carries on from where it stopped"
+        lead("Nothing is lost. \(kept)\(modelManager.isOffline ? " as soon as you're back online." : ".")")
+    }
 
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: isOptimal ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.title3)
-                .foregroundStyle(tint)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(isOptimal ? "Device Optimal (\(memoryProfile.formattedPhysicalMemory) RAM)" : "Compact Memory Profile (\(memoryProfile.formattedPhysicalMemory) RAM)")
-                    .font(SalkTheme.Typography.label.weight(.semibold))
+    private var questionPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Meanwhile, what will you ask first?")
+                .salkTitle(20)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            ForEach(Self.questions, id: \.self) { suggestion in
+                let isPicked = question == suggestion
+                Button {
+                    isWriting = false
+                    customQuestion = ""
+                    pickedQuestion = isPicked ? nil : suggestion
+                } label: {
+                    HStack(spacing: 12) {
+                        Text(suggestion)
+                            .font(SalkTheme.Typography.label)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Circle()
+                            .fill(isPicked ? SalkTheme.Colors.accent : .clear)
+                            .frame(width: 12, height: 12)
+                    }
                     .foregroundStyle(SalkTheme.Colors.inkPrimary)
-
-                Text(
-                    isOptimal
-                        ? "Ready for \(recommendedChatModel.displayName) + offline Core ML voice with \(memoryProfile.recommendedMaxContext.displayName) max context."
-                        : "Devices under 8 GB RAM run smoothest with \(recommendedChatModel.displayName). You can switch models anytime in Model Manager."
-                )
-                .font(SalkTheme.Typography.caption)
-                .foregroundStyle(SalkTheme.Colors.inkSecondary)
-            }
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(tint.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(tint.opacity(0.25), lineWidth: 1)
-        )
-    }
-
-    // MARK: - Starter Pack Selection
-
-    private var starterPackCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Offline Starter Pack")
-                    .font(SalkTheme.Typography.sectionHeader)
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                Spacer()
-                Text(ByteFormatting.formatBytes(totalPackSizeBytes))
-                    .font(SalkTheme.Typography.metricMono.weight(.semibold))
-                    .foregroundStyle(SalkTheme.Colors.accent)
-            }
-
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(recommendedChatModel.displayName)
-                        .font(SalkTheme.Typography.label.weight(.semibold))
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                    Text("Local Chat & Reasoning · \(recommendedChatModel.formattedSize)")
-                        .font(SalkTheme.Typography.caption)
-                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                }
-                Spacer()
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(SalkTheme.Colors.accent)
-            }
-
-            Divider().overlay(SalkTheme.Colors.hairline)
-
-            Toggle(isOn: $includeVoicePack) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Include Offline Voice Pack")
-                        .font(SalkTheme.Typography.label.weight(.semibold))
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                    Text("Parakeet TranscribePsy (Core ML) + Supertonic 3 TTS · ~434 MB")
-                        .font(SalkTheme.Typography.caption)
-                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                }
-            }
-            .tint(SalkTheme.Colors.accent)
-        }
-        .padding(16)
-        .salkContentCard(cornerRadius: SalkTheme.Layout.cardRadius)
-    }
-
-    // MARK: - Live Download Progress
-
-    private var liveProgressCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Download Progress")
-                .font(SalkTheme.Typography.label.weight(.semibold))
-                .foregroundStyle(SalkTheme.Colors.inkPrimary)
-
-            ForEach(packModels) { model in
-                let state = modelManager.state(for: model)
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(model.shortName)
-                            .font(SalkTheme.Typography.caption.weight(.semibold))
-                            .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                        Spacer()
-                        Text(state.formattedProgressSummary)
-                            .font(SalkTheme.Typography.metricMono)
-                            .foregroundStyle(state.isInstalled ? SalkTheme.Colors.offlineGreen : SalkTheme.Colors.inkSecondary)
-                            .lineLimit(1)
-                    }
-
-                    if state.isActive || state.isPaused {
-                        ProgressView(value: state.fractionCompleted)
-                            .tint(state.isPaused ? SalkTheme.Colors.warning : SalkTheme.Colors.accent)
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .salkContentCard(cornerRadius: SalkTheme.Layout.cardRadius)
-    }
-
-    // MARK: - Actions
-
-    private var footerActions: some View {
-        VStack(spacing: 12) {
-            if modelManager.hasInstalledChatModel {
-                Button {
-                    onComplete()
-                } label: {
-                    Text("Start Chatting Offline")
-                        .font(SalkTheme.Typography.label.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .salkProminentActionButtonStyle()
-            } else {
-                Button {
-                    didTriggerDownload = true
-                    Task {
-                        await modelManager.downloadStarterPack(
-                            recommendedChatModel: recommendedChatModel,
-                            includeVoicePack: includeVoicePack
-                        )
-                    }
-                } label: {
-                    Label(
-                        modelManager.anyActiveDownload ? "Downloading Starter Pack…" : "Download Starter Pack",
-                        systemImage: "arrow.down.circle.fill"
-                    )
-                    .font(SalkTheme.Typography.label.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                }
-                .salkProminentActionButtonStyle()
-                .disabled(modelManager.anyActiveDownload || modelManager.isOffline)
-
-                Button {
-                    onComplete()
-                } label: {
-                    Text("Skip for Now")
-                        .font(SalkTheme.Typography.label)
-                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 52)
+                    .background(field.fill(SalkTheme.Colors.surface))
+                    .overlay(field.strokeBorder(isPicked ? SalkTheme.Colors.accent : .clear, lineWidth: 2))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isPicked ? .isSelected : [])
             }
+            TextField(
+                "Write your own question",
+                text: $customQuestion,
+                prompt: Text("Or write your own").foregroundStyle(SalkTheme.Colors.inkTertiary)
+            )
+            .font(SalkTheme.Typography.label)
+            .foregroundStyle(SalkTheme.Colors.inkPrimary)
+            .tint(SalkTheme.Colors.accent)
+            .focused($isWriting)
+            .submitLabel(.done)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+            .overlay(
+                field.strokeBorder(
+                    customQuestion.isEmpty ? SalkTheme.Colors.hairline : SalkTheme.Colors.accent,
+                    lineWidth: customQuestion.isEmpty ? 1 : 2
+                )
+            )
         }
-        .padding(.top, 4)
+    }
+
+    private var field: RoundedRectangle {
+        RoundedRectangle(cornerRadius: SalkTheme.Layout.cardRadius, style: .continuous)
+    }
+
+    // MARK: - 4. The proof
+
+    private var ready: some View {
+        let isOffline = modelManager.isOffline
+        return VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 0)
+            Text(isOffline ? "You're offline.\nSalk still works." : "Salk is in.\nNow cut the internet.")
+                .salkTitle(34)
+                .padding(.bottom, 14)
+            lead(
+                isOffline
+                    ? "It works exactly like this when you're online, too. There's nobody on the other end."
+                    : "Don't take our word for it. Open Control Center, turn on Airplane Mode, and Salk will still answer you."
+            )
+            .padding(.bottom, 24)
+
+            HStack(spacing: 14) {
+                Image(systemName: isOffline ? "wifi.slash" : "wifi")
+                    .frame(width: 24)
+                Text("Internet")
+                Spacer()
+                Text(isOffline ? "Off" : "On")
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            }
+            .font(SalkTheme.Typography.messageBody)
+            .foregroundStyle(SalkTheme.Colors.inkPrimary)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 60)
+            .background(field.fill(SalkTheme.Colors.surface))
+            .overlay(field.strokeBorder(isOffline ? SalkTheme.Colors.accent : .clear, lineWidth: 2))
+            .accessibilityElement(children: .combine)
+            .padding(.bottom, 12)
+
+            Button(question == nil ? "Start chatting" : "See my answer") { onComplete(question) }
+                .buttonStyle(SalkFilledButtonStyle(isOffline ? .primary : .outline))
+        }
+        .padding(.horizontal, 28)
+        .padding(.bottom, 8)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isOffline)
+    }
+
+    // MARK: - Pieces
+
+    private func lead(_ text: String) -> some View {
+        Text(text)
+            .font(SalkTheme.Typography.messageBody)
+            .lineSpacing(3)
+            .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func factRow(_ name: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(name).foregroundStyle(SalkTheme.Colors.inkPrimary)
+            Spacer(minLength: 0)
+            Text(value).foregroundStyle(SalkTheme.Colors.inkSecondary)
+        }
+        .font(SalkTheme.Typography.messageBody)
+        .padding(.vertical, 11)
+        .overlay(alignment: .top) { SalkHairline() }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Content that starts under the sun and scrolls when it has to, with the buttons always in reach.
+private struct StepLayout<Content: View, Footer: View>: View {
+    let top: CGFloat
+    @ViewBuilder let content: Content
+    @ViewBuilder let footer: Footer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 12)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .padding(.top, max(0, top))
+
+            VStack(spacing: 4) { footer }
+                .padding(.horizontal, 28)
+                .padding(.top, 8)
+        }
+    }
+}
+
+private struct DownloadContentsSheet: View {
+    let models: [ModelDescriptor]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        SalkSheet("What's in the download") {
+            Text("Three open models. Your iPhone checks each file before using it.")
+            VStack(spacing: 0) {
+                ForEach(models) { model in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.category.displayName)
+                            Text(model.displayName)
+                                .font(SalkTheme.Typography.metricMono)
+                                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                        }
+                        Spacer(minLength: 0)
+                        Text(model.shortSize)
+                    }
+                    .padding(.vertical, 12)
+                    .overlay(alignment: .top) { SalkHairline() }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            Text("Voice works in English for now. You can swap or delete models later in Settings.")
+                .font(SalkTheme.Typography.caption)
+                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+            Button("Got it") { dismiss() }
+                .buttonStyle(SalkFilledButtonStyle(.neutral))
+                .padding(.top, 14)
+        }
     }
 }

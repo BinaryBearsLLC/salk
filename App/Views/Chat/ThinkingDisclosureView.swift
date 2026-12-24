@@ -1,88 +1,139 @@
+import SalkCore
 import SwiftUI
 
-/// Collapsible disclosure card displaying Qwen3.5 `<think>` reasoning traces.
-public struct ThinkingDisclosureView: View {
-    public let thinkingText: String
-    public let isActivelyThinking: Bool
+/// Salk's reasoning while it happens: the last lines, with the current sentence in full colour.
+struct LiveReasoningView: View {
+    let reasoning: String
+    let startedAt: Date?
 
-    @State private var isExpanded: Bool = false
+    @State private var textHeight: CGFloat = 0
 
-    public init(thinkingText: String, isActivelyThinking: Bool = false) {
-        self.thinkingText = thinkingText
-        self.isActivelyThinking = isActivelyThinking
+    private static let maximumHeight: CGFloat = 176
+    /// Enough to fill the visible area. Laying out the whole reasoning on every token would be wasteful.
+    private static let visibleCharacters = 900
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Thinking")
+                    .font(.system(.callout, weight: .semibold))
+                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                Spacer(minLength: 0)
+                if let startedAt {
+                    TimelineView(.periodic(from: startedAt, by: 1)) { timeline in
+                        Text(Self.clock(timeline.date.timeIntervalSince(startedAt)))
+                            .font(SalkTheme.Typography.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: SalkTheme.Layout.touchTarget)
+
+            let parts = Self.split(reasoning)
+            if !(parts.past + parts.current).isEmpty {
+                (Text(parts.past).foregroundStyle(SalkTheme.Colors.inkTertiary)
+                    + Text(parts.current).foregroundStyle(SalkTheme.Colors.inkPrimary))
+                    .font(SalkTheme.Typography.caption)
+                    .lineSpacing(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+                    .frame(height: min(max(textHeight, 1), Self.maximumHeight), alignment: .bottom)
+                    .clipped()
+                    .mask {
+                        LinearGradient(
+                            stops: [
+                                .init(color: textHeight > Self.maximumHeight ? .clear : .black, location: 0),
+                                .init(color: .black, location: 0.3)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Thinking")
     }
 
-    private var trimmedThinking: String {
-        thinkingText.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func clock(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        return total < 60 ? "\(total)s" : "\(total / 60)m \(total % 60)s"
     }
 
-    private var wordCount: Int {
-        trimmedThinking.split { $0.isWhitespace || $0.isNewline }.count
-    }
+    /// Separates the sentence being written from the ones already finished.
+    static func split(_ reasoning: String) -> (past: String, current: String) {
+        let clean = reasoning.replacingOccurrences(of: "**", with: "")
+        let isCut = clean.count > visibleCharacters
+        var visible = String(clean.suffix(visibleCharacters))
+        if isCut, let space = visible.firstIndex(where: \.isWhitespace) {
+            visible = String(visible[visible.index(after: space)...])
+        }
+        visible = String(visible.drop(while: \.isWhitespace))
 
-    public var body: some View {
+        let end = visible.lastIndex { !$0.isWhitespace } ?? visible.startIndex
+        var boundary = visible.startIndex
+        var index = visible.startIndex
+        while index < end {
+            let next = visible.index(after: index)
+            let character = visible[index]
+            if character.isNewline || (".!?".contains(character) && next < end && visible[next].isWhitespace) {
+                boundary = next
+            }
+            index = next
+        }
+        return (String(visible[..<boundary]), String(visible[boundary...]))
+    }
+}
+
+/// "Thought for 9 seconds". A tap shows the whole reasoning.
+struct ThoughtSummaryView: View {
+    let reasoning: String
+    let duration: TimeInterval?
+
+    @State private var isOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.snappy(duration: 0.24)) {
-                    isExpanded.toggle()
-                }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { isOpen.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    if isActivelyThinking {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(SalkTheme.Colors.accent)
-                    } else {
-                        Image(systemName: "brain.head.profile")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SalkTheme.Colors.accent)
-                    }
-
-                    Text(isActivelyThinking ? "Thinking on-device…" : "Thought process")
-                        .font(SalkTheme.Typography.caption.weight(.semibold))
-                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
-
-                    if wordCount > 0 {
-                        Text("· \(wordCount) words")
-                            .font(SalkTheme.Typography.caption)
-                            .foregroundStyle(SalkTheme.Colors.inkTertiary)
-                    }
-
-                    Spacer()
-
+                    Text(Self.title(duration))
                     Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .font(.system(size: 12, weight: .semibold))
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .font(SalkTheme.Typography.caption)
+                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                .frame(minHeight: SalkTheme.Layout.touchTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isExpanded ? "Hide thought process" : "Show thought process")
+            .accessibilityHint(isOpen ? "Hides the reasoning" : "Shows the reasoning")
 
-            if isExpanded && !trimmedThinking.isEmpty {
-                Divider()
-                    .overlay(SalkTheme.Colors.hairline)
-
-                Text(trimmedThinking)
+            if isOpen {
+                Text(reasoning.replacingOccurrences(of: "**", with: "").trimmingCharacters(in: .whitespacesAndNewlines))
                     .font(SalkTheme.Typography.caption)
-                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                    .lineSpacing(4)
+                    .foregroundStyle(SalkTheme.Colors.inkTertiary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .padding(.bottom, 20)
+                    .transition(.opacity)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(SalkTheme.Colors.surfaceSecondary.opacity(0.75))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(SalkTheme.Colors.hairline, lineWidth: 1)
-        )
+    }
+
+    static func title(_ duration: TimeInterval?) -> String {
+        guard let duration else { return "Thought about it" }
+        let seconds = max(1, Int(duration.rounded()))
+        if seconds < 60 { return "Thought for \(seconds) \(seconds == 1 ? "second" : "seconds")" }
+        let minutes = Int((duration / 60).rounded())
+        return "Thought for \(minutes) \(minutes == 1 ? "minute" : "minutes")"
     }
 }

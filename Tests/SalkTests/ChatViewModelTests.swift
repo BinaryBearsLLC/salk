@@ -86,55 +86,6 @@ final class ChatViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func testContextBudgetWarningAndHistoryTrimmingClearsKVCache() async throws {
-        let harness = try SalkTestFactory.makeHarness(
-            preinstalledModels: [ModelCatalog.qwen35_4B]
-        )
-        defer { harness.tearDown() }
-
-        harness.appViewModel.preferences.contextWindow = .compact4K
-        await harness.appViewModel.bootstrap()
-
-        let chatVM = harness.chatViewModel
-        let convo = try XCTUnwrap(chatVM.createNewConversation())
-
-        // Populate enough long turns to push compact 4K context well past 90%.
-        let longChunk = String(repeating: "Offline local silicon privacy architecture details. ", count: 40)
-        for idx in 1...6 {
-            try harness.store.appendMessage(
-                to: convo,
-                role: .user,
-                content: "Question \(idx): \(longChunk)"
-            )
-            try harness.store.appendMessage(
-                to: convo,
-                role: .assistant,
-                content: "Answer \(idx): \(longChunk)"
-            )
-        }
-
-        chatVM.reloadConversations()
-        await chatVM.refreshContextBudget()
-
-        XCTAssertEqual(chatVM.messages.count, 12)
-        XCTAssertTrue(
-            chatVM.contextBudget.level == .critical || chatVM.contextBudget.level == .overflow,
-            "Expected critical/overflow context budget, got \(chatVM.contextBudget.level) (\(chatVM.contextBudget.percentUsed)%)"
-        )
-        XCTAssertTrue(chatVM.contextBudget.shouldOfferTrim)
-
-        let dropped = await chatVM.trimActiveConversationHistory()
-        XCTAssertGreaterThan(dropped, 0)
-        XCTAssertLessThan(chatVM.messages.count, 12)
-        XCTAssertGreaterThanOrEqual(chatVM.messages.count, 2)
-        XCTAssertTrue(chatVM.messages.last?.content.contains("Answer 6:") == true)
-        XCTAssertNotNil(chatVM.statusBannerMessage)
-
-        let clearedIDs = await harness.runtime.clearedConversationKVCaches
-        XCTAssertTrue(clearedIDs.contains(convo.id))
-    }
-
-    @MainActor
     func testRegenerateAndDeleteConversationCleanUpKVCache() async throws {
         let harness = try SalkTestFactory.makeHarness(
             preinstalledModels: [ModelCatalog.qwen35_4B],

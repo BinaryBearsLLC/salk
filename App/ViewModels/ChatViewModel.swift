@@ -3,9 +3,28 @@ import Observation
 import SalkCore
 import UIKit
 
+/// What the voice mode sends to the model along with the person's words.
+public struct VoiceConversationContext: Sendable {
+    public let conversationID: UUID
+    public let history: [ChatTurn]
+    public let memory: ConversationMemory
+
+    public init(conversationID: UUID, history: [ChatTurn], memory: ConversationMemory = .full) {
+        self.conversationID = conversationID
+        self.history = history
+        self.memory = memory
+    }
+}
+
+/// What Salk is busy with before the first word of an answer.
+public enum ReplyPreparation: Sendable, Hashable {
+    case loadingModel
+    case makingRoom
+}
+
 /// Main-actor observable ViewModel driving multi-turn on-device streaming chat,
 /// throttled UI token flushing, `<think>` capture, exact `calcTokens` context budgeting,
-/// Read Aloud local TTS, and per-conversation KV-cache cleanup.
+/// summing up long chats, Read Aloud, and per-conversation KV-cache cleanup.
 @MainActor
 @Observable
 public final class ChatViewModel {
@@ -19,15 +38,23 @@ public final class ChatViewModel {
     public var draftText: String = ""
     public var searchQuery: String = ""
 
+    /// True from the moment a message is sent until its answer is complete or stopped.
     public private(set) var isGenerating: Bool = false
-    public private(set) var isLoadingModel: Bool = false
-    public private(set) var loadingStatusText: String?
+    public private(set) var preparation: ReplyPreparation?
+    public private(set) var thinkingStartedAt: Date?
 
     public private(set) var contextBudget: ContextBudgetStatus
-    public private(set) var statusBannerMessage: String?
+    /// True while the oldest messages are being summed up.
+    public private(set) var isCompacting: Bool = false
+    /// The chat is almost full and summing it up again would lose too much: the person decides.
+    public private(set) var needsLongChatChoice: Bool = false
+    /// Notes standing in for the messages before `memory.firstRememberedID`.
+    public private(set) var memory: ConversationMemory = .full
     public private(set) var errorBannerMessage: String?
 
     public private(set) var speakingMessageID: UUID?
+    /// Paragraph being read aloud right now.
+    public private(set) var speakingBlockID: String?
     public private(set) var copiedMessageID: UUID?
 
     // MARK: - Dependencies
@@ -43,6 +70,7 @@ public final class ChatViewModel {
     // MARK: - Task & Throttle State
 
     private var generationTask: Task<Void, Never>?
+    private var compactionTask: Task<Bool, Never>?
     private var readAloudTask: Task<Void, Never>?
     private var copiedResetTask: Task<Void, Never>?
     private let flushInterval: Duration = .milliseconds(25) // ~40 Hz smooth UI updates
@@ -65,21 +93,19 @@ public final class ChatViewModel {
         self.store = store
         self.preferencesProvider = preferencesProvider
         self.onStatsUpdated = onStatsUpdated
-        let initialCtx = preferencesProvider().contextWindow.tokenCount
-        self.contextBudget = MemoryBudgetGuard.evaluateContextBudget(
-            usedTokens: 0,
-            maxContextTokens: initialCtx
-        )
+        self.contextBudget = Self.budget(usedTokens: 0, preferences: preferencesProvider())
         reloadConversations()
     }
 
     // MARK: - Computed Helpers
 
+    /// Chats with something in them, narrowed down by the search field.
     public var filteredConversations: [ConversationEntity] {
+        let started = conversations.filter { !$0.messages.isEmpty }
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return conversations }
+        guard !trimmed.isEmpty else { return started }
         let lowered = trimmed.lowercased()
-        return conversations.filter { convo in
+        return started.filter { convo in
             if convo.title.lowercased().contains(lowered) { return true }
             return convo.messages.contains { $0.content.lowercased().contains(lowered) }
         }
@@ -93,8 +119,21 @@ public final class ChatViewModel {
         !isGenerating && messages.contains(where: { $0.role == .user })
     }
 
-    public var activeModelDisplayName: String {
-        preferencesProvider().resolvedChatModel.shortName
+    /// The last message has no answer: it failed, or the app was closed before one arrived.
+    public var isLastMessageUnanswered: Bool {
+        !isGenerating && messages.last?.role == .user
+    }
+
+    /// How full the model's memory of this chat is, worth showing only once the chat gets long.
+    public var visibleContextFraction: Double? {
+        let fraction = contextBudget.fractionUsed
+        return fraction >= ConversationCompactor.noticeThreshold ? min(1, fraction) : nil
+    }
+
+    /// Whether there is anything old enough to sum up or forget.
+    public var canMakeRoom: Bool {
+        guard !isGenerating, !isCompacting else { return false }
+        return compactionPlan() != nil
     }
 
     // MARK: - Conversation Management
@@ -113,15 +152,21 @@ public final class ChatViewModel {
                 activeConversation = nil
                 messages = []
             }
+            memory = activeConversation?.memory ?? .full
         } catch {
-            errorBannerMessage = "Failed to load local chat history: \(error.localizedDescription)"
+            errorBannerMessage = "Salk couldn't open your chats. \(error.localizedDescription)"
         }
     }
 
     @discardableResult
     public func createNewConversation() -> ConversationEntity? {
-        if isGenerating {
+        if isGenerating || isCompacting {
             Task { await cancelGeneration() }
+        }
+        errorBannerMessage = nil
+        // An empty chat is already a new chat.
+        if let active = activeConversation, active.messages.isEmpty {
+            return active
         }
         let prefs = preferencesProvider()
         do {
@@ -132,36 +177,35 @@ public final class ChatViewModel {
             )
             activeConversation = conversation
             messages = []
-            statusBannerMessage = nil
-            errorBannerMessage = nil
             reloadConversations()
-            contextBudget = MemoryBudgetGuard.evaluateContextBudget(
-                usedTokens: 0,
-                maxContextTokens: prefs.contextWindow.tokenCount
-            )
+            contextBudget = Self.budget(usedTokens: 0, preferences: prefs)
+            needsLongChatChoice = false
             return conversation
         } catch {
-            errorBannerMessage = "Could not create local conversation: \(error.localizedDescription)"
+            errorBannerMessage = "Salk couldn't start a new chat. \(error.localizedDescription)"
             return nil
         }
     }
 
     public func selectConversation(_ conversation: ConversationEntity) {
         guard activeConversation?.id != conversation.id else { return }
-        if isGenerating {
+        if isGenerating || isCompacting {
             Task { await cancelGeneration() }
         }
         activeConversation = conversation
         messages = conversation.sortedMessages.map { $0.toChatTurn() }
-        statusBannerMessage = nil
+        memory = conversation.memory
+        needsLongChatChoice = false
         errorBannerMessage = nil
         Task { await refreshContextBudget() }
     }
 
     public func deleteConversation(_ conversation: ConversationEntity) async {
         let isDeletingActive = (activeConversation?.id == conversation.id)
-        if isDeletingActive && isGenerating {
+        if isDeletingActive && (isGenerating || isCompacting) {
             await cancelGeneration()
+            _ = await compactionTask?.value
+            await generationTask?.value
         }
         do {
             let deletedID = try store.deleteConversation(conversation)
@@ -173,13 +217,15 @@ public final class ChatViewModel {
             reloadConversations()
             await refreshContextBudget()
         } catch {
-            errorBannerMessage = "Could not delete conversation: \(error.localizedDescription)"
+            errorBannerMessage = "Salk couldn't delete that chat. \(error.localizedDescription)"
         }
     }
 
     public func deleteAllConversations() async {
-        if isGenerating {
+        if isGenerating || isCompacting {
             await cancelGeneration()
+            _ = await compactionTask?.value
+            await generationTask?.value
         }
         do {
             let ids = try store.deleteAllConversations()
@@ -192,7 +238,7 @@ public final class ChatViewModel {
             reloadConversations()
             await refreshContextBudget()
         } catch {
-            errorBannerMessage = "Could not clear conversations: \(error.localizedDescription)"
+            errorBannerMessage = "Salk couldn't delete your chats. \(error.localizedDescription)"
         }
     }
 
@@ -238,10 +284,29 @@ public final class ChatViewModel {
                 messages.append(assistantEntity.toChatTurn())
             }
             reloadConversations()
-            Task { await refreshContextBudget() }
+            Task {
+                await refreshContextBudget()
+                await compactIfNeeded()
+            }
         } catch {
-            errorBannerMessage = "Could not save voice transcript locally: \(error.localizedDescription)"
+            errorBannerMessage = "Salk couldn't save what you said. \(error.localizedDescription)"
         }
+    }
+
+    /// Everything the voice mode needs to answer inside this chat, with room made first if it's full.
+    public func prepareVoiceTurn() async -> VoiceConversationContext {
+        await settleCompaction()
+        await refreshContextBudget()
+        if preferencesProvider().autoTrimContext,
+           contextBudget.fractionUsed >= ConversationCompactor.urgentThreshold {
+            await compact(isUrgent: true)
+        }
+        let conversation = ensureActiveConversation()
+        return VoiceConversationContext(
+            conversationID: conversation?.id ?? UUID(),
+            history: ConversationCompactor.rememberedTurns(in: messages, memory: memory),
+            memory: memory
+        )
     }
 
     // MARK: - Sending & Streaming Chat
@@ -258,7 +323,6 @@ public final class ChatViewModel {
         guard !trimmed.isEmpty, !isGenerating else { return }
 
         errorBannerMessage = nil
-        statusBannerMessage = nil
 
         guard let conversation = ensureActiveConversation() else { return }
         let prefs = preferencesProvider()
@@ -279,7 +343,7 @@ public final class ChatViewModel {
             messages.append(userEntity.toChatTurn())
             reloadConversations()
         } catch {
-            errorBannerMessage = "Failed to save message locally: \(error.localizedDescription)"
+            errorBannerMessage = "Salk couldn't save your message. \(error.localizedDescription)"
             return
         }
 
@@ -288,8 +352,14 @@ public final class ChatViewModel {
 
     public func regenerateLastResponse() async {
         guard !isGenerating, let conversation = activeConversation else { return }
+        errorBannerMessage = nil
         let sorted = conversation.sortedMessages
         guard sorted.contains(where: { $0.role == .user }) else { return }
+        // Never throw away an answer that can't be replaced.
+        guard await downloadRuntime.isInstalled(modelID: preferencesProvider().resolvedChatModel.id) else {
+            errorBannerMessage = Self.missingModelMessage
+            return
+        }
 
         // Remove trailing assistant response(s) after the latest user message.
         var toRemoveIDs = Set<UUID>()
@@ -308,7 +378,7 @@ public final class ChatViewModel {
                 await llmRuntime.clearKVCache(conversationID: conversation.id)
                 reloadConversations()
             } catch {
-                errorBannerMessage = "Could not prepare regeneration: \(error.localizedDescription)"
+                errorBannerMessage = "Salk couldn't try again. \(error.localizedDescription)"
                 return
             }
         }
@@ -320,86 +390,196 @@ public final class ChatViewModel {
         )
     }
 
+    /// Stops the answer being written and any summary in progress.
     public func cancelGeneration() async {
         generationTask?.cancel()
-        generationTask = nil
+        compactionTask?.cancel()
         await llmRuntime.cancelActiveGeneration()
     }
 
-    // MARK: - Context Budget & Trimming
+    // MARK: - Long Chats
+
+    private static func budget(usedTokens: Int, preferences prefs: AppPreferences) -> ContextBudgetStatus {
+        let maxTokens = prefs.contextWindow.tokenCount
+        return MemoryBudgetGuard.evaluateContextBudget(
+            usedTokens: usedTokens,
+            maxContextTokens: maxTokens,
+            reservedResponseTokens: ConversationCompactor.reservedResponseTokens(
+                maxResponseTokens: prefs.maxResponseTokens,
+                contextTokens: maxTokens
+            )
+        )
+    }
+
+    private func systemPrompt(for conversation: ConversationEntity?, preferences prefs: AppPreferences) -> String {
+        let base = conversation.map(\.systemPrompt).flatMap { $0.isEmpty ? nil : $0 } ?? prefs.systemPrompt
+        return ConversationCompactor.systemPrompt(base, memory: memory)
+    }
 
     public func refreshContextBudget() async {
         let prefs = preferencesProvider()
-        let maxTokens = prefs.contextWindow.tokenCount
-        let systemPrompt = activeConversation?.systemPrompt ?? prefs.systemPrompt
+        let conversationID = activeConversation?.id
+        let turns = ConversationCompactor.rememberedTurns(in: messages, memory: memory)
 
-        let historyTurns = messages.filter { !$0.isStreaming && $0.errorMessage == nil }
-        guard !historyTurns.isEmpty else {
-            contextBudget = MemoryBudgetGuard.evaluateContextBudget(
-                usedTokens: 0,
-                maxContextTokens: maxTokens
-            )
-            return
+        var usedTokens = 0
+        if !turns.isEmpty {
+            let system = systemPrompt(for: activeConversation, preferences: prefs)
+            if let loadedID = await llmRuntime.loadedChatModelID(),
+               let exact = try? await llmRuntime.countTokens(modelID: loadedID, messages: turns, systemPrompt: system) {
+                usedTokens = exact
+            } else {
+                usedTokens = MemoryBudgetGuard.estimateTokens(for: turns, systemPrompt: system)
+            }
         }
 
-        let usedTokens: Int
-        if let loadedID = await llmRuntime.loadedChatModelID(),
-           let exact = try? await llmRuntime.countTokens(
-               modelID: loadedID,
-               messages: historyTurns,
-               systemPrompt: systemPrompt
-           ) {
-            usedTokens = exact
-        } else {
-            usedTokens = MemoryBudgetGuard.estimateTokens(
-                for: historyTurns,
-                systemPrompt: systemPrompt
-            )
-        }
-
-        contextBudget = MemoryBudgetGuard.evaluateContextBudget(
-            usedTokens: usedTokens,
-            maxContextTokens: maxTokens
-        )
+        // The person may have opened another chat while the tokens were being counted.
+        guard activeConversation?.id == conversationID else { return }
+        contextBudget = Self.budget(usedTokens: usedTokens, preferences: prefs)
         activeConversation?.estimatedTokens = usedTokens
+        needsLongChatChoice = contextBudget.fractionUsed >= ConversationCompactor.compactionThreshold
+            && (memory.compactionCount >= ConversationCompactor.maximumCompactions || !prefs.autoTrimContext)
+            && compactionPlan() != nil
     }
 
-    /// Trims oldest turns from the active conversation when context usage is high.
-    /// Returns the number of dropped turns.
+    /// Lets the model drop the oldest messages without keeping notes about them.
+    /// They stay in the chat for the person to read.
+    public func forgetOldestMessages() async {
+        guard !isGenerating, !isCompacting, let conversation = activeConversation,
+              let plan = compactionPlan() else { return }
+        await remember(ConversationMemory(firstRememberedID: plan.firstRememberedID), in: conversation)
+    }
+
+    /// Sums up the oldest messages now.
+    /// Returns `false` when there was nothing to sum up or it didn't work out.
     @discardableResult
-    public func trimActiveConversationHistory() async -> Int {
-        guard let conversation = activeConversation else { return 0 }
+    public func makeRoom() async -> Bool {
+        guard !isGenerating, !isCompacting else { return false }
         let prefs = preferencesProvider()
-        let systemPrompt = conversation.systemPrompt.isEmpty ? prefs.systemPrompt : conversation.systemPrompt
-        let budget = MemoryBudgetGuard.evaluateContextBudget(
-            usedTokens: contextBudget.usedTokens,
-            maxContextTokens: prefs.contextWindow.tokenCount
-        )
-        let targetLimit = Int(Double(budget.effectivePromptLimit) * 0.72)
-
-        let trimResult = MemoryBudgetGuard.trimHistory(
-            messages.filter { !$0.isStreaming },
-            systemPrompt: systemPrompt,
-            maxPromptTokens: max(512, targetLimit),
-            minimumRecentTurns: 2
-        )
-
-        guard trimResult.didTrim else { return 0 }
-
-        let keptIDs = Set(trimResult.keptTurns.map(\.id))
-        let dropIDs = Set(messages.map(\.id)).subtracting(keptIDs)
+        guard await downloadRuntime.isInstalled(modelID: prefs.resolvedChatModel.id) else { return false }
         do {
-            try store.removeMessages(withIDs: dropIDs, from: conversation)
-            messages = trimResult.keptTurns
-            await llmRuntime.clearKVCache(conversationID: conversation.id)
-            reloadConversations()
-            await refreshContextBudget()
-            statusBannerMessage = "Trimmed \(trimResult.droppedTurnCount) older \(trimResult.droppedTurnCount == 1 ? "turn" : "turns") to keep context fast and safe."
-            return trimResult.droppedTurnCount
+            try await loadChatModelIfNeeded(preferences: prefs)
         } catch {
-            errorBannerMessage = "Failed to trim conversation history: \(error.localizedDescription)"
-            return 0
+            errorBannerMessage = error.localizedDescription
+            return false
         }
+        return await compact(isUrgent: false)
+    }
+
+    private func compactIfNeeded() async {
+        guard preferencesProvider().autoTrimContext,
+              !isGenerating, !isCompacting,
+              contextBudget.fractionUsed >= ConversationCompactor.compactionThreshold,
+              memory.compactionCount < ConversationCompactor.maximumCompactions
+        else { return }
+        await compact(isUrgent: false)
+    }
+
+    /// A new message matters more than a summary: drop it if there is still room, otherwise let it finish.
+    private func settleCompaction() async {
+        guard let compactionTask else { return }
+        if contextBudget.fractionUsed < ConversationCompactor.urgentThreshold {
+            compactionTask.cancel()
+            await llmRuntime.cancelActiveGeneration()
+        }
+        _ = await compactionTask.value
+    }
+
+    private func compactionPlan() -> CompactionPlan? {
+        ConversationCompactor.plan(
+            for: ConversationCompactor.rememberedTurns(in: messages, memory: memory),
+            measuredTokens: contextBudget.usedTokens,
+            promptLimit: contextBudget.effectivePromptLimit
+        )
+    }
+
+    /// - Parameter isUrgent: There is no room for the next answer, so the oldest messages go
+    ///   even if the notes about them can't be written.
+    @discardableResult
+    private func compact(isUrgent: Bool) async -> Bool {
+        guard let conversation = activeConversation, let plan = compactionPlan() else { return false }
+        let previous = memory
+        isCompacting = true
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            let notes = await self.writeNotes(for: plan, previousSummary: previous.summary)
+            guard !Task.isCancelled, self.activeConversation?.id == conversation.id,
+                  notes != nil || isUrgent
+            else { return false }
+            await self.remember(
+                ConversationMemory(
+                    summary: notes ?? previous.summary,
+                    firstRememberedID: plan.firstRememberedID,
+                    compactionCount: previous.compactionCount + 1
+                ),
+                in: conversation
+            )
+            return true
+        }
+        compactionTask = task
+        // A stop during an answer also has to reach the summary that answer is waiting for.
+        let didCompact = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        compactionTask = nil
+        isCompacting = false
+        return didCompact
+    }
+
+    private func remember(_ newMemory: ConversationMemory, in conversation: ConversationEntity) async {
+        memory = newMemory
+        conversation.memory = newMemory
+        do {
+            try store.save()
+        } catch {
+            errorBannerMessage = "Salk couldn't save this chat. \(error.localizedDescription)"
+        }
+        await llmRuntime.clearKVCache(conversationID: conversation.id)
+        await refreshContextBudget()
+    }
+
+    /// Asks the model for notes about the older messages. `nil` if it was interrupted or wrote nothing useful.
+    private func writeNotes(for plan: CompactionPlan, previousSummary: String?) async -> String? {
+        let prefs = preferencesProvider()
+        let contextTokens = prefs.contextWindow.tokenCount
+        let requestID = UUID()
+        let prompt = ConversationCompactor.summaryPrompt(
+            for: plan.older,
+            previousSummary: previousSummary,
+            tokenRatio: plan.tokenRatio,
+            contextTokens: contextTokens
+        )
+        let stream = await llmRuntime.streamCompletion(
+            LLMGenerationRequest(
+                conversationID: requestID,
+                modelID: prefs.resolvedChatModel.id,
+                messages: [ChatTurn(role: .user, content: prompt)],
+                systemPrompt: "",
+                maxTokens: ConversationCompactor.summaryTokenLimit,
+                temperature: 0.2,
+                topP: 0.9,
+                captureThinking: false,
+                reasoningBudget: nil,
+                contextSize: contextTokens
+            )
+        )
+        var text = ""
+        var isComplete = false
+        do {
+            for try await event in stream {
+                if Task.isCancelled { break }
+                switch event {
+                case .textDelta(let delta): text += delta
+                case .completed: isComplete = true
+                case .thinkingDelta: break
+                }
+            }
+        } catch {
+            isComplete = false
+        }
+        await llmRuntime.clearKVCache(conversationID: requestID)
+        return isComplete ? ConversationCompactor.cleanSummary(text) : nil
     }
 
     // MARK: - Message Actions (Copy & Read Aloud)
@@ -425,9 +605,10 @@ public final class ChatViewModel {
         await readAloud(messageID: turn.id, text: turn.content)
     }
 
+    /// Reads an answer paragraph by paragraph, so the first words come quickly and the screen can follow.
     public func readAloud(messageID: UUID, text: String) async {
-        let cleanText = SentenceChunker.cleanForSpeech(text)
-        guard !cleanText.isEmpty else { return }
+        let segments = SpeechSegment.segments(from: text)
+        guard !segments.isEmpty else { return }
 
         await stopReadAloud()
         speakingMessageID = messageID
@@ -435,37 +616,49 @@ public final class ChatViewModel {
 
         let prefs = preferencesProvider()
         let ttsModel = prefs.resolvedTTSModel
+        let tts = ttsRuntime
 
         readAloudTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.speakingMessageID == messageID {
+                if self.speakingMessageID == messageID, !Task.isCancelled {
                     self.speakingMessageID = nil
+                    self.speakingBlockID = nil
                 }
             }
 
             do {
-                let installed = await self.downloadRuntime.isInstalled(modelID: ttsModel.id)
-                guard installed else {
-                    self.errorBannerMessage = "Install \(ttsModel.shortName) in Models to enable offline Read Aloud."
+                guard await self.downloadRuntime.isInstalled(modelID: ttsModel.id) else {
+                    self.errorBannerMessage = "Salk's voice isn't on this iPhone. You can download it in Settings, under Models."
                     return
                 }
-
-                if await self.ttsRuntime.loadedTTSModelID() != ttsModel.id {
-                    try await self.ttsRuntime.loadTTSModel(ttsModel, voice: prefs.selectedVoice)
+                if await tts.loadedTTSModelID() != ttsModel.id {
+                    try await tts.loadTTSModel(ttsModel, voice: prefs.selectedVoice)
                 }
 
-                guard !Task.isCancelled else { return }
-                let audioChunk = try await self.ttsRuntime.synthesize(
-                    text: cleanText,
-                    voice: prefs.selectedVoice,
-                    speed: prefs.ttsSpeed
-                )
-                guard !Task.isCancelled else { return }
-                try await self.audioPipeline.enqueuePlayback(audioChunk)
-                await self.audioPipeline.waitForPlaybackCompletion()
+                // The next paragraph is prepared while the current one plays.
+                func prepare(_ index: Int) -> Task<TTSAudioChunk, Error>? {
+                    guard index < segments.count else { return nil }
+                    let segment = segments[index].text
+                    return Task {
+                        try await tts.synthesize(text: segment, voice: prefs.selectedVoice, speed: prefs.ttsSpeed)
+                    }
+                }
+                var next = prepare(0)
+                for (index, segment) in segments.enumerated() {
+                    guard let audio = try await next?.value else { return }
+                    try Task.checkCancellation()
+                    next = prepare(index + 1)
+                    self.speakingBlockID = segment.blockID
+                    try await self.audioPipeline.enqueuePlayback(audio)
+                    await self.audioPipeline.waitForPlaybackCompletion()
+                    if Task.isCancelled {
+                        next?.cancel()
+                        return
+                    }
+                }
             } catch is CancellationError {
-                // Expected on user stop
+                // The person tapped stop.
             } catch {
                 self.errorBannerMessage = error.localizedDescription
             }
@@ -476,6 +669,7 @@ public final class ChatViewModel {
         readAloudTask?.cancel()
         readAloudTask = nil
         speakingMessageID = nil
+        speakingBlockID = nil
         await audioPipeline.stopPlaybackImmediately()
     }
 
@@ -483,11 +677,9 @@ public final class ChatViewModel {
         errorBannerMessage = nil
     }
 
-    public func dismissStatusBanner() {
-        statusBannerMessage = nil
-    }
-
     // MARK: - Private Streaming Pipeline
+
+    private static let missingModelMessage = "Salk needs its model to answer, and it's not downloaded on this iPhone."
 
     private func ensureActiveConversation() -> ConversationEntity? {
         if let active = activeConversation {
@@ -496,196 +688,195 @@ public final class ChatViewModel {
         return createNewConversation()
     }
 
+    private func loadChatModelIfNeeded(preferences prefs: AppPreferences) async throws {
+        let model = prefs.resolvedChatModel
+        guard await llmRuntime.loadedChatModelID() != model.id else { return }
+        preparation = .loadingModel
+        defer { preparation = nil }
+        _ = try await llmRuntime.loadChatModel(
+            model,
+            contextSize: prefs.contextWindow.tokenCount,
+            kvPolicy: prefs.kvCachePolicy
+        )
+    }
+
     private func streamAssistantResponse(
         for conversation: ConversationEntity,
         preferences prefs: AppPreferences,
         isVoiceOrigin: Bool
     ) async {
-        let model = prefs.resolvedChatModel
-
-        // Ensure chat model is installed before attempting load.
-        let installed = await downloadRuntime.isInstalled(modelID: model.id)
-        guard installed else {
-            errorBannerMessage = "\(model.displayName) is not downloaded yet. Open Models to download it for 100% offline chat."
+        guard await downloadRuntime.isInstalled(modelID: prefs.resolvedChatModel.id) else {
+            errorBannerMessage = Self.missingModelMessage
             return
         }
-
-        // Load model on-demand if needed.
-        if await llmRuntime.loadedChatModelID() != model.id {
-            isLoadingModel = true
-            loadingStatusText = "Loading \(model.shortName) on Apple Silicon…"
-            defer {
-                isLoadingModel = false
-                loadingStatusText = nil
-            }
-            do {
-                _ = try await llmRuntime.loadChatModel(
-                    model,
-                    contextSize: prefs.contextWindow.tokenCount,
-                    kvPolicy: prefs.kvCachePolicy
-                )
-            } catch {
-                errorBannerMessage = error.localizedDescription
-                return
-            }
-        }
-
-        // Refresh exact token budget & apply auto-trim at >= 90% if enabled.
-        await refreshContextBudget()
-        if prefs.autoTrimContext && (contextBudget.level == .critical || contextBudget.level == .overflow) {
-            _ = await trimActiveConversationHistory()
-        }
-
-        let systemPrompt = conversation.systemPrompt.isEmpty ? prefs.systemPrompt : conversation.systemPrompt
-        let promptMessages = messages.filter { !$0.isStreaming && $0.errorMessage == nil }
+        guard !isGenerating else { return }
 
         let assistantID = UUID()
-        let placeholder = ChatTurn(
-            id: assistantID,
-            role: .assistant,
-            content: "",
-            thinkingContent: nil,
-            createdAt: Date(),
-            stats: nil,
-            isVoiceOrigin: isVoiceOrigin,
-            isStreaming: true
+        messages.append(
+            ChatTurn(
+                id: assistantID,
+                role: .assistant,
+                content: "",
+                createdAt: Date(),
+                isVoiceOrigin: isVoiceOrigin,
+                isStreaming: true
+            )
         )
-        messages.append(placeholder)
         isGenerating = true
-
-        let request = LLMGenerationRequest(
-            conversationID: conversation.id,
-            modelID: model.id,
-            messages: promptMessages,
-            systemPrompt: systemPrompt,
-            maxTokens: prefs.maxResponseTokens,
-            temperature: prefs.temperature,
-            topP: prefs.topP,
-            captureThinking: prefs.enableThinking && model.supportsThinking,
-            reasoningBudget: prefs.enableThinking ? prefs.reasoningBudget : nil,
-            contextSize: prefs.contextWindow.tokenCount
-        )
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-
-            var accumulatedContent = ""
-            var accumulatedThinking = ""
-            var finalStats: GenerationStats?
-            var streamError: Error?
-
-            let clock = ContinuousClock()
-            var lastFlush = clock.now - self.flushInterval
-
-            let stream = await self.llmRuntime.streamCompletion(request)
-            do {
-                for try await event in stream {
-                    if Task.isCancelled { break }
-                    switch event {
-                    case .thinkingDelta(let delta):
-                        let isFirst = accumulatedThinking.isEmpty
-                        accumulatedThinking += delta
-                        self.flushStreamingUpdateIfNeeded(
-                            assistantID: assistantID,
-                            content: accumulatedContent,
-                            thinking: accumulatedThinking,
-                            clock: clock,
-                            lastFlush: &lastFlush,
-                            force: isFirst
-                        )
-                    case .textDelta(let delta):
-                        let isFirst = accumulatedContent.isEmpty
-                        accumulatedContent += delta
-                        self.flushStreamingUpdateIfNeeded(
-                            assistantID: assistantID,
-                            content: accumulatedContent,
-                            thinking: accumulatedThinking,
-                            clock: clock,
-                            lastFlush: &lastFlush,
-                            force: isFirst
-                        )
-                    case .completed(let stats):
-                        finalStats = stats
-                        self.flushStreamingUpdateIfNeeded(
-                            assistantID: assistantID,
-                            content: accumulatedContent,
-                            thinking: accumulatedThinking,
-                            clock: clock,
-                            lastFlush: &lastFlush,
-                            force: true
-                        )
-                    }
-                }
-            } catch is CancellationError {
-                // Cancellation keeps any already-streamed tokens.
-            } catch {
-                streamError = error
-            }
-
-            self.flushStreamingUpdateIfNeeded(
+            await self.runGeneration(
                 assistantID: assistantID,
-                content: accumulatedContent,
-                thinking: accumulatedThinking,
-                clock: clock,
-                lastFlush: &lastFlush,
-                force: true
+                conversation: conversation,
+                preferences: prefs,
+                isVoiceOrigin: isVoiceOrigin
             )
-            self.isGenerating = false
-
-            if let idx = self.messages.firstIndex(where: { $0.id == assistantID }) {
-                self.messages[idx].isStreaming = false
-                self.messages[idx].stats = finalStats
-            }
-
-            if let streamError {
-                if let runtimeErr = streamError as? SalkRuntimeError,
-                   case .contextOverflow = runtimeErr {
-                    self.errorBannerMessage = "Context window full. Trim older turns or start a new chat to continue."
-                } else {
-                    self.errorBannerMessage = streamError.localizedDescription
-                }
-
-                if accumulatedContent.isEmpty {
-                    self.messages.removeAll { $0.id == assistantID }
-                } else {
-                    self.persistAssistantMessage(
-                        id: assistantID,
-                        conversation: conversation,
-                        content: accumulatedContent,
-                        thinking: accumulatedThinking.isEmpty ? nil : accumulatedThinking,
-                        stats: finalStats,
-                        isVoiceOrigin: isVoiceOrigin,
-                        modelID: model.id
-                    )
-                }
-            } else if !accumulatedContent.isEmpty || !accumulatedThinking.isEmpty {
-                self.persistAssistantMessage(
-                    id: assistantID,
-                    conversation: conversation,
-                    content: accumulatedContent,
-                    thinking: accumulatedThinking.isEmpty ? nil : accumulatedThinking,
-                    stats: finalStats,
-                    isVoiceOrigin: isVoiceOrigin,
-                    modelID: model.id
-                )
-            } else {
-                self.messages.removeAll { $0.id == assistantID }
-            }
-
-            self.reloadConversations()
-            await self.refreshContextBudget()
-            await self.onStatsUpdated?()
         }
-
         generationTask = task
         await task.value
         generationTask = nil
+
+        // Stop means stop: the summary can wait for the next message.
+        if !task.isCancelled {
+            await compactIfNeeded()
+        }
+    }
+
+    private func runGeneration(
+        assistantID: UUID,
+        conversation: ConversationEntity,
+        preferences prefs: AppPreferences,
+        isVoiceOrigin: Bool
+    ) async {
+        let model = prefs.resolvedChatModel
+        let contextTokens = prefs.contextWindow.tokenCount
+        var content = ""
+        var thinking = ""
+        var thinkingDuration: TimeInterval?
+        var finalStats: GenerationStats?
+        var failure: Error?
+
+        do {
+            try await loadChatModelIfNeeded(preferences: prefs)
+            try Task.checkCancellation()
+
+            await settleCompaction()
+            await refreshContextBudget()
+            if prefs.autoTrimContext, contextBudget.fractionUsed >= ConversationCompactor.urgentThreshold {
+                preparation = .makingRoom
+                await compact(isUrgent: true)
+                preparation = nil
+            }
+            try Task.checkCancellation()
+
+            let request = LLMGenerationRequest(
+                conversationID: conversation.id,
+                modelID: model.id,
+                messages: ConversationCompactor.rememberedTurns(in: messages, memory: memory),
+                systemPrompt: systemPrompt(for: conversation, preferences: prefs),
+                maxTokens: ConversationCompactor.responseTokenLimit(
+                    maxResponseTokens: prefs.maxResponseTokens,
+                    promptTokens: contextBudget.usedTokens,
+                    contextTokens: contextTokens
+                ),
+                temperature: prefs.temperature,
+                topP: prefs.topP,
+                captureThinking: prefs.enableThinking && model.supportsThinking,
+                reasoningBudget: prefs.enableThinking ? prefs.reasoningBudget : nil,
+                contextSize: contextTokens
+            )
+
+            let clock = ContinuousClock()
+            var lastFlush = clock.now - flushInterval
+            for try await event in await llmRuntime.streamCompletion(request) {
+                if Task.isCancelled { break }
+                var isFirst = false
+                switch event {
+                case .thinkingDelta(let delta):
+                    if thinking.isEmpty {
+                        thinkingStartedAt = Date()
+                        isFirst = true
+                    }
+                    thinking += delta
+                case .textDelta(let delta):
+                    if content.isEmpty {
+                        thinkingDuration = thinkingStartedAt.map { Date().timeIntervalSince($0) }
+                        isFirst = true
+                    }
+                    content += delta
+                case .completed(let stats):
+                    finalStats = stats
+                    isFirst = true
+                }
+                flushStreamingUpdateIfNeeded(
+                    assistantID: assistantID,
+                    content: content,
+                    thinking: thinking,
+                    thinkingDuration: thinkingDuration,
+                    clock: clock,
+                    lastFlush: &lastFlush,
+                    force: isFirst
+                )
+            }
+        } catch is CancellationError {
+            // Stopped by the person: whatever was written stays.
+        } catch {
+            failure = error
+        }
+
+        let wasStopped = Task.isCancelled
+        let hasAnswer = !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if thinkingDuration == nil {
+            thinkingDuration = thinkingStartedAt.map { Date().timeIntervalSince($0) }
+        }
+        thinkingStartedAt = nil
+        preparation = nil
+        isGenerating = false
+
+        if let index = messages.firstIndex(where: { $0.id == assistantID }) {
+            messages[index].content = content
+            messages[index].thinkingContent = thinking.isEmpty ? nil : thinking
+            messages[index].thinkingDuration = thinkingDuration
+            messages[index].isStreaming = false
+            messages[index].stats = finalStats
+        }
+
+        if let failure, !wasStopped {
+            if case .contextOverflow? = failure as? SalkRuntimeError {
+                errorBannerMessage = "That's more than Salk can read at once. Try a shorter message, or start a new chat."
+            } else {
+                errorBannerMessage = failure.localizedDescription
+            }
+        } else if !hasAnswer, !wasStopped {
+            errorBannerMessage = "Salk didn't find the words this time."
+        }
+
+        if hasAnswer || wasStopped {
+            persistAssistantMessage(
+                id: assistantID,
+                conversation: conversation,
+                content: content,
+                thinking: thinking.isEmpty ? nil : thinking,
+                thinkingDuration: thinkingDuration,
+                stats: finalStats,
+                isVoiceOrigin: isVoiceOrigin,
+                modelID: model.id
+            )
+        } else {
+            messages.removeAll { $0.id == assistantID }
+        }
+
+        reloadConversations()
+        await refreshContextBudget()
+        await onStatsUpdated?()
     }
 
     private func flushStreamingUpdateIfNeeded(
         assistantID: UUID,
         content: String,
         thinking: String,
+        thinkingDuration: TimeInterval?,
         clock: ContinuousClock,
         lastFlush: inout ContinuousClock.Instant,
         force: Bool
@@ -696,6 +887,7 @@ public final class ChatViewModel {
         guard let idx = messages.firstIndex(where: { $0.id == assistantID }) else { return }
         messages[idx].content = content
         messages[idx].thinkingContent = thinking.isEmpty ? nil : thinking
+        messages[idx].thinkingDuration = thinkingDuration
     }
 
     private func persistAssistantMessage(
@@ -703,6 +895,7 @@ public final class ChatViewModel {
         conversation: ConversationEntity,
         content: String,
         thinking: String?,
+        thinkingDuration: TimeInterval?,
         stats: GenerationStats?,
         isVoiceOrigin: Bool,
         modelID: String
@@ -714,12 +907,13 @@ public final class ChatViewModel {
                 role: .assistant,
                 content: content,
                 thinkingText: thinking,
+                thinkingSeconds: thinkingDuration,
                 stats: stats,
                 isVoiceOrigin: isVoiceOrigin,
                 modelId: modelID
             )
         } catch {
-            errorBannerMessage = "Response generated, but local save failed: \(error.localizedDescription)"
+            errorBannerMessage = "Salk couldn't save this answer. \(error.localizedDescription)"
         }
     }
 

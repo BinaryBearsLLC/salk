@@ -8,27 +8,20 @@ public enum ModelCategory: String, Codable, Sendable, CaseIterable, Hashable, Id
 
     public var id: String { rawValue }
 
+    /// What the model does, in plain words.
     public var displayName: String {
         switch self {
-        case .chat: "Chat LLM"
-        case .stt: "Speech to Text"
-        case .tts: "Text to Speech"
+        case .chat: "Thinks and writes"
+        case .stt: "Understands your voice"
+        case .tts: "Speaks back"
         }
     }
 
     public var shortName: String {
         switch self {
         case .chat: "Chat"
-        case .stt: "Voice Input"
-        case .tts: "Voice Output"
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .chat: "bubble.left.and.text.bubble.right"
-        case .stt: "waveform.and.mic"
-        case .tts: "speaker.wave.2"
+        case .stt: "Voice input"
+        case .tts: "Voice output"
         }
     }
 }
@@ -47,8 +40,10 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
     public let registryPath: String
     /// Registry host selector (`"hf"` or `"s3"`).
     public let registrySource: String
-    /// Exact expected download size in bytes.
+    /// Exact size in bytes of the model's main file.
     public let expectedSize: Int64
+    /// Size in bytes of the files for Apple's chip that the engine downloads along with the main one.
+    public let companionSize: Int64
     /// Lowercase hex SHA-256 checksum verified after download.
     public let sha256Checksum: String
     /// QVAC addon name (`"llm"`, `"parakeet"`, `"tts"`).
@@ -65,7 +60,7 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
     public let displayName: String
     /// Compact label for pills and headers.
     public let shortName: String
-    /// Concise badge tagline (e.g. `"Recommended · 8 GB+ RAM"`).
+    /// A few plain words on what sets this model apart.
     public let tagline: String
     /// Plain-English explanation of capabilities and tradeoffs.
     public let summary: String
@@ -88,6 +83,9 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
     /// TTS engine sub-identifier passed in QVAC modelConfig when applicable.
     public let ttsEngine: String?
 
+    /// Everything that has to be downloaded, in bytes.
+    public var downloadSize: Int64 { expectedSize + companionSize }
+
     public init(
         id: String,
         qvacConstantName: String,
@@ -96,6 +94,7 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
         registryPath: String,
         registrySource: String,
         expectedSize: Int64,
+        companionSize: Int64 = 0,
         sha256Checksum: String,
         addon: String,
         engine: String,
@@ -123,6 +122,7 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
         self.registryPath = registryPath
         self.registrySource = registrySource
         self.expectedSize = expectedSize
+        self.companionSize = companionSize
         self.sha256Checksum = sha256Checksum
         self.addon = addon
         self.engine = engine
@@ -142,6 +142,25 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
         self.supportsStreamingVoice = supportsStreamingVoice
         self.defaultLanguage = defaultLanguage
         self.ttsEngine = ttsEngine
+    }
+
+    /// Name shown to people. The technical one stays in `displayName`.
+    public var friendlyName: String {
+        switch id {
+        case ModelCatalog.qwen35_4B.id: "Full Salk"
+        case ModelCatalog.qwen35_2B.id: "Smaller Salk"
+        case ModelCatalog.qwen35_0_8B.id: "Tiny Salk"
+        case ModelCatalog.transcribePsyEU.id: "Voice input"
+        case ModelCatalog.transcribePsy2.id: "Voice input 2"
+        case ModelCatalog.supertonic3Q8.id: "Salk's voice"
+        case ModelCatalog.supertonic3Q4.id: "Salk's voice, light"
+        default: displayName
+        }
+    }
+
+    /// Size without needless digits (e.g. `"2.7 GB"`, `"307 MB"`).
+    public var shortSize: String {
+        ByteFormatting.formatShort(expectedSize)
     }
 
     /// Human-readable decimal size (e.g. `"2.74 GB"`, `"307.4 MB"`).
@@ -177,6 +196,15 @@ public enum ByteFormatting: Sendable {
         }
     }
 
+    /// Rounded for reading at a glance: one decimal for gigabytes, none for megabytes.
+    public static func formatShort(_ bytes: Int64) -> String {
+        let value = Double(max(0, bytes))
+        if value >= 999_500_000 {
+            return String(format: "%.1f GB", locale: Locale(identifier: "en_US_POSIX"), value / 1_000_000_000)
+        }
+        return String(format: "%.0f MB", locale: Locale(identifier: "en_US_POSIX"), value / 1_000_000)
+    }
+
     public static func formatBytes(_ bytes: UInt64) -> String {
         formatBytes(Int64(min(bytes, UInt64(Int64.max))))
     }
@@ -194,6 +222,10 @@ public enum ByteFormatting: Sendable {
 }
 
 /// Curated offline model catalog pinned to `tetherto/qvac-sdk-swift@0.28.0`.
+///
+/// People already have these files on their iPhones. Adding models is always safe. An entry that has shipped,
+/// though, must keep its `id`, `src` and checksum and stay in the catalog, or the app would ask for that download
+/// again. A new version of a model is a new entry. `testShippedModelsKeepTheirFiles` guards this.
 public enum ModelCatalog: Sendable {
     // MARK: - Chat LLMs
 
@@ -213,8 +245,8 @@ public enum ModelCatalog: Sendable {
         category: .chat,
         displayName: "Qwen 3.5 4B",
         shortName: "Qwen3.5-4B",
-        tagline: "Default · Best Quality (8 GB+ RAM)",
-        summary: "Hybrid DeltaNet + Attention 4B assistant optimized for Apple Silicon Metal with strong reasoning, coding, and long-context efficiency.",
+        tagline: "Best answers",
+        summary: "The best answers, for iPhones with 8 GB of memory.",
         isDefault: true,
         isRecommendedFor8GB: true,
         minimumRecommendedRAMBytes: 7_500_000_000,
@@ -240,8 +272,8 @@ public enum ModelCatalog: Sendable {
         category: .chat,
         displayName: "Qwen 3.5 2B",
         shortName: "Qwen3.5-2B",
-        tagline: "Fast & Light · Low Memory",
-        summary: "Compact 2B model with fast token generation and lower storage and RAM usage—ideal for tighter memory budgets or ultra-snappy voice chat.",
+        tagline: "Smaller and quicker",
+        summary: "Does the same things with simpler answers. Quicker, and takes half the room.",
         isDefault: false,
         isRecommendedFor8GB: true,
         minimumRecommendedRAMBytes: 5_500_000_000,
@@ -267,8 +299,8 @@ public enum ModelCatalog: Sendable {
         category: .chat,
         displayName: "Qwen 3.5 0.8B",
         shortName: "Qwen3.5-0.8B",
-        tagline: "Ultra-Compact · Instant Replies",
-        summary: "Tiny 533 MB assistant for minimal storage footprint and maximum battery efficiency when quick offline answers matter most.",
+        tagline: "The smallest",
+        summary: "For quick, simple questions when room is really short.",
         isDefault: false,
         isRecommendedFor8GB: true,
         minimumRecommendedRAMBytes: 3_500_000_000,
@@ -288,6 +320,7 @@ public enum ModelCatalog: Sendable {
         registryPath: "qvac_models_compiled/ggml/transcribepsy/2026-11-09/transcribepsy-250m-eu.gguf",
         registrySource: "s3",
         expectedSize: 307_402_624,
+        companionSize: 496_220_767,
         sha256Checksum: "1b81d33c96d687b00b4d98068b58e038d5dee909e11f74bada343bb6bedce3b2",
         addon: "parakeet",
         engine: "parakeet-transcription",
@@ -296,8 +329,8 @@ public enum ModelCatalog: Sendable {
         category: .stt,
         displayName: "TranscribePsy 250M EU",
         shortName: "TranscribePsy",
-        tagline: "Default · Core ML Neural Engine",
-        summary: "Fast on-device Parakeet speech recognition with automatic Core ML Apple Neural Engine acceleration on iOS 18+ and English trunk routing.",
+        tagline: "Quick and light on the battery",
+        summary: "Quick and light on the battery. Works in English for now.",
         isDefault: true,
         isRecommendedFor8GB: true,
         minimumRecommendedRAMBytes: 4_000_000_000,
@@ -316,6 +349,7 @@ public enum ModelCatalog: Sendable {
         registryPath: "qvac/TranscribePsy2-250M-EU-sub-ggufs/resolve/f1e93df6b578d31f9f48a74b588f3de6c7206cab/transcribepsy2-250m-eu-sub-q8_0.gguf",
         registrySource: "hf",
         expectedSize: 304_893_824,
+        companionSize: 194_506_379,
         sha256Checksum: "83192e316b0049561715e7793ae457454b271c4aa768ac374200a357bfcea15f",
         addon: "parakeet",
         engine: "parakeet-transcription",
@@ -324,8 +358,8 @@ public enum ModelCatalog: Sendable {
         category: .stt,
         displayName: "TranscribePsy 2 250M",
         shortName: "TranscribePsy 2",
-        tagline: "2nd Gen · Higher English Accuracy",
-        summary: "Second-generation 250M Parakeet model delivering substantially lower English word error rate via GGUF runtime.",
+        tagline: "Fewer mistakes",
+        summary: "Newer, with fewer mistakes in English. Uses a little more battery.",
         isDefault: false,
         isRecommendedFor8GB: true,
         minimumRecommendedRAMBytes: 4_000_000_000,
@@ -354,8 +388,8 @@ public enum ModelCatalog: Sendable {
         category: .tts,
         displayName: "Supertonic 3 (Q8_0)",
         shortName: "Supertonic 3",
-        tagline: "Default · Studio Voice Quality",
-        summary: "Single-file local Supertonic 3 neural voice synthesizer with natural built-in English voices and low-latency sentence streaming.",
+        tagline: "The clearest voice",
+        summary: "The clearest voice, with ten to choose from.",
         isDefault: true,
         isRecommendedFor8GB: true,
         minimumRecommendedRAMBytes: 3_000_000_000,
@@ -383,8 +417,8 @@ public enum ModelCatalog: Sendable {
         category: .tts,
         displayName: "Supertonic 3 (Q4_0)",
         shortName: "Supertonic 3 Lite",
-        tagline: "Compact · 85 MB Footprint",
-        summary: "4-bit quantized Supertonic 3 voice engine that saves storage and memory while retaining responsive offline sentence streaming.",
+        tagline: "A lighter voice",
+        summary: "The same voices, a little rougher, in less room.",
         isDefault: false,
         isRecommendedFor8GB: true,
         minimumRecommendedRAMBytes: 3_000_000_000,

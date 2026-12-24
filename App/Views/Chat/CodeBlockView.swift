@@ -70,19 +70,21 @@ public struct CodeBlockView: View {
                     Text(didCopy ? "Copied" : "Copy code")
                         .font(SalkTheme.Typography.microBadge)
                 }
-                .foregroundStyle(didCopy ? SalkTheme.Colors.offlineGreen : Color.white.opacity(0.84))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .foregroundStyle(Color.white.opacity(didCopy ? 1 : 0.84))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 32)
                 .background(
                     Capsule()
                         .fill(Color.white.opacity(didCopy ? 0.14 : 0.08))
                 )
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(didCopy ? "Code copied" : "Copy code")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
         .background(SalkTheme.Colors.codeHeader)
     }
 

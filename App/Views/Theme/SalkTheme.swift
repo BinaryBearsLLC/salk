@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Visual design system for Salk ("Free, Private, Offline AI").
+/// Visual design system for Salk.
 ///
 /// Built for iOS 18.0+ with progressive Liquid Glass enhancement on iOS 26/27+
 /// using both compile-time (`#if compiler(>=6.2)`) and runtime (`#available(iOS 26.0, *)`)
@@ -10,143 +10,211 @@ public enum SalkTheme {
 
     // MARK: - Color Tokens
 
+    /// Two themes: Obsidian (dark, the one Salk is drawn for) and Bone (light).
     public enum Colors {
-        /// Primary canvas background — warm alabaster in light mode, deep obsidian in dark mode.
-        public static let canvas = Color.dynamic(
-            light: UIColor(red: 0.984, green: 0.976, blue: 0.965, alpha: 1.0), // #FBF9F6
-            dark: UIColor(red: 0.047, green: 0.051, blue: 0.059, alpha: 1.0)   // #0C0D0F
-        )
+        /// Page background.
+        public static let canvas = Color.dynamic(light: 0xF4F3EE, dark: 0x070708)
 
-        /// Elevated card / message surface.
-        public static let surface = Color.dynamic(
-            light: UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1.0), // #FFFFFF
-            dark: UIColor(red: 0.086, green: 0.094, blue: 0.110, alpha: 1.0)   // #16181C
-        )
+        /// Cards, fields and list rows.
+        public static let surface = Color.dynamic(light: 0xEAE8E0, dark: 0x121215)
 
-        /// Subtle secondary container (user bubble, code blocks, pills).
-        public static let surfaceSecondary = Color.dynamic(
-            light: UIColor(red: 0.949, green: 0.937, blue: 0.918, alpha: 1.0), // #F2EFEA
-            dark: UIColor(red: 0.125, green: 0.137, blue: 0.161, alpha: 1.0)   // #202329
-        )
+        /// The person's own messages, sheets and drawers.
+        public static let bubble = Color.dynamic(light: 0xE2E0D6, dark: 0x1B1B1F)
 
-        /// Subtle hairline separator.
+        /// Selected rows, pills and chips.
+        public static let surfaceSecondary = Color.dynamic(light: 0xD8D5C9, dark: 0x26262B)
+
+        /// Background of bottom sheets.
+        public static let sheet = Color.dynamic(light: 0xF4F3EE, dark: 0x1B1B1F)
+
+        /// Thin separators and outlines.
         public static let hairline = Color.dynamic(
-            light: UIColor(red: 0.12, green: 0.11, blue: 0.10, alpha: 0.09),
-            dark: UIColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 0.10)
+            light: 0x111113, dark: 0xF4F3EE, alpha: 0.14
         )
 
-        /// Primary ink.
-        public static let inkPrimary = Color.dynamic(
-            light: UIColor(red: 0.098, green: 0.094, blue: 0.090, alpha: 1.0), // #191817
-            dark: UIColor(red: 0.953, green: 0.949, blue: 0.941, alpha: 1.0)   // #F3F2F0
-        )
+        /// Main text.
+        public static let inkPrimary = Color.dynamic(light: 0x111113, dark: 0xF4F3EE)
 
-        /// Secondary muted ink.
-        public static let inkSecondary = Color.dynamic(
-            light: UIColor(red: 0.400, green: 0.384, blue: 0.365, alpha: 1.0), // #66625D
-            dark: UIColor(red: 0.620, green: 0.635, blue: 0.663, alpha: 1.0)   // #9EA2A9
-        )
+        /// Supporting text. At least 4.5:1 on every surface above.
+        public static let inkSecondary = Color.dynamic(light: 0x55534D, dark: 0xB4B2AA)
 
-        /// Tertiary subtle metadata ink.
-        public static let inkTertiary = Color.dynamic(
-            light: UIColor(red: 0.561, green: 0.541, blue: 0.518, alpha: 1.0),
-            dark: UIColor(red: 0.431, green: 0.447, blue: 0.478, alpha: 1.0)
-        )
+        /// Quietest readable text: past reasoning, paragraphs not being read aloud.
+        public static let inkTertiary = Color.dynamic(light: 0x65635C, dark: 0x93918A)
 
-        /// Salk editorial accent — warm burnt terracotta / amber.
-        public static let accent = Color.dynamic(
-            light: UIColor(red: 0.831, green: 0.349, blue: 0.212, alpha: 1.0), // #D45936
-            dark: UIColor(red: 0.910, green: 0.459, blue: 0.310, alpha: 1.0)   // #E8754F
-        )
+        /// The orange of the sun. Used for fills; text on top of it is always `onAccent`.
+        public static let accent = Color.dynamic(light: 0xFF4D1C, dark: 0xFF4D1C)
 
-        /// Soft accent wash for badges and active chips.
-        public static let accentSoft = Color.dynamic(
-            light: UIColor(red: 0.831, green: 0.349, blue: 0.212, alpha: 0.12),
-            dark: UIColor(red: 0.910, green: 0.459, blue: 0.310, alpha: 0.18)
-        )
+        /// Text and icons on `accent`.
+        public static let onAccent = Color.dynamic(light: 0x070708, dark: 0x070708)
 
-        /// Offline / verified privacy sage green.
-        public static let offlineGreen = Color.dynamic(
-            light: UIColor(red: 0.165, green: 0.525, blue: 0.353, alpha: 1.0), // #2A865A
-            dark: UIColor(red: 0.298, green: 0.749, blue: 0.518, alpha: 1.0)   // #4CBF84
-        )
+        /// Text on a filled `inkPrimary` surface.
+        public static let onInk = Color.dynamic(light: 0xF4F3EE, dark: 0x070708)
 
-        /// Context or disk warning amber.
-        public static let warning = Color.dynamic(
-            light: UIColor(red: 0.761, green: 0.486, blue: 0.086, alpha: 1.0),
-            dark: UIColor(red: 0.945, green: 0.675, blue: 0.227, alpha: 1.0)
-        )
+        /// Problems and destructive actions, readable as text on both themes.
+        public static let danger = Color.dynamic(light: 0xA62A05, dark: 0xFF8A66)
 
-        /// Critical memory / destructive red.
-        public static let danger = Color.dynamic(
-            light: UIColor(red: 0.784, green: 0.196, blue: 0.196, alpha: 1.0),
-            dark: UIColor(red: 0.957, green: 0.376, blue: 0.376, alpha: 1.0)
-        )
-
-        /// Code block canvas — always dark-editorial for crisp syntax legibility.
-        public static let codeBackground = Color.dynamic(
-            light: UIColor(red: 0.114, green: 0.122, blue: 0.141, alpha: 1.0), // #1D1F24
-            dark: UIColor(red: 0.067, green: 0.075, blue: 0.090, alpha: 1.0)   // #111317
-        )
-
-        /// Code block header bar.
-        public static let codeHeader = Color.dynamic(
-            light: UIColor(red: 0.157, green: 0.169, blue: 0.196, alpha: 1.0),
-            dark: UIColor(red: 0.106, green: 0.118, blue: 0.141, alpha: 1.0)
-        )
-
-        /// Voice speaking waveform tint (calm teal-slate).
-        public static let voiceSpeaking = Color.dynamic(
-            light: UIColor(red: 0.161, green: 0.494, blue: 0.565, alpha: 1.0),
-            dark: UIColor(red: 0.310, green: 0.745, blue: 0.824, alpha: 1.0)
-        )
-
-        /// Voice thinking pulse tint (warm gold).
-        public static let voiceThinking = Color.dynamic(
-            light: UIColor(red: 0.780, green: 0.514, blue: 0.149, alpha: 1.0),
-            dark: UIColor(red: 0.949, green: 0.710, blue: 0.322, alpha: 1.0)
-        )
+        /// Code blocks stay dark in both themes.
+        public static let codeBackground = Color.dynamic(light: 0x18181B, dark: 0x121215)
+        public static let codeHeader = Color.dynamic(light: 0x26262B, dark: 0x1B1B1F)
     }
 
     // MARK: - Typography
 
     public enum Typography {
-        /// Editorial serif headline for Jonas Salk manifesto & empty states.
-        public static let editorialHero = Font.system(.largeTitle, design: .serif, weight: .semibold)
-        public static let editorialTitle = Font.system(.title2, design: .serif, weight: .semibold)
-        public static let editorialSubtitle = Font.system(.title3, design: .serif, weight: .medium)
+        /// First line of the onboarding screens.
+        public static let hero = Font.system(size: 38, weight: .semibold)
+        public static let title = Font.system(.title, weight: .semibold)
+        public static let sheetTitle = Font.system(size: 28, weight: .semibold)
 
-        /// Conversational UI body & headings.
-        public static let messageBody = Font.system(.body, design: .default)
-        public static let sectionHeader = Font.system(.headline, design: .default, weight: .semibold)
-        public static let label = Font.system(.subheadline, design: .default, weight: .medium)
-        public static let caption = Font.system(.caption, design: .default)
-        public static let microBadge = Font.system(.caption2, design: .default, weight: .semibold)
+        public static let messageBody = Font.system(.body)
+        public static let bubbleBody = Font.system(.callout)
+        public static let sectionHeader = Font.system(.headline, weight: .semibold)
+        public static let label = Font.system(.callout)
+        public static let caption = Font.system(.subheadline)
+        public static let microBadge = Font.system(.caption, weight: .medium)
 
-        /// Monospace for code blocks, SHA-256 hashes, and diagnostics.
+        /// Monospace is only for code, file names and measurements.
         public static let code = Font.system(.footnote, design: .monospaced)
-        public static let metricMono = Font.system(.caption, design: .monospaced)
+        public static let metricMono = Font.system(.footnote, design: .monospaced)
     }
 
     // MARK: - Radii & Spacing
 
     public enum Layout {
-        public static let cardRadius: CGFloat = 18
-        public static let composerRadius: CGFloat = 24
-        public static let pillRadius: CGFloat = 999
-        public static let codeRadius: CGFloat = 14
+        public static let cardRadius: CGFloat = 16
+        public static let bubbleRadius: CGFloat = 20
+        public static let composerRadius: CGFloat = 28
+        public static let sheetRadius: CGFloat = 32
+        public static let codeRadius: CGFloat = 16
         public static let horizontalPadding: CGFloat = 16
         public static let messageMaxWidth: CGFloat = 720
+        /// Smallest comfortable touch target.
+        public static let touchTarget: CGFloat = 44
     }
 }
 
 // MARK: - Dynamic Color Helper
 
 private extension Color {
-    static func dynamic(light: UIColor, dark: UIColor) -> Color {
-        Color(uiColor: UIColor { traitCollection in
-            traitCollection.userInterfaceStyle == .dark ? dark : light
+    static func dynamic(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> Color {
+        Color(uiColor: UIColor { traits in
+            UIColor(rgb: traits.userInterfaceStyle == .dark ? dark : light, alpha: alpha)
         })
+    }
+}
+
+private extension UIColor {
+    convenience init(rgb: UInt32, alpha: CGFloat) {
+        self.init(
+            red: CGFloat((rgb >> 16) & 0xFF) / 255,
+            green: CGFloat((rgb >> 8) & 0xFF) / 255,
+            blue: CGFloat(rgb & 0xFF) / 255,
+            alpha: alpha
+        )
+    }
+}
+
+// MARK: - Buttons
+
+/// Full-width button of the main action on a screen.
+public struct SalkFilledButtonStyle: ButtonStyle {
+    public enum Role: Sendable {
+        /// Orange: the one thing to do next.
+        case primary
+        /// Ink: closes or confirms without being the main path.
+        case neutral
+        /// Outline only.
+        case outline
+    }
+
+    private let role: Role
+    private let height: CGFloat
+    @Environment(\.isEnabled) private var isEnabled
+
+    public init(_ role: Role = .primary, height: CGFloat = 56) {
+        self.role = role
+        self.height = height
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(.body, weight: .semibold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: height)
+            .background(
+                RoundedRectangle(cornerRadius: SalkTheme.Layout.cardRadius, style: .continuous)
+                    .fill(background)
+            )
+            .overlay {
+                if role == .outline {
+                    RoundedRectangle(cornerRadius: SalkTheme.Layout.cardRadius, style: .continuous)
+                        .strokeBorder(SalkTheme.Colors.hairline, lineWidth: 1)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: SalkTheme.Layout.cardRadius, style: .continuous))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.4)
+    }
+
+    private var foreground: Color {
+        switch role {
+        case .primary: return SalkTheme.Colors.onAccent
+        case .neutral: return SalkTheme.Colors.onInk
+        case .outline: return SalkTheme.Colors.inkPrimary
+        }
+    }
+
+    private var background: Color {
+        switch role {
+        case .primary: return SalkTheme.Colors.accent
+        case .neutral: return SalkTheme.Colors.inkPrimary
+        case .outline: return .clear
+        }
+    }
+}
+
+/// Text-only button under a main action.
+public struct SalkQuietButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(SalkTheme.Typography.label)
+            .foregroundStyle(SalkTheme.Colors.inkPrimary)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
+    }
+}
+
+/// Round 44-point icon button used in headers and the composer.
+public struct SalkIconButtonStyle: ButtonStyle {
+    private let fill: Color
+    private let foreground: Color
+    private let size: CGFloat
+    @Environment(\.isEnabled) private var isEnabled
+
+    public init(
+        fill: Color = .clear,
+        foreground: Color = SalkTheme.Colors.inkPrimary,
+        size: CGFloat = SalkTheme.Layout.touchTarget
+    ) {
+        self.fill = fill
+        self.foreground = foreground
+        self.size = size
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: size * 0.41, weight: .medium))
+            .foregroundStyle(foreground)
+            .frame(width: size, height: size)
+            .background(Circle().fill(fill))
+            .contentShape(Circle())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.35)
     }
 }
 
@@ -275,40 +343,6 @@ public extension View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(SalkTheme.Colors.hairline, lineWidth: 1)
             )
-    }
-
-    /// Applies `.buttonStyle(.glassProminent)` on iOS 26/27+ and `.borderedProminent` on iOS 18–25.
-    @ViewBuilder
-    func salkProminentActionButtonStyle() -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self
-                .buttonStyle(.glassProminent)
-                .tint(SalkTheme.Colors.accent)
-        } else {
-            self
-                .buttonStyle(.borderedProminent)
-                .tint(SalkTheme.Colors.accent)
-        }
-        #else
-        self
-            .buttonStyle(.borderedProminent)
-            .tint(SalkTheme.Colors.accent)
-        #endif
-    }
-
-    /// Applies `.buttonStyle(.glass)` on iOS 26/27+ and `.bordered` on iOS 18–25.
-    @ViewBuilder
-    func salkSecondaryActionButtonStyle() -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self.buttonStyle(.glass)
-        } else {
-            self.buttonStyle(.bordered)
-        }
-        #else
-        self.buttonStyle(.bordered)
-        #endif
     }
 
     /// Soft scroll edge dissolve under glass bars on iOS 26/27+, no-op on iOS 18–25.

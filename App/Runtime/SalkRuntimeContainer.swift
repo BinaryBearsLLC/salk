@@ -94,7 +94,12 @@ public final class SalkRuntimeContainer: RuntimeLifecycleProtocol, Sendable {
     }
 
     public func resumeFromBackground() async {
-        await runtimeActor.resume()
+        if await !runtimeActor.resume() {
+            // A new worker has nothing loaded.
+            await llmService.unloadChatModel()
+            await sttService.unloadSTTModel()
+            await ttsService.unloadTTSModel()
+        }
     }
 
     public func shutdown() async {

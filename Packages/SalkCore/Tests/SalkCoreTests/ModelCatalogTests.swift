@@ -3,6 +3,59 @@ import XCTest
 @testable import SalkCore
 
 final class ModelCatalogTests: XCTestCase {
+    /// If this fails, an app update would make people download gigabytes they already have.
+    /// Don't edit a line here to make it pass: add the new file to the catalog as a new model, and pin it too.
+    func testShippedModelsKeepTheirFiles() {
+        let shipped: [String: (src: String, sha256: String)] = [
+            "QWEN3_5_4B_MULTIMODAL_Q4_K_M": (
+                "registry://hf/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+                "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+            ),
+            "QWEN3_5_2B_MULTIMODAL_Q4_K_M": (
+                "registry://hf/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
+                "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+            ),
+            "QWEN3_5_0_8B_MULTIMODAL_Q4_K_M": (
+                "registry://hf/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf",
+                "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
+            ),
+            "PARAKEET_TRANSCRIBEPSY_250M_EU_Q8_0": (
+                "registry://s3/qvac_models_compiled/ggml/transcribepsy/2026-11-09/transcribepsy-250m-eu.gguf",
+                "1b81d33c96d687b00b4d98068b58e038d5dee909e11f74bada343bb6bedce3b2"
+            ),
+            "PARAKEET_TRANSCRIBEPSY2_250M_Q8_0": (
+                "registry://hf/qvac/TranscribePsy2-250M-EU-sub-ggufs/resolve/f1e93df6b578d31f9f48a74b588f3de6c7206cab/transcribepsy2-250m-eu-sub-q8_0.gguf",
+                "83192e316b0049561715e7793ae457454b271c4aa768ac374200a357bfcea15f"
+            ),
+            "TTS_MULTILINGUAL_SUPERTONIC3_Q8_0": (
+                "registry://s3/qvac_models_compiled/ggml/supertonic/2026-06-15/supertonic3-q8_0.gguf",
+                "139ba4f76ff1c703cd072030b4e28fa009593162dc686aa2b3ce588991179899"
+            ),
+            "TTS_MULTILINGUAL_SUPERTONIC3_Q4_0": (
+                "registry://s3/qvac_models_compiled/ggml/supertonic/2026-06-24/supertonic3-q4_0.gguf",
+                "e3f3edc816b3fb4d8dae0067b2cc7e3dbeaac1e78e21293c803bd57011425fb7"
+            ),
+        ]
+        for (id, file) in shipped {
+            let model = ModelCatalog.model(id: id)
+            XCTAssertEqual(model?.src, file.src, "\(id) moved or left the catalog")
+            XCTAssertEqual(model?.sha256Checksum, file.sha256, "\(id) is a different file now")
+        }
+        XCTAssertEqual(Set(ModelCatalog.all.map(\.id)), Set(shipped.keys), "Pin every model that ships")
+    }
+
+    func testManifestSurvivesEntriesItCannotRead() throws {
+        let json = """
+        {"version": 7, "addedLater": true, "records": {
+          "GOOD": {"modelID": "GOOD", "installedSizeBytes": 10, "sha256Verified": true, "installedAt": 0, "addedLater": 1},
+          "BAD": {"modelID": "BAD", "size": "unknown"}
+        }}
+        """
+        let manifest = try JSONDecoder().decode(InstalledModelManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(Array(manifest.records.keys), ["GOOD"])
+        XCTAssertEqual(try JSONDecoder().decode(InstalledModelManifest.self, from: JSONEncoder().encode(manifest)), manifest)
+    }
+
     func testCatalogContainsAllSevenCuratedModelsWithExactQvacConstants() {
         XCTAssertEqual(ModelCatalog.all.count, 7)
         XCTAssertEqual(ModelCatalog.chatModels.count, 3)
