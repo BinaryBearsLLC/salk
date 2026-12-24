@@ -26,6 +26,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -160,6 +163,7 @@ fun ChatScreen(
                             AssistantMessageRow(
                                 turn = turn,
                                 preparation = if (turn.isStreaming) chatState.preparation else null,
+                                toolStatus = if (turn.isStreaming) chatState.activeToolStatus else null,
                                 thinkingStartedAtMs = if (turn.isStreaming) chatState.thinkingStartedAtMs else null,
                                 isLastAssistantMessage = index == lastAssistantIndex,
                                 canRegenerate = chatState.canRegenerate,
@@ -409,6 +413,75 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+
+    // Compact confirmation pop-up before sending any live search query over HTTPS.
+    chatState.pendingWebSearchPermission?.let { req ->
+        AlertDialog(
+            onDismissRequest = { appViewModel.chatViewModel.declinePendingWebSearch() },
+            containerColor = c.sheet,
+            iconContentColor = c.accent,
+            titleContentColor = c.inkPrimary,
+            textContentColor = c.inkSecondary,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = null,
+                    modifier = Modifier.size(26.dp),
+                )
+            },
+            title = {
+                Text(
+                    text = "Allow web search?",
+                    style = SalkType.title,
+                    color = c.inkPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Salk wants to search the web for live information:",
+                        style = SalkType.subbody,
+                        color = c.inkSecondary,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(SalkRadius.card))
+                            .background(c.surface)
+                            .border(1.dp, c.hairline, RoundedCornerShape(SalkRadius.card))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "“${req.query}”",
+                            style = SalkType.bodyMedium,
+                            color = c.inkPrimary,
+                        )
+                    }
+                    Text(
+                        text = "Only this search query is sent over HTTPS. Your chat history stays on this phone.",
+                        style = SalkType.caption,
+                        color = c.inkTertiary,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SalkFilledButton(
+                        text = "Allow once",
+                        onClick = { appViewModel.chatViewModel.approvePendingWebSearchOnce() },
+                    )
+                    SalkFilledButton(
+                        text = "Always allow",
+                        style = SalkButtonStyle.NEUTRAL,
+                        onClick = { appViewModel.chatViewModel.approvePendingWebSearchAlways() },
+                    )
+                    SalkQuietButton(
+                        text = "Keep offline",
+                        onClick = { appViewModel.chatViewModel.declinePendingWebSearch() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {},
+        )
     }
 
     // Bottom sheet: one-tap offline Voice Pack download.

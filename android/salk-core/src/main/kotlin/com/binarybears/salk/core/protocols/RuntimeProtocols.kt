@@ -119,6 +119,31 @@ data class LLMLoadResult(
     val isDiskAssistedMemory: Boolean = false,
 )
 
+@Serializable
+data class WebSearchHit(
+    val title: String,
+    val snippet: String,
+    val url: String,
+)
+
+@Serializable
+data class WebSearchResponse(
+    val query: String,
+    val results: List<WebSearchHit>,
+    val source: String = "web",
+)
+
+sealed class WebSearchToolOutcome {
+    data class Results(val response: WebSearchResponse) : WebSearchToolOutcome()
+    data object DeniedByUser : WebSearchToolOutcome()
+    data object Offline : WebSearchToolOutcome()
+    data class Failed(val reason: String) : WebSearchToolOutcome()
+}
+
+interface WebSearchRuntime {
+    suspend fun search(query: String, maxResults: Int = 5): WebSearchResponse
+}
+
 data class LLMGenerationRequest(
     val conversationID: String,
     val modelID: String,
@@ -130,11 +155,14 @@ data class LLMGenerationRequest(
     val captureThinking: Boolean = false,
     val reasoningBudget: Int? = null,
     val contextSize: Int = ContextWindowPreset.STANDARD_8K.tokenCount,
+    val enableWebSearch: Boolean = false,
+    val webSearchHandler: (suspend (query: String) -> WebSearchToolOutcome)? = null,
 )
 
 sealed class LLMStreamEvent {
     data class ThinkingDelta(val delta: String) : LLMStreamEvent()
     data class TextDelta(val delta: String) : LLMStreamEvent()
+    data class ToolStatus(val statusText: String?) : LLMStreamEvent()
     data class Completed(val stats: GenerationStats) : LLMStreamEvent()
 }
 
@@ -452,6 +480,7 @@ class MockSalkRuntime(
     var simulatedKVCacheBytes: Long = 48_000_000L,
     var simulatedMicrophoneGranted: Boolean = true,
     var simulateTurboQuantFallback: Boolean = true,
+    var scriptedWebSearchQuery: String? = null,
     var simulatedFailureError: SalkRuntimeError? = null,
 ) : LLMRuntime, STTRuntime, TTSRuntime, ModelDownloadRuntime, AudioPipeline, RuntimeLifecycle {
 
@@ -478,6 +507,7 @@ class MockSalkRuntime(
     var generationCancelledCount: Int = 0
         private set
     val completionRequests: MutableList<LLMGenerationRequest> = mutableListOf()
+    val webSearchOutcomes: MutableList<WebSearchToolOutcome> = mutableListOf()
     val clearedConversationKVCaches: MutableList<String> = mutableListOf()
     var autoKVCacheClearCount: Int = 0
         private set
@@ -675,6 +705,14 @@ class MockSalkRuntime(
 
         val isInstalled = mutex.withLock { installed[request.modelID] != null }
         if (!isInstalled) throw SalkRuntimeError.ModelNotInstalled(request.modelID)
+
+        val scriptedQuery = scriptedWebSearchQuery
+        if (request.enableWebSearch && request.webSearchHandler != null && !scriptedQuery.isNullOrBlank()) {
+            emit(LLMStreamEvent.ToolStatus("Requesting web search…"))
+            val outcome = request.webSearchHandler.invoke(scriptedQuery)
+            mutex.withLock { webSearchOutcomes.add(outcome) }
+            emit(LLMStreamEvent.ToolStatus(null))
+        }
 
         if (request.captureThinking) {
             for (chunk in scriptedThinkingTokens) {

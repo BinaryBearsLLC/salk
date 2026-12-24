@@ -101,6 +101,26 @@ enum class SupertonicVoice(
     val firstName: String get() = displayName.substringBefore(" ")
 }
 
+/** Persistent user policy for opt-in live web search tool calls from the on-device LLM. */
+@Serializable
+enum class WebSearchPermissionMode(
+    val displayName: String,
+    val subtitle: String,
+) {
+    ASK(
+        displayName = "Ask each time",
+        subtitle = "Show a confirmation pop-up before sending any search query",
+    ),
+    ALWAYS_ALLOW(
+        displayName = "Always allow",
+        subtitle = "Run live web searches automatically when real-time info is needed",
+    ),
+    OFF(
+        displayName = "Off (strictly offline)",
+        subtitle = "Never allow internet lookups; answer only from on-device models",
+    );
+}
+
 /** Persistent user preferences stored strictly on-device. */
 @Serializable
 data class AppPreferences(
@@ -124,6 +144,8 @@ data class AppPreferences(
     val voiceIdleUnloadSeconds: Double = 300.0,
     /** Sum up the oldest messages when a chat gets long. */
     val autoTrimContext: Boolean = true,
+    /** Persistent policy for opt-in live web search tool calls. */
+    val webSearchMode: WebSearchPermissionMode = WebSearchPermissionMode.ASK,
     /** Show how fast each answer was written. */
     val showsSpeed: Boolean = false,
     /** Downloads the person asked for that haven't finished yet. They carry on by themselves. */

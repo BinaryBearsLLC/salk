@@ -13,6 +13,7 @@ import com.binarybears.salk.core.protocols.ModelDownloadRuntime
 import com.binarybears.salk.core.protocols.RuntimeLifecycle
 import com.binarybears.salk.core.protocols.STTRuntime
 import com.binarybears.salk.core.protocols.TTSRuntime
+import com.binarybears.salk.core.protocols.WebSearchRuntime
 import com.binarybears.salk.persistence.ConversationStore
 import com.binarybears.salk.persistence.PreferencesStore
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +53,7 @@ class AppViewModel(
     private val downloadRuntime: ModelDownloadRuntime,
     val audioPipeline: AudioPipeline,
     private val lifecycleRuntime: RuntimeLifecycle,
+    private val webSearchRuntime: WebSearchRuntime? = null,
     val conversationStore: ConversationStore,
     private val preferencesStore: PreferencesStore,
     physicalMemoryBytes: Long = 8_589_934_592L,
@@ -83,6 +85,11 @@ class AppViewModel(
         store = conversationStore,
         preferencesProvider = { _uiState.value.preferences },
         resolvedContextTokensProvider = { resolvedContextWindowPreset().tokenCount },
+        webSearchRuntime = webSearchRuntime,
+        isOfflineProvider = { _uiState.value.isOffline },
+        onWebSearchModeChanged = { mode ->
+            updatePreferences { it.copy(webSearchMode = mode) }
+        },
         clipboardCopy = clipboardCopy,
         onStatsUpdated = { refreshDiagnostics() },
     )

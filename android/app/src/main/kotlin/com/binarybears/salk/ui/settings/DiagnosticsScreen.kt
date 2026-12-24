@@ -99,6 +99,11 @@ fun DiagnosticsScreen(
                 SalkCardContainer {
                     DiagnosticRow("Cloud inference endpoints", "0 (100% on-device)")
                     SalkHairline()
+                    DiagnosticRow(
+                        "Live web search",
+                        appState.preferences.webSearchMode.displayName,
+                    )
+                    SalkHairline()
                     DiagnosticRow("Analytics & telemetry", "None")
                     SalkHairline()
                     DiagnosticRow("Cloud backup", "Disabled (allowBackup=false)")

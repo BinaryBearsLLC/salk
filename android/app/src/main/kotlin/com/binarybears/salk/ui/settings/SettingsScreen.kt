@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.binarybears.salk.core.catalog.ByteFormatting
 import com.binarybears.salk.core.domain.SupertonicVoice
+import com.binarybears.salk.core.domain.WebSearchPermissionMode
 import com.binarybears.salk.core.memory.ContextWindowPreset
 import com.binarybears.salk.core.memory.KVCacheCompressionMode
 import com.binarybears.salk.ui.theme.SalkButtonStyle
@@ -79,6 +80,7 @@ fun SettingsScreen(
 
     var showDiagnostics by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
+    var showWebSearchPicker by remember { mutableStateOf(false) }
     var showContextPicker by remember { mutableStateOf(false) }
     var showKVPicker by remember { mutableStateOf(false) }
     var showWhyFree by remember { mutableStateOf(false) }
@@ -175,6 +177,12 @@ fun SettingsScreen(
                         onCheckedChange = { checked ->
                             appViewModel.updatePreferences { it.copy(autoTrimContext = checked) }
                         },
+                    )
+                    SalkHairline()
+                    NavigationSettingRow(
+                        title = "Live web search",
+                        subtitle = prefs.webSearchMode.displayName,
+                        onClick = { showWebSearchPicker = true },
                     )
                     SalkHairline()
                     NavigationSettingRow(
@@ -376,6 +384,40 @@ fun SettingsScreen(
                     }
                     if (idx < SupertonicVoice.entries.lastIndex) SalkHairline()
                 }
+            }
+        }
+    }
+
+    if (showWebSearchPicker) {
+        SalkSheet(onDismissRequest = { showWebSearchPicker = false }, title = "Live web search") {
+            WebSearchPermissionMode.entries.forEachIndexed { idx, mode ->
+                val selected = prefs.webSearchMode == mode
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            appViewModel.updatePreferences { it.copy(webSearchMode = mode) }
+                            showWebSearchPicker = false
+                        }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = mode.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
+                        Text(text = mode.subtitle, style = SalkType.caption, color = c.inkSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (idx < WebSearchPermissionMode.entries.lastIndex) SalkHairline()
             }
         }
     }

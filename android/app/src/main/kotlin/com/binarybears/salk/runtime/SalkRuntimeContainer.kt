@@ -13,6 +13,7 @@ import com.binarybears.salk.core.protocols.ModelDownloadRuntime
 import com.binarybears.salk.core.protocols.RuntimeLifecycle
 import com.binarybears.salk.core.protocols.STTRuntime
 import com.binarybears.salk.core.protocols.TTSRuntime
+import com.binarybears.salk.core.protocols.WebSearchRuntime
 import java.io.File
 
 /**
@@ -38,12 +39,14 @@ class SalkRuntimeContainer(
     )
     val ttsService = QvacTTSService(runtimeManager, modelStore)
     val audioPipeline = AudioPipelineService(context.applicationContext, microphonePermissionRequester)
+    val webSearchService = WebSearchService()
 
     val llm: LLMRuntime get() = llmService
     val stt: STTRuntime get() = sttService
     val tts: TTSRuntime get() = ttsService
     val downloads: ModelDownloadRuntime get() = modelStore
     val audio: AudioPipeline get() = audioPipeline
+    val webSearch: WebSearchRuntime get() = webSearchService
     val lifecycle: RuntimeLifecycle get() = this
 
     init {

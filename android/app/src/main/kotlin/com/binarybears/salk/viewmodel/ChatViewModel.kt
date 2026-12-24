@@ -4,6 +4,7 @@ import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.GenerationStats
 import com.binarybears.salk.core.domain.MessageRole
+import com.binarybears.salk.core.domain.WebSearchPermissionMode
 import com.binarybears.salk.core.memory.CompactionPlan
 import com.binarybears.salk.core.memory.ContextBudgetStatus
 import com.binarybears.salk.core.memory.ConversationCompactor
@@ -17,10 +18,13 @@ import com.binarybears.salk.core.protocols.ModelDownloadRuntime
 import com.binarybears.salk.core.protocols.SalkRuntimeError
 import com.binarybears.salk.core.protocols.TTSAudioChunk
 import com.binarybears.salk.core.protocols.TTSRuntime
+import com.binarybears.salk.core.protocols.WebSearchRuntime
+import com.binarybears.salk.core.protocols.WebSearchToolOutcome
 import com.binarybears.salk.core.voice.SpeechSegment
 import com.binarybears.salk.persistence.ConversationRecord
 import com.binarybears.salk.persistence.ConversationStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.util.UUID
 
 /** What the voice mode sends to the model along with the person's words. */
@@ -38,6 +43,12 @@ data class VoiceConversationContext(
     val conversationID: String,
     val history: List<ChatTurn>,
     val memory: ConversationMemory = ConversationMemory.full,
+)
+
+/** Pending opt-in confirmation shown to the user before Salk queries the internet. */
+data class WebSearchPermissionRequest(
+    val id: String = UUID.randomUUID().toString(),
+    val query: String,
 )
 
 /** What Salk is busy with before the first word of an answer. */
@@ -54,6 +65,8 @@ data class ChatUiState(
     val searchQuery: String = "",
     val isGenerating: Boolean = false,
     val preparation: ReplyPreparation? = null,
+    val activeToolStatus: String? = null,
+    val pendingWebSearchPermission: WebSearchPermissionRequest? = null,
     val thinkingStartedAtMs: Long? = null,
     val contextBudget: ContextBudgetStatus = MemoryBudgetGuard.evaluateContextBudget(0, 8192, 2048),
     val isCompacting: Boolean = false,
@@ -113,6 +126,9 @@ class ChatViewModel(
     private val store: ConversationStore,
     private val preferencesProvider: () -> AppPreferences,
     private val resolvedContextTokensProvider: () -> Int = { preferencesProvider().contextWindow.tokenCount },
+    private val webSearchRuntime: WebSearchRuntime? = null,
+    private val isOfflineProvider: () -> Boolean = { false },
+    private val onWebSearchModeChanged: ((WebSearchPermissionMode) -> Unit)? = null,
     private val clipboardCopy: (String) -> Unit = {},
     private val onStatsUpdated: (suspend () -> Unit)? = null,
 ) {
@@ -125,6 +141,7 @@ class ChatViewModel(
     private var compactionDeferred: Deferred<Boolean>? = null
     private var readAloudJob: Job? = null
     private var copiedResetJob: Job? = null
+    private var pendingWebSearchDecision: CompletableDeferred<Boolean>? = null
 
     init {
         reloadConversations()
@@ -393,9 +410,78 @@ class ChatViewModel(
     }
 
     suspend fun cancelGeneration() {
+        resolveWebSearchPermission(approved = false)
         generationJob?.cancel()
         compactionDeferred?.cancel()
         llmRuntime.cancelActiveGeneration()
+    }
+
+    fun approvePendingWebSearchOnce() {
+        resolveWebSearchPermission(approved = true)
+    }
+
+    fun approvePendingWebSearchAlways() {
+        onWebSearchModeChanged?.invoke(WebSearchPermissionMode.ALWAYS_ALLOW)
+        resolveWebSearchPermission(approved = true)
+    }
+
+    fun declinePendingWebSearch() {
+        resolveWebSearchPermission(approved = false)
+    }
+
+    private fun resolveWebSearchPermission(approved: Boolean) {
+        val pending = pendingWebSearchDecision
+        pendingWebSearchDecision = null
+        _uiState.update { it.copy(pendingWebSearchPermission = null) }
+        pending?.complete(approved)
+    }
+
+    private suspend fun handleWebSearchToolCall(
+        query: String,
+        isTurnApproved: () -> Boolean,
+        markTurnApproved: () -> Unit,
+    ): WebSearchToolOutcome {
+        val searchRuntime = webSearchRuntime ?: return WebSearchToolOutcome.Failed("Web search is unavailable.")
+        val mode = preferencesProvider().webSearchMode
+        if (mode == WebSearchPermissionMode.OFF) {
+            return WebSearchToolOutcome.DeniedByUser
+        }
+        if (isOfflineProvider()) {
+            return WebSearchToolOutcome.Offline
+        }
+        val approved = if (mode == WebSearchPermissionMode.ALWAYS_ALLOW || isTurnApproved()) {
+            true
+        } else {
+            val decision = CompletableDeferred<Boolean>()
+            pendingWebSearchDecision?.complete(false)
+            pendingWebSearchDecision = decision
+            _uiState.update {
+                it.copy(
+                    pendingWebSearchPermission = WebSearchPermissionRequest(query = query),
+                    activeToolStatus = "Waiting for web search permission…",
+                )
+            }
+            try {
+                decision.await()
+            } catch (_: CancellationException) {
+                resolveWebSearchPermission(approved = false)
+                return WebSearchToolOutcome.DeniedByUser
+            }
+        }
+        if (!approved) {
+            _uiState.update { it.copy(activeToolStatus = null) }
+            return WebSearchToolOutcome.DeniedByUser
+        }
+        markTurnApproved()
+        _uiState.update { it.copy(activeToolStatus = "Searching the web…") }
+        return try {
+            val response = searchRuntime.search(query, maxResults = 5)
+            WebSearchToolOutcome.Results(response)
+        } catch (error: Throwable) {
+            WebSearchToolOutcome.Failed(error.message ?: "Web search failed.")
+        } finally {
+            _uiState.update { it.copy(activeToolStatus = null) }
+        }
     }
 
     // MARK: - Long Chats
@@ -577,7 +663,7 @@ class ChatViewModel(
                 when (event) {
                     is LLMStreamEvent.TextDelta -> text.append(event.delta)
                     is LLMStreamEvent.Completed -> isComplete = true
-                    is LLMStreamEvent.ThinkingDelta -> Unit
+                    is LLMStreamEvent.ThinkingDelta, is LLMStreamEvent.ToolStatus -> Unit
                 }
             }
         } catch (_: Throwable) {
@@ -750,11 +836,22 @@ class ChatViewModel(
             }
 
             val latest = _uiState.value
+            val enableWebSearch = prefs.webSearchMode != WebSearchPermissionMode.OFF && webSearchRuntime != null
+            val baseSystemPrompt = systemPrompt(conversation, prefs, latest.memory)
+            val resolvedSystemPrompt = if (enableWebSearch) {
+                "$baseSystemPrompt\n\nToday's date is ${LocalDate.now()}. " +
+                    "You have an optional `web_search` tool for live or real-time information (such as current weather, news, prices, or recent events). " +
+                    "Only invoke `web_search` when current internet data is needed; for everything else, answer directly offline. " +
+                    "Always run a fresh `web_search` whenever the user asks about a different topic, location, date, or live metric instead of reusing earlier search results."
+            } else {
+                baseSystemPrompt
+            }
+            var turnWebSearchApprovedOnce = false
             val request = LLMGenerationRequest(
                 conversationID = conversation.id,
                 modelID = model.id,
                 messages = ConversationCompactor.rememberedTurns(latest.messages, latest.memory),
-                systemPrompt = systemPrompt(conversation, prefs, latest.memory),
+                systemPrompt = resolvedSystemPrompt,
                 maxTokens = ConversationCompactor.responseTokenLimit(
                     maxResponseTokens = prefs.maxResponseTokens,
                     promptTokens = latest.contextBudget.usedTokens,
@@ -765,6 +862,18 @@ class ChatViewModel(
                 captureThinking = prefs.enableThinking && model.supportsThinking,
                 reasoningBudget = if (prefs.enableThinking) prefs.reasoningBudget else null,
                 contextSize = contextTokens,
+                enableWebSearch = enableWebSearch,
+                webSearchHandler = if (enableWebSearch) {
+                    { query ->
+                        handleWebSearchToolCall(
+                            query = query,
+                            isTurnApproved = { turnWebSearchApprovedOnce },
+                            markTurnApproved = { turnWebSearchApprovedOnce = true },
+                        )
+                    }
+                } else {
+                    null
+                },
             )
 
             var lastFlushNano = System.nanoTime() - FLUSH_INTERVAL_NS
@@ -785,6 +894,9 @@ class ChatViewModel(
                             isFirst = true
                         }
                         content.append(event.delta)
+                    }
+                    is LLMStreamEvent.ToolStatus -> {
+                        _uiState.update { it.copy(activeToolStatus = event.statusText) }
                     }
                     is LLMStreamEvent.Completed -> {
                         finalStats = event.stats
@@ -855,6 +967,8 @@ class ChatViewModel(
                 messages = nextMsgs,
                 thinkingStartedAtMs = null,
                 preparation = null,
+                activeToolStatus = null,
+                pendingWebSearchPermission = null,
                 isGenerating = false,
                 errorBannerMessage = bannerError ?: state.errorBannerMessage,
             )

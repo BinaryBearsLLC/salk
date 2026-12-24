@@ -15,6 +15,7 @@ import com.binarybears.salk.core.protocols.LLMModelFitAssessment
 import com.binarybears.salk.core.protocols.LLMRuntime
 import com.binarybears.salk.core.protocols.LLMStreamEvent
 import com.binarybears.salk.core.protocols.SalkRuntimeError
+import com.binarybears.salk.core.protocols.WebSearchToolOutcome
 import io.tether.qvac.sdk.QvacCompletionCancelledException
 import io.tether.qvac.sdk.QvacCompletionEvent
 import io.tether.qvac.sdk.QvacCompletionOptions
@@ -23,8 +24,12 @@ import io.tether.qvac.sdk.QvacCompletionStats
 import io.tether.qvac.sdk.QvacGenerationOptions
 import io.tether.qvac.sdk.QvacKvCache
 import io.tether.qvac.sdk.QvacMessage
+import io.tether.qvac.sdk.QvacTool
+import io.tether.qvac.sdk.QvacToolParameter
+import io.tether.qvac.sdk.QvacToolParameterType
 import io.tether.qvac.sdk.calcTokens
 import io.tether.qvac.sdk.completion
+import io.tether.qvac.sdk.orchestrate
 import io.tether.qvac.sdk.generated.schema.AssessModelFitRequest
 import io.tether.qvac.sdk.generated.schema.AssessModelFitRequestModelsItem
 import io.tether.qvac.sdk.generated.schema.AssessModelFitRequestModelsItemModelSrc
@@ -53,6 +58,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -292,6 +303,7 @@ class QvacLLMService(
                     device = forcedDevice,
                     gpuLayers = if (forcedDevice == "cpu") 0.0 else null,
                     loadMode = LoadModelSrcRequestLlamacppCompletionModelConfigLoadMode.MMAP,
+                    tools = true,
                     cacheCheckpoints = kvPolicy.checkpointConfig.cacheCheckpoints.toLong(),
                     cacheCheckpointsMaxBytes = kvPolicy.checkpointConfig.cacheCheckpointsMaxBytes.toLong(),
                     cacheCheckpointStorage = effectiveCheckpointStorage,
@@ -453,19 +465,65 @@ class QvacLLMService(
                 reasoningBudget = if (request.captureThinking) request.reasoningBudget?.toLong() else 0L,
             )
 
+            val useWebSearchTool = request.enableWebSearch && request.webSearchHandler != null
+            val toolDialect = if (useWebSearchTool && request.modelID.startsWith("QWEN3_5", ignoreCase = true)) {
+                "qwen35"
+            } else {
+                null
+            }
+
             val options = QvacCompletionOptions(
                 generation = generationOptions,
                 stream = true,
                 kvCache = QvacKvCache.Key(request.conversationID),
                 captureThinking = request.captureThinking,
+                toolDialect = toolDialect,
                 requestId = qvacRequestId(),
             )
 
-            val run = client.completion.run(
-                modelId = runtimeModelID,
-                history = history,
-                options = options,
-            )
+            val run = if (useWebSearchTool) {
+                val handler = request.webSearchHandler!!
+                val webSearchTool = QvacTool(
+                    name = WEB_SEARCH_TOOL_NAME,
+                    description = "Search the public internet for real-time or up-to-date information " +
+                        "(such as current weather, news, live prices, recent events, or facts after your knowledge cutoff). " +
+                        "Only call this when live information is genuinely required; never call it for general knowledge.",
+                    parameters = mapOf(
+                        "query" to QvacToolParameter(
+                            type = QvacToolParameterType.STRING,
+                            description = "Concise web search query",
+                        ),
+                    ),
+                    required = setOf("query"),
+                    handler = { args ->
+                        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        if (query.isEmpty()) {
+                            buildJsonObject {
+                                put("status", "error")
+                                put("error", "Search query must not be empty.")
+                            }
+                        } else {
+                            Log.i(TAG, "Model requested web_search tool call")
+                            val outcome = handler(query)
+                            send(LLMStreamEvent.ToolStatus(null))
+                            encodeWebSearchOutcome(query, outcome)
+                        }
+                    },
+                )
+                client.completion.orchestrate(
+                    modelId = runtimeModelID,
+                    history = history,
+                    tools = listOf(webSearchTool),
+                    maxToolTurns = 3,
+                    options = options,
+                )
+            } else {
+                client.completion.run(
+                    modelId = runtimeModelID,
+                    history = history,
+                    options = options,
+                )
+            }
             mutex.withLock { activeRun = run }
 
             val startNano = System.nanoTime()
@@ -488,7 +546,13 @@ class QvacLLMService(
                             if (event.text.isNotEmpty()) {
                                 if (firstTokenNano == null) firstTokenNano = System.nanoTime()
                                 emittedContent = true
+                                send(LLMStreamEvent.ToolStatus(null))
                                 send(LLMStreamEvent.TextDelta(event.text))
+                            }
+                        }
+                        is QvacCompletionEvent.ToolCallEvent -> {
+                            if (event.call.name == WEB_SEARCH_TOOL_NAME) {
+                                send(LLMStreamEvent.ToolStatus("Requesting web search…"))
                             }
                         }
                         is QvacCompletionEvent.Stats -> {
@@ -629,6 +693,47 @@ class QvacLLMService(
 
     companion object {
         private const val TAG = "SalkLLM"
+        internal const val WEB_SEARCH_TOOL_NAME = "web_search"
+
+        internal fun encodeWebSearchOutcome(
+            query: String,
+            outcome: WebSearchToolOutcome,
+        ) = when (outcome) {
+            is WebSearchToolOutcome.Results -> buildJsonObject {
+                put("status", "ok")
+                put("query", outcome.response.query.ifEmpty { query })
+                put("source", outcome.response.source)
+                putJsonArray("results") {
+                    for (hit in outcome.response.results) {
+                        add(
+                            buildJsonObject {
+                                put("title", hit.title)
+                                put("snippet", hit.snippet)
+                                put("url", hit.url)
+                            },
+                        )
+                    }
+                }
+            }
+            is WebSearchToolOutcome.DeniedByUser -> buildJsonObject {
+                put("status", "denied_by_user")
+                put(
+                    "message",
+                    "The user declined internet access for this query. Answer using only on-device knowledge and mention that live search was not allowed.",
+                )
+            }
+            is WebSearchToolOutcome.Offline -> buildJsonObject {
+                put("status", "offline")
+                put(
+                    "message",
+                    "This phone is currently offline (Airplane Mode or no internet). Inform the user briefly and answer using local knowledge if possible.",
+                )
+            }
+            is WebSearchToolOutcome.Failed -> buildJsonObject {
+                put("status", "error")
+                put("error", outcome.reason)
+            }
+        }
 
         private fun buildQvacHistory(messages: List<ChatTurn>, systemPrompt: String): List<QvacMessage> {
             val result = ArrayList<QvacMessage>(messages.size + 1)

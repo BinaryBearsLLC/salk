@@ -78,6 +78,7 @@ fun UserMessageRow(
 fun AssistantMessageRow(
     turn: ChatTurn,
     preparation: ReplyPreparation?,
+    toolStatus: String? = null,
     thinkingStartedAtMs: Long?,
     isLastAssistantMessage: Boolean,
     canRegenerate: Boolean,
@@ -129,6 +130,13 @@ fun AssistantMessageRow(
                             text = "Making room in this chat…",
                             style = SalkType.subbody,
                             color = c.inkSecondary,
+                        )
+                    }
+                    !toolStatus.isNullOrBlank() -> {
+                        Text(
+                            text = toolStatus,
+                            style = SalkType.subbody,
+                            color = c.accent,
                         )
                     }
                     hasThinking -> {

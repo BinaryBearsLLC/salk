@@ -1,0 +1,149 @@
+# Salk Platform Parity Tracker (iOS vs Android)
+
+> **Living Document**: Every feature, bug fix, runtime capability, or UX change that lands on either iOS or Android MUST be reflected here in the same PR/commit. When a capability is added to one platform first, log it in the **Manual Alignment Queue** below so the other platform can be aligned cleanly without drift.
+
+**Last updated**: `feat/android` (QVAC SDK `0.28.0`)
+
+## Status Legend
+
+| Badge | Meaning |
+| :--- | :--- |
+| **Synced** | Feature exists on both iOS and Android with equivalent behavior and UX. |
+| **Android ahead** | Implemented and verified on Android; needs porting or verification on iOS. |
+| **iOS ahead** | Implemented on iOS; needs porting or evaluation on Android. |
+| **Platform-specific** | Intentional OS/hardware difference (e.g. Metal/Core ML vs OpenCL/Vulkan, SwiftData vs SQLite). |
+
+---
+
+## 1. Core Runtime & QVAC SDK (`0.28.0`)
+
+| Feature | iOS (`App/`, `Packages/SalkCore/`) | Android (`android/app/`, `android/salk-core/`) | Status | Notes / Code References |
+| :--- | :--- | :--- | :---: | :--- |
+| QVAC SDK pinned to `0.28.0` | `qvac-sdk-swift@0.28.0` (`QvacSDK`, `QvacBareKit`, `QvacWorkerAll`) | `qvac-sdk-android-0.28.0` (`qvac-sdk-android`, `qvac-sdk-kotlin`) | **Synced** | `project.yml`, `android/scripts/fetch-qvac-sdk.sh` |
+| Worker execution architecture | In-process `.allInOne` Bare worker (`QvacRuntimeActor.swift`) | Isolated `:qvac_worker` Android service process via `AndroidServiceTransport` (`QvacRuntimeManager.kt`) | **Platform-specific** | Android isolates native inference memory/crashes from the UI process. |
+| GPU acceleration backend | Apple Metal + Core ML / ANE (`QvacLLMService.swift`, `QvacSTTService.swift`) | OpenCL GPU (Adreno/ARM) with automatic CPU fallback (`QvacLLMService.kt`) | **Platform-specific** | Android probes OpenCL first and retries CPU if GPU init fails. |
+| Background / Foreground lifecycle | `scenePhase` cancels generation, deactivates `AVAudioSession`, calls `client.system.pause()` / `resume()` (`SalkApp.swift`) | `ProcessLifecycleOwner` cancels generation/voice, releases audio, calls `client.system.pause()` / `resume()` (`SalkApplication.kt`) | **Synced** | Both preserve conversation state cleanly across backgrounding. |
+| Pure shared domain logic | `Packages/SalkCore` (Swift 6, Foundation-only) | `android/salk-core` (Pure Kotlin JVM) | **Synced** | Parallel 1:1 modules (`Catalog`, `Domain`, `Memory`, `Downloads`, `Markdown`, `Sun`, `Voice`, `Protocols`). |
+
+---
+
+## 2. Model Catalog & Downloads
+
+| Feature | iOS | Android | Status | Notes / Code References |
+| :--- | :--- | :--- | :---: | :--- |
+| Curated Qwen 3.5 Chat models (`4B`, `2B`, `0.8B` `Q4_K_M`) | Yes (`ModelCatalog.swift`) | Yes (`ModelCatalog.kt`) | **Synced** | Same pinned upstream GGUF artifacts and sizes. |
+| Curated Voice models (`TranscribePsy-250M-EU`, `TranscribePsy2-250M`, `Supertonic 3 Q8_0 / Q4_0`) | Yes (`ModelCatalog.swift`) | Yes (`ModelCatalog.kt`) | **Synced** | iOS also exposes Core ML encoder/decoder metadata for Parakeet. |
+| On-device download with SHA-256 verification | Yes (`QvacModelStore.swift`) | Yes (`QvacModelStore.kt`) | **Synced** | Disk-truth reconciliation + stall watchdog + free-space guards. |
+| Pause / Resume / Retry / Delete models | Yes (`ModelManagerView.swift`, `ModelManagerViewModel.swift`) | Yes (`ModelManagerScreen.kt`, `ModelManagerViewModel.kt`) | **Synced** | Automatic resume across app restarts via pending IDs. |
+| Wi-Fi / Mobile data download guard | Yes (`OnboardingView.swift`, `ModelManagerViewModel.swift`) | Yes (`OnboardingScreen.kt`, `ModelManagerViewModel.kt`) | **Synced** | Prompts before downloading large packs over metered cellular data. |
+
+---
+
+## 3. Memory, Context Window, KV Cache & Disk-Assisted Mode
+
+| Feature | iOS | Android | Status | Notes / Code References |
+| :--- | :--- | :--- | :---: | :--- |
+| Adaptive RAM-aware `Auto` context window | Fixed `8K` default (`AppPreferences.contextWindowTokens = 8192`) | **`Auto` (`0`)** dynamically sizes context from live available RAM + physical RAM tier (`2K`–`32K`), user-overridable in Settings (`MemoryBudgetGuard.kt`, `SettingsScreen.kt`) | **Android ahead** | See Manual Alignment Queue (`Android → iOS`). |
+| Automatic RAM saturation step-down fallback | No automatic context step-down ladder on load | Automatic fallback ladder (`32K → 16K → 8K → 4K → 2K`) when RAM is tight or load fails (`QvacLLMService.kt`) | **Android ahead** | Surfaces active effective context in Diagnostics and syncs compactor budget. |
+| Disk-assisted memory mode (`mmap` + disk checkpoints) | Uses `cacheCheckpointStorage: .disk`, `cacheRamMib: 0`, `loadMode: .mmap` silently (`QvacLLMService.swift`) | Uses `loadMode = MMAP`, `cacheCheckpointStorage = DISK`, `cacheRamMib = 0`, `fit = true`, **plus** automatic `diskAssistedMode` detection when RAM headroom is tight, discreet UI status (`Offline · Disk assist` / `On this phone · Disk assist`), and Diagnostics row (`QvacLLMService.kt`, `RootScreen.kt`, `DiagnosticsScreen.kt`) | **Android ahead** | Note: `--tensor-read-lazy`, `--prefetch-weights`, and `--kv-offload` are rejected by `libqvac__llm-llamacpp.0.82.0.so` on Android and intentionally omitted. |
+| Resilient KV-cache compression ladder | `KVCachePolicy` (`tbq4_0` → `q8_0` → `q4_0` → `f16` + Flash Attention) | `KVCachePolicy` + OpenCL Adreno fast-path that immediately jumps to `f16/f16` when backend rejects quantized KV cache (`QvacLLMService.kt`) | **Android ahead** | Avoids redundant retry latency on Adreno OpenCL. |
+| Exact `calcTokens` budget & automatic conversation compaction | `ConversationCompactor.swift` + `ChatViewModel.swift` (compacts at 78%, offers long-chat choice) | `ConversationCompactor.kt` + `ChatViewModel.kt`, dynamically synced to `llmRuntime.activeContextSize()` | **Synced** | Android dynamically tracks active fallback context size during compaction. |
+| Multi-stage OS memory pressure recovery | `DeviceMemoryObserver.swift` + `increased-memory-limit` entitlement | `DeviceMemoryObserver.kt` (`ComponentCallbacks2`) + `ActivityManager.MemoryInfo` | **Platform-specific** | Both progressively unload idle STT/TTS and clear KV caches before dropping LLM weights. |
+
+---
+
+## 4. Chat, Reasoning, Markdown & Live Web Search
+
+| Feature | iOS | Android | Status | Notes / Code References |
+| :--- | :--- | :--- | :---: | :--- |
+| Multi-turn streaming chat with throttled UI flushing | Yes (`ChatViewModel.swift`) | Yes (`ChatViewModel.kt`) | **Synced** | Smooth ~40 Hz token batching, Stop & Regenerate support. |
+| "Think longer" (`<think>`) reasoning toggle & disclosure | Yes (`ThinkingDisclosureView.swift`) | Yes (`ThinkingDisclosure.kt`) | **Synced** | Collapsible reasoning panel with elapsed thinking time. |
+| Streaming Markdown (headings, lists, blockquotes, fenced code, copy) | Yes (`StreamingMarkdownView.swift`, `CodeBlockView.swift`) | Yes (`StreamingMarkdown.kt`, `CodeBlock.kt`) | **Synced** | Both use zero-dep incremental `StreamingMarkdownParser`. |
+| Aligned Markdown tables & wrapping message action bar | Table rendering in `StreamingMarkdownView.swift` | Column-aligned horizontal-scroll tables (`StreamingMarkdown.kt`) + `FlowRow` action bar preventing `tok/s` label wrapping (`MessageRow.kt`) + auto-scroll tracking long streaming answers (`ChatScreen.kt`) | **Android ahead** | Verify table alignment and action-bar wrapping on compact iPhone widths. |
+| **Opt-in Live Web Search tool call (`web_search`)** | Not yet implemented | Native QVAC `orchestrate` + `QvacTool("web_search")` (`toolDialect = "qwen35"`), zero-API-key HTTPS `WebSearchService` (DuckDuckGo HTML → Instant Answer → Wikipedia fallbacks), **persistent 3-mode permission policy** (`Ask each time` / `Always allow` / `Off (strictly offline)`), confirmation pop-up (`Allow once` / `Always allow` / `Keep offline`), Settings picker, Diagnostics row, automatic offline bypass (`ChatViewModel.kt`, `QvacLLMService.kt`, `WebSearchService.kt`, `ChatScreen.kt`, `SettingsScreen.kt`) | **Android ahead** | High-priority item in Manual Alignment Queue (`Android → iOS`). |
+
+---
+
+## 5. Voice (Dictation, Read Aloud & Hands-Free Voice Loop)
+
+| Feature | iOS | Android | Status | Notes / Code References |
+| :--- | :--- | :--- | :---: | :--- |
+| Push-to-Talk dictation (Parakeet 250M STT) | Yes (`VoiceLoopViewModel.swift`, `QvacSTTService.swift`) | Yes (`VoiceLoopViewModel.kt`, `QvacSTTService.kt`) | **Synced** | 16 kHz mono PCM capture + live RMS audio level. |
+| Core ML / ANE STT acceleration diagnostics | Yes (`sttEncoderUsedCoreML` / `sttDecoderUsedCoreML`) | N/A (CPU/GPU runtime on Android) | **Platform-specific** | iOS-only hardware telemetry. |
+| Hands-Free Voice Loop (`listening → transcribing → thinking → speaking → listening`) | Yes (`VoiceLoopSheetView.swift`, `VoiceLoopStateMachine.swift`) | Yes (`VoiceLoopScreen.kt`, `VoiceLoopStateMachine.kt`) | **Synced** | Includes instant tap-to-barge-in, speaker mute, and mic mute. |
+| Breath-tolerant STT end-of-turn detection | Relies directly on `frame.endOfTurn` / `vad.speaking` (`QvacSTTService.swift`) | Respects `frame.endOfTurn` + **`2000ms` continuous silence debounce** that resets when speech/partials resume (`QvacSTTService.kt`, `VoiceLoopViewModel.kt`) | **Android ahead** | Prevents short breathing pauses from prematurely cutting off user commands. |
+| Supertonic 3 TTS Read Aloud & Voice Loop speech | Passes `QvacVoiceOptions(voice:, pace:)` per request (`QvacTTSService.swift`) | Configures `voice` and `ttsSpeed` in `LoadModelSrcRequestTtsGgmlModelConfigSupertonic` with automatic model reload on change (`QvacTTSService.kt`) | **Android ahead** | QVAC `0.28.0` Supertonic 3 rejects per-request `voice`/`pace` on Android; **verify iOS TTS behavior on real device** and align if needed. |
+| Sentence-chunked TTS streaming & paragraph highlight | Yes (`SentenceChunker.swift`, `SpeechSegments.swift`) | Yes (`SentenceChunker.kt`, `SpeechSegments.kt`) | **Synced** | Highlights active paragraph during Read Aloud. |
+
+---
+
+## 6. Privacy, Offline Detection & Persistence
+
+| Feature | iOS | Android | Status | Notes / Code References |
+| :--- | :--- | :--- | :---: | :--- |
+| Zero cloud inference, zero accounts, zero telemetry | Enforced by code + CI static privacy gate (`ios-ci.yml`) + `PrivacyInfo.xcprivacy` | Enforced by code + `allowBackup="false"` + `data_extraction_rules.xml` (`no cloud/device transfer`) | **Synced** | Opt-in web search sends only the approved query with zero cookies or chat history. |
+| Local-only chat storage | SwiftData with `cloudKitDatabase: .none` (`SalkPersistence.swift`) | Local SQLite (`salk_local.db`, WAL mode) + local `SharedPreferences` (`SalkPersistence.kt`) | **Platform-specific** | Neither platform syncs chats to cloud backups. |
+| Accurate offline / Airplane Mode detection (incl. kill-switch VPNs) | `NWPathMonitor` (`SalkApp.swift`) | `ConnectivityManager` requiring a physical transport (Wi-Fi / Cellular / Ethernet) when `TRANSPORT_VPN` is active (`SalkApplication.kt`) | **Android ahead** | Prevents kill-switch VPNs from falsely reporting "online" in Airplane Mode. |
+
+---
+
+## 7. UI, Solar Theme, Onboarding, Settings & Diagnostics
+
+| Feature | iOS | Android | Status | Notes / Code References |
+| :--- | :--- | :--- | :---: | :--- |
+| Solar Design System (Obsidian dark / Bone light) & 4×4 Bayer `SunView` | `SalkTheme.swift`, `SunView.swift`, `DitheredSun.swift` | `SalkTheme.kt`, `SunView.kt`, `DitheredSun.kt` | **Synced** | 24 fps animated sun reflecting idle / listening / thinking / speaking states. |
+| Liquid Glass progressive surfaces (iOS 26/27+) | Adaptive Liquid Glass with iOS 18 material fallback (`SalkComponents.swift`) | Jetpack Compose Material 3 surfaces + Solar palette (`SalkComponents.kt`) | **Platform-specific** | Android uses `Surface(CircleShape)` on icon buttons for Adreno Vulkan HWUI stability. |
+| 4-Step Solar Onboarding (*Welcome → Move → Sunrise → Ready*) | Yes (`OnboardingView.swift`) | Yes (`OnboardingScreen.kt`) | **Synced** | Includes Airplane Mode live proof on the *Ready* step. |
+| Conversation Sidebar with search, rename/delete & starter prompts | Yes (`ConversationSidebarView.swift`) | Yes (`ConversationSidebar.kt`) | **Synced** | Full-screen overlays block background touch pass-through on Android (`OverlayTouchBlocker`). |
+| Settings (Appearance, Model, Context Window, Voice & Speed, Web Search, Diagnostics) | `SettingsView.swift` (missing `Auto` context picker & `Live web search` picker) | `SettingsScreen.kt` (includes `Auto` context picker + `Live web search` persistent mode picker) | **Android ahead** | See Manual Alignment Queue. |
+| Diagnostics screen (Runtime status, Backend, KV cache, Context, Disk assist, Web search, `tok/s`, RAM) | `DiagnosticsView.swift` (includes Core ML ANE rows) | `DiagnosticsScreen.kt` (includes `:qvac_worker`, Disk assist, active/requested context, Live web search mode) | **Synced (minor deltas)** | Keep rows aligned as features port over. |
+| Deterministic demo mode harness | `SalkDemo.swift` | Not yet implemented | **iOS ahead** | Optional helper for scripted marketing/demo captures. |
+
+---
+
+## 8. Automated Testing & CI
+
+| Feature | iOS | Android | Status | Notes / Code References |
+| :--- | :--- | :--- | :---: | :--- |
+| Pure core unit tests (`Catalog`, `Memory`, `Compactor`, `Downloads`, `Markdown`, `Voice`) | `swift test --package-path Packages/SalkCore` | `./gradlew :salk-core:test` | **Synced** | Fast JVM / SwiftPM tests with zero model weights required. |
+| App-level ViewModel, persistence & UI tests | `Tests/SalkTests` (Simulator + SwiftData + `MockSalkRuntime`) | `android/app/src/test` (Robolectric 4.16.1 + SQLite + ViewModels + `WebSearchToolTest`) | **Synced** | Android runs cleanly on OpenJDK 25 / JDK 21+. |
+| GitHub Actions CI workflow & static privacy gate | `.github/workflows/ios-ci.yml` | Not yet added | **iOS ahead** | Add `.github/workflows/android-ci.yml` when ready to merge `feat/android`. |
+
+---
+
+## Manual Alignment Queue
+
+Use these checklists when manually syncing features between platforms. Move items out of this queue and mark them **Synced** in the tables above once landed and verified.
+
+### Android → iOS (Port / Verify on iOS)
+- [ ] **Opt-in Live Web Search (`web_search` tool call)**:
+  - Add `WebSearchPermissionMode` (`ask`, `alwaysAllow`, `off`) to `Packages/SalkCore/Sources/SalkCore/Domain/ChatModels.swift` (`AppPreferences`).
+  - Add `WebSearchRuntimeProtocol`, `WebSearchHit`, `WebSearchResponse`, `WebSearchToolOutcome`, and `LLMStreamEvent.toolStatus` to `RuntimeProtocols.swift`.
+  - Implement zero-API-key HTTPS `WebSearchService.swift` (DuckDuckGo HTML → Instant Answer → Wikipedia fallbacks, zero cookies/history).
+  - Wire QVAC `completion.orchestrate` + `QvacTool("web_search")` (`toolDialect: "qwen35"`) in `App/Runtime/QvacLLMService.swift`.
+  - Add confirmation pop-up (*Allow once* / *Always allow* / *Keep offline*) in `ChatView.swift`, persistent picker in `SettingsView.swift`, and status row in `DiagnosticsView.swift`.
+- [ ] **RAM-Aware `Auto` Context Window & Saturation Fallback Ladder**:
+  - Support `contextWindowTokens = 0` (`Auto`) in `MemoryBudgetGuard.swift` based on available/physical RAM, with automatic step-down (`32K → 16K → 8K → 4K → 2K`) on load pressure and synced `ConversationCompactor` budget.
+  - Expose `Auto` + manual sizes in `SettingsView.swift` and show effective vs requested context in `DiagnosticsView.swift`.
+- [ ] **Discreet Disk-Assisted Memory Indicator**:
+  - Track when `QvacLLMService.swift` operates under tight RAM headroom with `mmap` + disk checkpoints and surface the discreet `Disk assist` status pill + Diagnostics row.
+- [ ] **Voice Loop Breath-Tolerant End-of-Turn (`2000ms` silence debounce)**:
+  - Update `App/Runtime/QvacSTTService.swift` and `App/ViewModels/VoiceLoopViewModel.swift` so brief pauses while breathing do not prematurely cut off spoken commands.
+- [ ] **Verify Supertonic 3 TTS `voice` & `pace` on real iOS hardware**:
+  - `App/Runtime/QvacTTSService.swift` currently passes `QvacVoiceOptions(voice:, pace:)` per request; verify against QVAC `0.28.0` on physical iPhone and move `voice`/`ttsSpeed` into Supertonic `modelConfig` (with reload on change) if rejected as on Android.
+- [ ] **Kill-Switch VPN Offline Detection**:
+  - Verify `NWPathMonitor` behavior in Airplane Mode with always-on VPNs on iOS and require a non-loopback/physical interface if needed.
+
+### iOS → Android (Port / Evaluate on Android)
+- [ ] **GitHub Actions Android CI (`.github/workflows/android-ci.yml`)**:
+  - Run static privacy gate (no analytics/cloud SDKs, `allowBackup="false"`), `./android/scripts/fetch-qvac-sdk.sh`, and `./gradlew :salk-core:test :app:testDebugUnitTest :app:checkDebugBuild :app:assembleDebug`.
+- [ ] **Deterministic Demo Harness (`SalkDemo`)**:
+  - Optional port of `App/Runtime/SalkDemo.swift` if scripted screenshots / UI demos are needed on Android.
+
+---
+
+## Sync Log
+
+| Date | Platform | Summary of Change |
+| :--- | :---: | :--- |
+| Initial baseline | Both | Created living parity tracker covering iOS `main` and Android `feat/android` (QVAC SDK `0.28.0`), capturing Android's RAM-aware `Auto` context sizing, Disk-assisted memory indicator, breath-tolerant STT debounce, Supertonic 3 TTS fix, VPN offline fix, and opt-in `web_search` tool calling with persistent permissions. |

@@ -529,6 +529,7 @@ class VoiceLoopViewModel(
                             }
                         }
                         is LLMStreamEvent.Completed -> finalStats = event.stats
+                        is LLMStreamEvent.ToolStatus -> Unit
                     }
                 }
 

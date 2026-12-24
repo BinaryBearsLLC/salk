@@ -72,6 +72,7 @@ class SalkApplication : Application() {
             downloadRuntime = container.downloads,
             audioPipeline = container.audio,
             lifecycleRuntime = container.lifecycle,
+            webSearchRuntime = container.webSearch,
             conversationStore = conversationStore,
             preferencesStore = preferencesStore,
             physicalMemoryBytes = physicalMem,

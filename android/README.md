@@ -14,7 +14,7 @@
 - `salk-core/` — Pure Kotlin JVM domain module (model catalog pinned to QVAC `0.28.0`, KV-cache fallback policy, RAM/disk budget guard, auto-compaction, download state machine, streaming Markdown parser, 4×4 Bayer `DitheredSun` math, voice sentence chunker & voice loop state machine, runtime protocols + `MockSalkRuntime`).
 - `app/` — Android application:
   - `persistence/` — Strictly local SQLite (`salk_local.db`, WAL mode, `allowBackup="false"`, excluded from cloud & device transfer) + local `SharedPreferences`.
-  - `runtime/` — `QvacRuntimeManager` hosting QVAC's isolated `:qvac_worker` process (`AndroidServiceTransport`), `QvacModelStore` (disk-truth reconciliation + stall watchdog), `QvacLLMService` (OpenCL/CPU auto-selection + KV cache fallback ladder + disk checkpoints), `QvacSTTService` (Parakeet 250M single-shot & streaming VAD), `QvacTTSService` (Supertonic 3 Q8/Q4), and `AudioPipelineService` (`AudioRecord` AEC/NS + low-latency `AudioTrack` barge-in).
+  - `runtime/` — `QvacRuntimeManager` hosting QVAC's isolated `:qvac_worker` process (`AndroidServiceTransport`), `QvacModelStore` (disk-truth reconciliation + stall watchdog), `QvacLLMService` (OpenCL/CPU auto-selection, RAM-aware `Auto` context window + saturation fallback ladder, disk-assisted memory mode, and opt-in `web_search` tool orchestration), `WebSearchService` (privacy-first, zero-API-key HTTPS search with persistent `Ask / Always allow / Off` permission policy), `QvacSTTService` (Parakeet 250M single-shot & breath-tolerant streaming VAD), `QvacTTSService` (Supertonic 3 Q8/Q4), and `AudioPipelineService` (`AudioRecord` AEC/NS + low-latency `AudioTrack` barge-in).
   - `viewmodel/` — Pure Kotlin `StateFlow` ViewModels (`AppViewModel`, `ChatViewModel`, `ModelManagerViewModel`, `VoiceLoopViewModel`).
   - `ui/` — Jetpack Compose Solar UI (Obsidian dark / Bone light palette, 24 fps `SunView`, 4-step Solar Onboarding with Airplane Mode proof, Streaming Chat with `<think>` reasoning & Read Aloud, Hands-Free Voice Loop, Model Manager, Sidebar, Settings & Diagnostics).
 
@@ -61,4 +61,9 @@ adb logcat -v time | grep -iE "salk|qvac|bare|llama|opencl|vulkan|AndroidRuntime
 - **Solar Onboarding**: Run through *Welcome → Move → Sunrise → Ready*; toggle Airplane Mode in Android Quick Settings on the *Ready* screen and verify the live indicator flips to offline.
 - **Offline Chat & Reasoning**: With Airplane Mode still enabled, send a message, toggle **Think longer**, verify streaming Markdown/code blocks/tables, Copy, and **Read aloud** with paragraph highlighting.
 - **Voice & Dictation**: Test Push-to-Talk microphone dictation and the full-screen Hands-Free Voice Loop (including tapping the sun for instant barge-in and toggling speaker/mic mute).
-- **Diagnostics & Privacy**: Open *Settings → Advanced → Diagnostics* to confirm `:qvac_worker` status, active LLM backend (OpenCL/CPU), KV cache format, RAM profile, and decode speed (`tok/s`).
+- **Opt-In Live Web Search**: Ask a real-time question while online to trigger the `web_search` confirmation pop-up (*Allow once*, *Always allow*, or *Keep offline*), verify persistent mode control in *Settings → Live web search*, and verify zero network requests when offline or set to *Off*.
+- **Diagnostics & Privacy**: Open *Settings → Advanced → Diagnostics* to confirm `:qvac_worker` status, active LLM backend (OpenCL/CPU), KV cache format, RAM profile, Disk-assisted status, Live web search mode, and decode speed (`tok/s`).
+
+## Cross-Platform Parity
+
+See [`docs/PLATFORM_PARITY.md`](../docs/PLATFORM_PARITY.md) for the living iOS vs Android feature matrix and manual alignment queue.
