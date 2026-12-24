@@ -253,6 +253,20 @@ class AppViewModel(
 
         val diag = _uiState.value.diagnostics
         val prefs = _uiState.value.preferences
+        // Upgrade untouched legacy v1 preload defaults (TTS-only) to full voice + chat startup preload.
+        if (!prefs.hasCustomizedStartupPreload &&
+            prefs.preloadTTSOnLaunch &&
+            !prefs.preloadSTTOnLaunch &&
+            !prefs.preloadLLMOnLaunch
+        ) {
+            updatePreferences {
+                it.copy(
+                    preloadTTSOnLaunch = true,
+                    preloadSTTOnLaunch = true,
+                    preloadLLMOnLaunch = true,
+                )
+            }
+        }
         if (!prefs.hasCompletedOnboarding && diag.memoryProfile.isBelowRecommendedRAM) {
             updatePreferences {
                 it.copy(
@@ -304,6 +318,7 @@ class AppViewModel(
         val prefs = _uiState.value.preferences
         val diag = _uiState.value.diagnostics
         val criticalMemory = MemoryBudgetGuard.isCriticalAvailableMemory(diag.memoryProfile.availableMemoryBytes)
+        val belowRecommendedPhysicalRam = diag.memoryProfile.isBelowRecommendedRAM
 
         val steps = ArrayList<Pair<String, suspend () -> Unit>>(3)
         if (prefs.preloadTTSOnLaunch) {
@@ -326,7 +341,7 @@ class AppViewModel(
                 )
             }
         }
-        if (prefs.preloadLLMOnLaunch && !criticalMemory) {
+        if (prefs.preloadLLMOnLaunch && !criticalMemory && !belowRecommendedPhysicalRam) {
             val chatModel = prefs.resolvedChatModel
             if (downloadRuntime.isInstalled(chatModel.id) && llmRuntime.loadedChatModelID() != chatModel.id) {
                 val targetContext = resolvedContextWindowPreset(prefs, diag).tokenCount

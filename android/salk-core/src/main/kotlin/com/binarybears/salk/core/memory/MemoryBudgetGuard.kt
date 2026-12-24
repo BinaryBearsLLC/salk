@@ -199,9 +199,9 @@ object MemoryBudgetGuard {
         }
 
         val hasDiskBoost = allowDiskExtension && freeDiskSpaceBytes >= diskExtendedContextMinFreeBytes
-        // When SSD-assisted memory is enabled (mmap weight paging + 0-RAM disk checkpoints),
-        // weights page cleanly from flash and checkpoints stay on disk, freeing working headroom.
-        val diskHeadroomCredit = if (hasDiskBoost) (model.estimatedActiveRAMBytes * 0.30).toLong() else 0L
+        // Disk-backed checkpoints keep historical turn state off host RAM, freeing modest
+        // working headroom (~22% of model RAM) without overcommitting active GPU KV buffers.
+        val diskHeadroomCredit = if (hasDiskBoost) (model.estimatedActiveRAMBytes * 0.22).toLong() else 0L
         val effectiveAvailable = availableMemoryBytes +
             (if (modelAlreadyLoaded) model.estimatedActiveRAMBytes / 2L else 0L) +
             diskHeadroomCredit

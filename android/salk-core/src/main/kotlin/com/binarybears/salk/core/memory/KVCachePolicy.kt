@@ -165,7 +165,7 @@ data class HybridCheckpointConfig(
         val diskBackedDefault = HybridCheckpointConfig()
         val diskExtended = HybridCheckpointConfig(
             cacheCheckpointStorage = "disk",
-            cacheCheckpoints = 16,
+            cacheCheckpoints = 4,
             cacheRamMib = 0,
             cacheCheckpointsMaxBytes = 1_073_741_824, // 1 GB SSD checkpoint budget
             fit = true,

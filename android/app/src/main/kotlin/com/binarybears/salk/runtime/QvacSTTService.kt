@@ -112,8 +112,10 @@ class QvacSTTService(
                 loadedRuntimeModelID = response.modelId
                 lastBackend = "GGML CPU ($threads threads)"
             }
+            Log.i(TAG, "Loaded STT model=${model.id} backend=GGML CPU ($threads threads)")
             runtimeManager.recordError(null)
         } catch (error: Throwable) {
+            Log.w(TAG, "Failed to load STT model=${model.id}: ${error.message}")
             val mapped = QvacErrorMapper.map(error, QvacOperationContext.ModelLoad(model.id))
             runtimeManager.recordError(mapped.message)
             throw mapped
@@ -197,6 +199,7 @@ class QvacSTTService(
             requestId = requestId,
         )
 
+        Log.i(TAG, "Starting streaming STT session endOfTurnSilenceMs=$endOfTurnSilenceMs")
         return QvacSTTStreamingSession(
             request = request,
             requestId = requestId,
@@ -204,6 +207,7 @@ class QvacSTTService(
             runtimeManager = runtimeManager,
             language = language,
             backendLabel = backend,
+            fallbackTranscribe = { pcm, lang -> transcribe(pcm, lang) },
         )
     }
 
@@ -216,6 +220,8 @@ class QvacSTTService(
     }
 
     companion object {
+        internal const val TAG = "SalkSTT"
+
         /** Wraps raw 16 kHz mono signed 16-bit little-endian PCM into a standard 44-byte RIFF WAVE container. */
         internal fun encodeWav(pcm16kMonoInt16: ByteArray, sampleRate: Int, channels: Int): ByteArray {
             val bitsPerSample = 16
@@ -253,11 +259,15 @@ private class QvacSTTStreamingSession(
     private val runtimeManager: QvacRuntimeManager,
     language: String,
     backendLabel: String,
+    private val fallbackTranscribe: suspend (ByteArray, String) -> STTTranscriptionResult,
 ) : STTStreamingSession {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val audioInput = Channel<ByteArray>(capacity = 32)
+    private val audioInput = Channel<ByteArray>(capacity = 128)
     private val eventOutput = Channel<STTStreamEvent>(capacity = Channel.UNLIMITED)
+    private val pcmLock = Any()
+    private val capturedPcm = ByteArrayOutputStream(32_768)
+    @Volatile private var peakRms: Double = 0.0
     private val pumpJob: Job
     private var silenceDebounceJob: Job? = null
 
@@ -265,7 +275,7 @@ private class QvacSTTStreamingSession(
 
     init {
         val startNano = System.nanoTime()
-        val endOfTurnDelayMs = maxOf(1_200L, request.endOfTurnSilenceMs ?: 2_000L)
+        val endOfTurnDelayMs = maxOf(1_200L, request.endOfTurnSilenceMs ?: 1_600L)
         pumpJob = scope.launch {
             var accumulatedText = ""
             var isSpeaking = false
@@ -278,9 +288,25 @@ private class QvacSTTStreamingSession(
                     delay(endOfTurnDelayMs)
                     if (!isSpeaking && !speechEndedEmitted && accumulatedText.isNotBlank()) {
                         speechEndedEmitted = true
+                        Log.i(QvacSTTService.TAG, "Silence debounce triggered SpeechEnded chars=${accumulatedText.length}")
                         eventOutput.trySend(STTStreamEvent.SpeechEnded)
                     }
                 }
+            }
+
+            suspend fun tryFallbackWavTranscribe(): String {
+                val rawPcm = synchronized(pcmLock) { capturedPcm.toByteArray() }
+                // Require at least ~0.25s of 16kHz 16-bit mono PCM (8000 bytes) with audible energy.
+                if (rawPcm.size < 8_000 || peakRms < 0.012) return ""
+                Log.i(
+                    QvacSTTService.TAG,
+                    "Streaming STT produced empty text; attempting WAV fallback bytes=${rawPcm.size}",
+                )
+                return runCatching {
+                    fallbackTranscribe(rawPcm, language).text.trim()
+                }.onFailure { err ->
+                    Log.w(QvacSTTService.TAG, "WAV fallback transcription failed: ${err.message}")
+                }.getOrDefault("")
             }
 
             try {
@@ -296,8 +322,7 @@ private class QvacSTTStreamingSession(
                                 eventOutput.trySend(STTStreamEvent.SpeechStarted)
                             }
                         } else if (isSpeaking) {
-                            // Do NOT end the turn on a brief breath/pause: wait for QVAC's
-                            // endOfTurn signal (or a full sustained silence window).
+                            // Wait for QVAC's endOfTurn signal or a sustained silence window.
                             isSpeaking = false
                             scheduleSilenceEndOfTurn()
                         }
@@ -308,6 +333,7 @@ private class QvacSTTStreamingSession(
                         silenceDebounceJob = null
                         isSpeaking = false
                         speechEndedEmitted = true
+                        Log.i(QvacSTTService.TAG, "VAD endOfTurn triggered SpeechEnded chars=${accumulatedText.length}")
                         eventOutput.trySend(STTStreamEvent.SpeechEnded)
                     }
 
@@ -342,11 +368,24 @@ private class QvacSTTStreamingSession(
                 }
 
                 silenceDebounceJob?.cancel()
+                var finalText = accumulatedText.trim()
+                var usedFallback = false
+                if (finalText.isEmpty()) {
+                    val recovered = tryFallbackWavTranscribe()
+                    if (recovered.isNotEmpty()) {
+                        finalText = recovered
+                        usedFallback = true
+                    }
+                }
                 val durationMs = (System.nanoTime() - startNano) / 1_000_000.0
+                Log.i(
+                    QvacSTTService.TAG,
+                    "Streaming STT finished chars=${finalText.length} durationMs=${durationMs.toInt()} fallback=$usedFallback",
+                )
                 eventOutput.trySend(
                     STTStreamEvent.Final(
                         STTTranscriptionResult(
-                            text = accumulatedText.trim(),
+                            text = finalText,
                             language = language,
                             durationMs = durationMs,
                             backendLabel = backendLabel,
@@ -359,12 +398,32 @@ private class QvacSTTStreamingSession(
                 eventOutput.close()
             } catch (error: Throwable) {
                 silenceDebounceJob?.cancel()
-                Log.w("SalkSTT", "Streaming transcription failed: ${error.message}")
+                Log.w(QvacSTTService.TAG, "Streaming transcription failed: ${error.message}")
                 val mapped = QvacErrorMapper.map(error, QvacOperationContext.Transcription)
                 if (mapped is SalkRuntimeError.Cancelled) {
                     eventOutput.close()
                 } else {
-                    eventOutput.close(mapped)
+                    val recovered = tryFallbackWavTranscribe()
+                    if (recovered.isNotEmpty()) {
+                        val durationMs = (System.nanoTime() - startNano) / 1_000_000.0
+                        Log.i(
+                            QvacSTTService.TAG,
+                            "Recovered transcript via WAV fallback chars=${recovered.length} durationMs=${durationMs.toInt()}",
+                        )
+                        eventOutput.trySend(
+                            STTStreamEvent.Final(
+                                STTTranscriptionResult(
+                                    text = recovered,
+                                    language = language,
+                                    durationMs = durationMs,
+                                    backendLabel = backendLabel,
+                                ),
+                            ),
+                        )
+                        eventOutput.close()
+                    } else {
+                        eventOutput.close(mapped)
+                    }
                 }
             }
         }
@@ -372,6 +431,13 @@ private class QvacSTTStreamingSession(
 
     override suspend fun sendAudioChunk(pcm16kMonoInt16: ByteArray) {
         if (pcm16kMonoInt16.isEmpty()) return
+        synchronized(pcmLock) {
+            if (capturedPcm.size() + pcm16kMonoInt16.size <= MAX_FALLBACK_PCM_BYTES) {
+                capturedPcm.write(pcm16kMonoInt16)
+            }
+        }
+        val chunkRms = estimatePcm16Rms(pcm16kMonoInt16)
+        if (chunkRms > peakRms) peakRms = chunkRms
         runCatching { audioInput.send(pcm16kMonoInt16) }
     }
 
@@ -386,5 +452,25 @@ private class QvacSTTStreamingSession(
         pumpJob.cancel()
         eventOutput.close()
         runCatching { runtimeManager.cancel(requestId = requestId, clearCache = false) }
+    }
+
+    companion object {
+        // 45 seconds of 16 kHz mono 16-bit PCM (~1.44 MB) for safe single-shot fallback
+        private const val MAX_FALLBACK_PCM_BYTES = 16_000 * 2 * 45
+
+        private fun estimatePcm16Rms(bytes: ByteArray): Double {
+            val sampleCount = bytes.size / 2
+            if (sampleCount == 0) return 0.0
+            var sumSq = 0.0
+            var i = 0
+            while (i + 1 < bytes.size) {
+                val lo = bytes[i].toInt() and 0xFF
+                val hi = bytes[i + 1].toInt()
+                val sample = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
+                sumSq += sample * sample
+                i += 2
+            }
+            return kotlin.math.sqrt(sumSq / sampleCount.toDouble())
+        }
     }
 }

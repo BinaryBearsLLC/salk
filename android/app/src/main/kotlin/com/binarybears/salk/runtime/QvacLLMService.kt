@@ -1,6 +1,8 @@
 package com.binarybears.salk.runtime
 
+import android.os.Build
 import android.util.Log
+import com.binarybears.salk.BuildConfig
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.ChatTurn
@@ -44,9 +46,12 @@ import io.tether.qvac.sdk.generated.schema.LoadModelRequest
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequest
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletion
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletionModelConfig
+import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage
+import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletionModelConfigFitTarget
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletionModelConfigLoadMode
+import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletionModelConfigPrefetchWeights
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestLlamacppCompletionModelFitPolicy
 import io.tether.qvac.sdk.generated.schema.ModelFitModelResultStats
 import io.tether.qvac.sdk.models
@@ -66,6 +71,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.io.File
+import java.util.Properties
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -96,9 +103,26 @@ class QvacLLMService(
     private var lastLoadResult: LLMLoadResult? = null
     private var activeRun: QvacCompletionRun? = null
     private var lastStats: GenerationStats? = null
-    /** Set once OpenCL reports it does not support quantized KV caches on this GPU, avoiding repeat retries. */
+
+    /**
+     * Persistent local hardware capability profile avoiding repeat ~7s failed backend probes
+     * on cold launch (e.g. TurboQuant on OpenCL Adreno). Auto-invalidates on OS/SDK change.
+     */
+    private val backendProfileFile: File
+        get() = File(runtimeManager.openclCacheDirectory, BACKEND_PROFILE_FILENAME)
+
     @Volatile
-    private var openclRequiresUnquantizedKV: Boolean = false
+    private var backendProfileLoaded: Boolean = false
+    @Volatile
+    private var openclRejectsTurboQuant: Boolean = false
+    @Volatile
+    private var openclRejectsQuantizedKV: Boolean = false
+    @Volatile
+    private var vulkanRejectsQuantizedFA: Boolean = false
+    @Volatile
+    private var lastWorkingKvKey: String? = null
+    @Volatile
+    private var lastWorkingBackend: String? = null
 
     suspend fun lastGenerationStats(): GenerationStats? = mutex.withLock { lastStats }
     suspend fun didContextFallback(): Boolean = mutex.withLock {
@@ -235,6 +259,8 @@ class QvacLLMService(
         val client = runtimeManager.ensureClient()
         runtimeManager.checkpointDirectory.mkdirs()
         runtimeManager.openclCacheDirectory.mkdirs()
+        runtimeManager.vulkanCacheDirectory.mkdirs()
+        loadBackendProfileIfNeeded()
 
         val tightMemory = MemoryBudgetGuard.isTightMemory(availableMemory)
         val initialDiskAssisted = MemoryBudgetGuard.shouldUseDiskAssistedMemory(
@@ -242,14 +268,10 @@ class QvacLLMService(
             availableMemoryBytes = availableMemory,
             model = model,
         )
+        val constrainedDevice = MemoryBudgetGuard.isBelowRecommendedRAM(physicalMemory)
         val criticalMemory = MemoryBudgetGuard.isCriticalAvailableMemory(availableMemory)
         val rawAttempts = kvPolicy.loadAttempts(tightMemory = tightMemory)
-        val attempts = if (openclRequiresUnquantizedKV) {
-            rawAttempts.filter { it.cacheTypeK == "f16" && it.cacheTypeV == "f16" }
-                .ifEmpty { listOf(com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto) }
-        } else {
-            rawAttempts
-        }
+        val orderedAttempts = prioritizeKnownGoodAttempt(rawAttempts, lastWorkingKvKey)
         val checkpointStorage = if (kvPolicy.checkpointConfig.cacheCheckpointStorage == "memory") {
             LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage.MEMORY
         } else {
@@ -258,149 +280,341 @@ class QvacLLMService(
 
         var lastFailure: Throwable? = null
 
-        // First try letting @qvac/inference pick the optimal Android backend (OpenCL / CPU per device).
-        // If every KV attempt fails at a context size, step down the context window ladder before
-        // falling back to explicit CPU + FP16.
-        val kvLoadPlan: List<Pair<com.binarybears.salk.core.memory.KVCacheLoadAttempt, String?>> =
-            attempts.map { it to null } + (com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto to "cpu")
+        data class BackendLoadCandidate(
+            val attempt: com.binarybears.salk.core.memory.KVCacheLoadAttempt,
+            val backendOverride: LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem?,
+            val forcedDevice: String?,
+            val fullGpuOffload: Boolean,
+        )
 
-        var totalAttempts = 0
-        for (candidateContext in contextLadder) {
-            var skipQuantizedForThisContext = openclRequiresUnquantizedKV
-            for ((index, entry) in kvLoadPlan.withIndex()) {
-                val (attempt, forcedDevice) = entry
-                val isQuantizedKV = attempt.cacheTypeK != "f16" || attempt.cacheTypeV != "f16"
-                if (forcedDevice == null && skipQuantizedForThisContext && isQuantizedKV) {
-                    continue
-                }
-                // When falling back to uncompressed FP16 KV cache on tight RAM, respect the FP16 RAM/SSD ceiling.
-                val effectiveCtx = if (!isQuantizedKV && candidateContext > 8192 && availableMemory > 0L) {
-                    val f16Safe = MemoryBudgetGuard.optimalContextWindow(
-                        physicalMemoryBytes = physicalMemory,
-                        availableMemoryBytes = availableMemory,
-                        model = model,
-                        kvCacheMode = com.binarybears.salk.core.memory.KVCacheCompressionMode.F16,
-                        modelAlreadyLoaded = false,
-                        allowDiskExtension = allowDiskExtension,
-                        freeDiskSpaceBytes = freeDiskSpace,
-                    ).tokenCount
-                    minOf(candidateContext, f16Safe)
-                } else {
-                    candidateContext
-                }
-                totalAttempts += 1
-                val flashAttn = when (attempt.flashAttention.lowercase()) {
-                    "on" -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.ON
-                    "off" -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.OFF
-                    else -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.AUTO
-                }
-
-                val useDiskAssisted = initialDiskAssisted ||
-                    (allowDiskExtension && effectiveCtx > 8192) ||
-                    effectiveCtx < initialContext ||
-                    forcedDevice == "cpu"
-                val effectiveCheckpointStorage = if (useDiskAssisted) {
-                    LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage.DISK
-                } else {
-                    checkpointStorage
-                }
-                val effectiveFitCtx = if (useDiskAssisted || criticalMemory) {
-                    minOf(2048, effectiveCtx).toLong()
-                } else {
-                    minOf(kvPolicy.checkpointConfig.fitCtx, effectiveCtx).toLong()
-                }
-                val config = LoadModelSrcRequestLlamacppCompletionModelConfig(
-                    ctxSize = effectiveCtx.toDouble(),
-                    device = forcedDevice,
-                    gpuLayers = if (forcedDevice == "cpu") 0.0 else null,
-                    loadMode = LoadModelSrcRequestLlamacppCompletionModelConfigLoadMode.MMAP,
-                    tools = true,
-                    cacheCheckpoints = kvPolicy.checkpointConfig.cacheCheckpoints.toLong(),
-                    cacheCheckpointsMaxBytes = kvPolicy.checkpointConfig.cacheCheckpointsMaxBytes.toLong(),
-                    cacheCheckpointStorage = effectiveCheckpointStorage,
-                    cacheCheckpointDir = runtimeManager.checkpointDirectory.absolutePath,
-                    cacheRamMib = if (useDiskAssisted) 0L else kvPolicy.checkpointConfig.cacheRamMib.toLong(),
-                    cacheTypeK = attempt.cacheTypeK,
-                    cacheTypeV = attempt.cacheTypeV,
-                    flashAttention = flashAttn,
-                    fit = kvPolicy.checkpointConfig.fit,
-                    fitCtx = effectiveFitCtx,
-                    openclCacheDir = runtimeManager.openclCacheDirectory.absolutePath,
-                )
-
-                val loadRequest = LoadModelRequest.LoadModelSrcRequest(
-                    LoadModelSrcRequest.LlamacppCompletion(
-                        LoadModelSrcRequestLlamacppCompletion(
-                            modelSrc = model.src,
-                            modelName = model.qvacConstantName,
-                            sha256Checksum = model.sha256Checksum.ifEmpty { null },
-                            requireSecureTransport = true,
-                            modelFitPolicy = LoadModelSrcRequestLlamacppCompletionModelFitPolicy.LOG,
-                            modelConfig = config,
-                        ),
+        val preferFullGpu = !constrainedDevice && !criticalMemory
+        val qualcommSoC = isQualcommSoC()
+        val skipQuantizedOnOpenCL = openclRejectsQuantizedKV ||
+            (kvPolicy.mode == com.binarybears.salk.core.memory.KVCacheCompressionMode.AUTO && qualcommSoC)
+        val skipTurboQuantOnOpenCL = openclRejectsTurboQuant || skipQuantizedOnOpenCL
+        val openclAutoCandidates = buildList {
+            for (attempt in orderedAttempts) {
+                if (attempt.isTurboQuant && skipTurboQuantOnOpenCL) continue
+                val isNonTqQuantized = !attempt.isTurboQuant && (attempt.cacheTypeK != "f16" || attempt.cacheTypeV != "f16")
+                if (isNonTqQuantized && skipQuantizedOnOpenCL) continue
+                add(
+                    BackendLoadCandidate(
+                        attempt = attempt,
+                        backendOverride = null,
+                        forcedDevice = null,
+                        fullGpuOffload = preferFullGpu,
                     ),
                 )
+            }
+            if (isEmpty()) {
+                add(
+                    BackendLoadCandidate(
+                        attempt = com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto,
+                        backendOverride = null,
+                        forcedDevice = null,
+                        fullGpuOffload = preferFullGpu,
+                    ),
+                )
+            }
+        }
+        val vulkanCandidates = buildList {
+            // Adreno 800+ Vulkan rejects quantized KV with Flash Attention; go straight to FP16 on Qualcomm.
+            val vulkanFallbackAttempt = if (vulkanRejectsQuantizedFA || qualcommSoC) {
+                com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto
+            } else {
+                orderedAttempts.firstOrNull { !it.isTurboQuant }
+                    ?: com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto
+            }
+            add(
+                BackendLoadCandidate(
+                    attempt = vulkanFallbackAttempt,
+                    backendOverride = LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem.VULKAN,
+                    forcedDevice = null,
+                    fullGpuOffload = preferFullGpu,
+                ),
+            )
+            if (vulkanFallbackAttempt != com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto) {
+                add(
+                    BackendLoadCandidate(
+                        attempt = com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto,
+                        backendOverride = LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem.VULKAN,
+                        forcedDevice = null,
+                        fullGpuOffload = preferFullGpu,
+                    ),
+                )
+            }
+        }
+        val fullGpuCandidates = if (lastWorkingBackend == "vulkan") {
+            vulkanCandidates + openclAutoCandidates
+        } else {
+            openclAutoCandidates + vulkanCandidates
+        }
 
-                try {
-                    Log.i(
-                        TAG,
-                        "Loading LLM model=${model.id} attempt=$totalAttempts " +
-                            "kv=${attempt.cacheTypeK}/${attempt.cacheTypeV} fa=${attempt.flashAttention} " +
-                            "ctx=$effectiveCtx (requested=$contextSize) device=${forcedDevice ?: "auto"}",
-                    )
-                    val response = client.models.load(loadRequest)
-                    if (!response.success || response.modelId.isNullOrEmpty()) {
-                        throw SalkRuntimeError.ModelLoadFailed(
-                            modelID = model.id,
-                            reason = response.error ?: "Worker returned empty modelId",
-                        )
-                    }
-                    val runtimeModelID = response.modelId!!
-                    val backendLabel = if (forcedDevice == "cpu") "CPU" else "Auto (OpenCL / CPU)"
-                    val didFallback = index > 0 || effectiveCtx < contextSize
-                    Log.i(
-                        TAG,
-                        "Loaded LLM model=${model.id} ctx=$effectiveCtx (requested=$contextSize) " +
-                            "kv=${attempt.displayLabel} backend=$backendLabel diskAssisted=$useDiskAssisted " +
-                            "usedFallback=$didFallback",
-                    )
-                    val result = LLMLoadResult(
+        // Last-resort fallbacks (only if every full-GPU context step fails):
+        // 1) Auto-fit GPU with tighter 384 MiB margin so constrained phones can still offload most layers.
+        // 2) Pure CPU + FP16.
+        val lastResortCandidates = listOf(
+            BackendLoadCandidate(
+                attempt = com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto,
+                backendOverride = null,
+                forcedDevice = null,
+                fullGpuOffload = false,
+            ),
+            BackendLoadCandidate(
+                attempt = com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto,
+                backendOverride = null,
+                forcedDevice = "cpu",
+                fullGpuOffload = false,
+            ),
+        )
+
+        var totalAttempts = 0
+
+        suspend fun tryCandidate(
+            candidateContext: Int,
+            candidate: BackendLoadCandidate,
+            candidateIndex: Int,
+        ): LLMLoadResult? {
+            val attempt = candidate.attempt
+            val forcedDevice = candidate.forcedDevice
+            val backendOverride = candidate.backendOverride
+            val isQuantizedKV = attempt.cacheTypeK != "f16" || attempt.cacheTypeV != "f16"
+
+            if (forcedDevice == null && backendOverride == null) {
+                if (attempt.isTurboQuant && openclRejectsTurboQuant) return null
+                if (!attempt.isTurboQuant && isQuantizedKV && openclRejectsQuantizedKV) return null
+            }
+            if (backendOverride == LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem.VULKAN &&
+                isQuantizedKV &&
+                attempt.flashAttention.equals("on", ignoreCase = true) &&
+                vulkanRejectsQuantizedFA
+            ) {
+                return null
+            }
+
+            // When falling back to uncompressed FP16 KV cache on live RAM, clamp against
+            // real RAM headroom (without fake disk credit) so all layers stay GPU-resident.
+            val effectiveCtx = if (!isQuantizedKV && candidateContext > 8192 && availableMemory > 0L) {
+                val f16Safe = MemoryBudgetGuard.optimalContextWindow(
+                    physicalMemoryBytes = physicalMemory,
+                    availableMemoryBytes = availableMemory,
+                    model = model,
+                    kvCacheMode = com.binarybears.salk.core.memory.KVCacheCompressionMode.F16,
+                    modelAlreadyLoaded = false,
+                    allowDiskExtension = false,
+                    freeDiskSpaceBytes = freeDiskSpace,
+                ).tokenCount
+                minOf(candidateContext, f16Safe)
+            } else {
+                candidateContext
+            }
+
+            totalAttempts += 1
+            val flashAttn = when (attempt.flashAttention.lowercase()) {
+                "on" -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.ON
+                "off" -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.OFF
+                else -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.AUTO
+            }
+
+            val useDiskAssisted = initialDiskAssisted ||
+                (allowDiskExtension && effectiveCtx > 8192) ||
+                effectiveCtx < initialContext ||
+                forcedDevice == "cpu"
+            val effectiveCheckpointStorage = if (useDiskAssisted) {
+                LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage.DISK
+            } else {
+                checkpointStorage
+            }
+            val effectiveFitCtx = if (useDiskAssisted || criticalMemory) {
+                minOf(2048, effectiveCtx).toLong()
+            } else {
+                minOf(kvPolicy.checkpointConfig.fitCtx, effectiveCtx).toLong()
+            }
+
+            // Pin all layers + KV cache strictly on GPU during full-GPU attempts so llama.cpp's
+            // auto-fit (1024 MiB default margin) never silently dumps layers to CPU (~1.4 tok/s).
+            val pinFullGpu = forcedDevice != "cpu" && candidate.fullGpuOffload
+            val effectiveGpuLayers = when {
+                forcedDevice == "cpu" -> 0.0
+                pinFullGpu -> FULL_GPU_OFFLOAD_LAYERS
+                else -> null
+            }
+            val effectiveFit = if (forcedDevice == "cpu" || pinFullGpu) {
+                false
+            } else {
+                kvPolicy.checkpointConfig.fit
+            }
+            val effectiveFitTarget = if (effectiveFit) {
+                LoadModelSrcRequestLlamacppCompletionModelConfigFitTarget.Variant1(FIT_TARGET_MIB)
+            } else {
+                null
+            }
+            val effectiveKvOffload = forcedDevice != "cpu"
+            val effectivePrefetch = if (pinFullGpu) {
+                LoadModelSrcRequestLlamacppCompletionModelConfigPrefetchWeights.Variant1(true)
+            } else {
+                null
+            }
+
+            val config = LoadModelSrcRequestLlamacppCompletionModelConfig(
+                backend = backendOverride?.let { listOf(it) },
+                ctxSize = effectiveCtx.toDouble(),
+                device = forcedDevice,
+                gpuLayers = effectiveGpuLayers,
+                loadMode = LoadModelSrcRequestLlamacppCompletionModelConfigLoadMode.MMAP,
+                verbosity = if (BuildConfig.DEBUG) 2.0 else 0.0,
+                tools = true,
+                cacheCheckpoints = kvPolicy.checkpointConfig.cacheCheckpoints.toLong(),
+                cacheCheckpointsMaxBytes = kvPolicy.checkpointConfig.cacheCheckpointsMaxBytes.toLong(),
+                cacheCheckpointStorage = effectiveCheckpointStorage,
+                cacheCheckpointDir = runtimeManager.checkpointDirectory.absolutePath,
+                cacheRamMib = if (useDiskAssisted) 0L else kvPolicy.checkpointConfig.cacheRamMib.toLong(),
+                cacheTypeK = attempt.cacheTypeK,
+                cacheTypeV = attempt.cacheTypeV,
+                flashAttention = flashAttn,
+                kvOffload = effectiveKvOffload,
+                prefetchWeights = effectivePrefetch,
+                fit = effectiveFit,
+                fitTarget = effectiveFitTarget,
+                fitCtx = effectiveFitCtx,
+                openclCacheDir = runtimeManager.openclCacheDirectory.absolutePath,
+            )
+
+            val loadRequest = LoadModelRequest.LoadModelSrcRequest(
+                LoadModelSrcRequest.LlamacppCompletion(
+                    LoadModelSrcRequestLlamacppCompletion(
+                        modelSrc = model.src,
+                        modelName = model.qvacConstantName,
+                        sha256Checksum = model.sha256Checksum.ifEmpty { null },
+                        requireSecureTransport = true,
+                        modelFitPolicy = LoadModelSrcRequestLlamacppCompletionModelFitPolicy.LOG,
+                        modelConfig = config,
+                    ),
+                ),
+            )
+
+            val backendLog = backendOverride?.name?.lowercase() ?: (forcedDevice ?: "auto")
+            return try {
+                Log.i(
+                    TAG,
+                    "Loading LLM model=${model.id} attempt=$totalAttempts " +
+                        "kv=${attempt.cacheTypeK}/${attempt.cacheTypeV} fa=${attempt.flashAttention} " +
+                        "ctx=$effectiveCtx (requested=$contextSize) backend=$backendLog " +
+                        "gpuLayers=${effectiveGpuLayers?.toInt()?.toString() ?: "fit"} kvOffload=$effectiveKvOffload",
+                )
+                val response = client.models.load(loadRequest)
+                if (!response.success || response.modelId.isNullOrEmpty()) {
+                    throw SalkRuntimeError.ModelLoadFailed(
                         modelID = model.id,
-                        resolvedContextSize = effectiveCtx,
-                        appliedAttempt = attempt,
-                        backendDevice = backendLabel,
-                        usedFallback = didFallback,
-                        isDiskAssistedMemory = useDiskAssisted,
+                        reason = response.error ?: "Worker returned empty modelId",
                     )
-                    mutex.withLock {
-                        loadedCatalogModelID = model.id
-                        loadedRuntimeModelID = runtimeModelID
-                        currentKVFormat = attempt.displayLabel
-                        currentBackendDevice = backendLabel
-                        requestedContextSize = contextSize
-                        currentContextSize = effectiveCtx
-                        currentDiskAssisted = useDiskAssisted
-                        currentKVPolicy = kvPolicy
-                        lastLoadResult = result
-                    }
-                    runtimeManager.recordError(null)
-                    return result
-                } catch (error: Throwable) {
-                    val msg = error.message.orEmpty()
-                    Log.w(
-                        TAG,
-                        "LLM load attempt $totalAttempts (ctx=$effectiveCtx, ${attempt.displayLabel}, " +
-                            "device=${forcedDevice ?: "auto"}) failed: $msg",
-                    )
-                    if (forcedDevice == null &&
-                        isQuantizedKV &&
-                        msg.contains("not supported on the OpenCL", ignoreCase = true)
-                    ) {
-                        openclRequiresUnquantizedKV = true
-                        skipQuantizedForThisContext = true
-                    }
-                    lastFailure = error
                 }
+                val runtimeModelID = response.modelId!!
+                val backendLabel = when {
+                    forcedDevice == "cpu" -> "CPU"
+                    backendOverride == LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem.VULKAN -> "Vulkan (GPU)"
+                    backendOverride == LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem.OPENCL -> "OpenCL (GPU)"
+                    else -> "Auto (GPU)"
+                }
+                val didFallback = candidateIndex > 0 || effectiveCtx < contextSize || forcedDevice == "cpu"
+                Log.i(
+                    TAG,
+                    "Loaded LLM model=${model.id} ctx=$effectiveCtx (requested=$contextSize) " +
+                        "kv=${attempt.displayLabel} backend=$backendLabel fullGpu=$pinFullGpu " +
+                        "diskAssisted=$useDiskAssisted usedFallback=$didFallback",
+                )
+                if (forcedDevice != "cpu") {
+                    lastWorkingKvKey = kvAttemptKey(attempt)
+                    lastWorkingBackend = backendOverride?.name?.lowercase()
+                    persistBackendProfile()
+                }
+                val result = LLMLoadResult(
+                    modelID = model.id,
+                    resolvedContextSize = effectiveCtx,
+                    appliedAttempt = attempt,
+                    backendDevice = backendLabel,
+                    usedFallback = didFallback,
+                    isDiskAssistedMemory = useDiskAssisted,
+                )
+                mutex.withLock {
+                    loadedCatalogModelID = model.id
+                    loadedRuntimeModelID = runtimeModelID
+                    currentKVFormat = attempt.displayLabel
+                    currentBackendDevice = backendLabel
+                    requestedContextSize = contextSize
+                    currentContextSize = effectiveCtx
+                    currentDiskAssisted = useDiskAssisted
+                    currentKVPolicy = kvPolicy
+                    lastLoadResult = result
+                }
+                runtimeManager.recordError(null)
+                result
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                val msg = error.message.orEmpty()
+                Log.w(
+                    TAG,
+                    "LLM load attempt $totalAttempts (ctx=$effectiveCtx, ${attempt.displayLabel}, " +
+                        "backend=$backendLog, fullGpu=$pinFullGpu) failed: $msg",
+                )
+                var profileChanged = false
+                if (forcedDevice == null && backendOverride == null && isQuantizedKV) {
+                    if (msg.contains("not supported on the OpenCL", ignoreCase = true)) {
+                        if (!openclRejectsTurboQuant) {
+                            openclRejectsTurboQuant = true
+                            profileChanged = true
+                        }
+                        if (!openclRejectsQuantizedKV) {
+                            openclRejectsQuantizedKV = true
+                            profileChanged = true
+                        }
+                    } else if (attempt.isTurboQuant &&
+                        (msg.contains("TurboQuant", ignoreCase = true) ||
+                            msg.contains("PolarQuant", ignoreCase = true))
+                    ) {
+                        if (!openclRejectsTurboQuant) {
+                            openclRejectsTurboQuant = true
+                            profileChanged = true
+                        }
+                    } else if (!attempt.isTurboQuant && msg.contains("cache-type", ignoreCase = true)) {
+                        if (!openclRejectsQuantizedKV) {
+                            openclRejectsQuantizedKV = true
+                            profileChanged = true
+                        }
+                    }
+                }
+                if (backendOverride == LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem.VULKAN &&
+                    isQuantizedKV &&
+                    msg.contains("quantized KV-cache with Flash Attention is not supported", ignoreCase = true)
+                ) {
+                    if (!vulkanRejectsQuantizedFA) {
+                        vulkanRejectsQuantizedFA = true
+                        profileChanged = true
+                    }
+                }
+                if (profileChanged) {
+                    persistBackendProfile()
+                }
+                lastFailure = error
+                null
+            }
+        }
+
+        // Phase 1: Try full GPU offload across the context ladder before ever allowing CPU spill.
+        for (candidateContext in contextLadder) {
+            for ((index, candidate) in fullGpuCandidates.withIndex()) {
+                val loaded = tryCandidate(candidateContext, candidate, index)
+                if (loaded != null) return loaded
+            }
+        }
+
+        // Phase 2: Last-resort fallback (fitted partial GPU offload, then CPU) at compact contexts.
+        val compactContexts = contextLadder.filter { it <= 4096 }.ifEmpty { listOf(4096, 2048) }
+        for (candidateContext in compactContexts) {
+            for ((index, candidate) in lastResortCandidates.withIndex()) {
+                val loaded = tryCandidate(candidateContext, candidate, index + 1)
+                if (loaded != null) return loaded
             }
         }
 
@@ -789,11 +1003,84 @@ class QvacLLMService(
         runCatching { runtimeManager.clearConversationCaches() }
     }
 
+    private fun currentHardwareSignature(): String {
+        val fpHash = runCatching { Build.FINGERPRINT.orEmpty().hashCode() }.getOrDefault(0)
+        val sdkInt = runCatching { Build.VERSION.SDK_INT }.getOrDefault(0)
+        return "$BACKEND_PROFILE_VERSION:$sdkInt:$fpHash"
+    }
+
+    private fun loadBackendProfileIfNeeded() {
+        if (backendProfileLoaded) return
+        backendProfileLoaded = true
+        runCatching {
+            val file = backendProfileFile
+            if (!file.isFile) return
+            val props = Properties()
+            file.inputStream().use { props.load(it) }
+            if (props.getProperty("sig") != currentHardwareSignature()) {
+                return
+            }
+            openclRejectsTurboQuant = props.getProperty("openclRejectsTurboQuant") == "true"
+            openclRejectsQuantizedKV = props.getProperty("openclRejectsQuantizedKV") == "true"
+            vulkanRejectsQuantizedFA = props.getProperty("vulkanRejectsQuantizedFA") == "true"
+            lastWorkingKvKey = props.getProperty("lastWorkingKvKey")?.takeIf { it.isNotBlank() }
+            lastWorkingBackend = props.getProperty("lastWorkingBackend")?.takeIf { it.isNotBlank() }
+            Log.i(
+                TAG,
+                "Loaded cached backend profile openclNoTQ=$openclRejectsTurboQuant " +
+                    "openclNoQKV=$openclRejectsQuantizedKV lastKv=${lastWorkingKvKey ?: "none"}",
+            )
+        }
+    }
+
+    private fun persistBackendProfile() {
+        runCatching {
+            val file = backendProfileFile
+            file.parentFile?.mkdirs()
+            val props = Properties().apply {
+                setProperty("sig", currentHardwareSignature())
+                setProperty("openclRejectsTurboQuant", openclRejectsTurboQuant.toString())
+                setProperty("openclRejectsQuantizedKV", openclRejectsQuantizedKV.toString())
+                setProperty("vulkanRejectsQuantizedFA", vulkanRejectsQuantizedFA.toString())
+                lastWorkingKvKey?.let { setProperty("lastWorkingKvKey", it) }
+                lastWorkingBackend?.let { setProperty("lastWorkingBackend", it) }
+            }
+            file.outputStream().use { props.store(it, null) }
+        }
+    }
+
     companion object {
         private const val TAG = "SalkLLM"
+        private const val BACKEND_PROFILE_FILENAME = "salk-llm-backend-profile.properties"
+        private const val BACKEND_PROFILE_VERSION = "qvac-0.28.0-v2"
+        private const val FULL_GPU_OFFLOAD_LAYERS = 999.0
+        private const val FIT_TARGET_MIB = 384L
         internal const val WEB_SEARCH_TOOL_NAME = "web_search"
         internal const val REMEMBER_FACT_TOOL_NAME = "remember_fact"
         internal const val SEARCH_KNOWLEDGE_TOOL_NAME = "search_knowledge"
+
+        internal fun isQualcommSoC(): Boolean = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val soc = Build.SOC_MANUFACTURER.orEmpty()
+                if (soc.equals("QTI", ignoreCase = true) || soc.contains("Qualcomm", ignoreCase = true)) {
+                    return@runCatching true
+                }
+            }
+            val hardware = Build.HARDWARE.orEmpty()
+            hardware.startsWith("qcom", ignoreCase = true)
+        }.getOrDefault(false)
+
+        internal fun kvAttemptKey(attempt: com.binarybears.salk.core.memory.KVCacheLoadAttempt): String =
+            "${attempt.cacheTypeK}/${attempt.cacheTypeV}/${attempt.flashAttention}"
+
+        internal fun prioritizeKnownGoodAttempt(
+            attempts: List<com.binarybears.salk.core.memory.KVCacheLoadAttempt>,
+            knownGoodKey: String?,
+        ): List<com.binarybears.salk.core.memory.KVCacheLoadAttempt> {
+            if (knownGoodKey.isNullOrBlank()) return attempts
+            val match = attempts.firstOrNull { kvAttemptKey(it) == knownGoodKey } ?: return attempts
+            return listOf(match) + attempts.filterNot { it == match }
+        }
 
         internal fun encodeKnowledgeSearchOutcome(
             query: String,

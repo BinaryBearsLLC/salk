@@ -14,8 +14,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
-import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.binarybears.salk.core.protocols.AudioCaptureChunk
 import com.binarybears.salk.core.protocols.AudioPipeline
@@ -28,11 +28,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,12 +42,14 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 /**
- * Full-duplex Android local audio I/O service backed by [AudioRecord] and [AudioTrack].
+ * Local half-duplex Android audio I/O service backed by [AudioRecord] and [AudioTrack].
  *
- * - Captures 16 kHz mono signed 16-bit PCM directly with hardware AEC & noise suppression
- *   when available, emitting normalized RMS signal levels for Salk's solar voice animation.
- * - Streams Float32 PCM playback at dynamic model sample rates with instant barge-in stop,
- *   audio focus handling, and automatic stop on headset disconnect (`ACTION_AUDIO_BECOMING_NOISY`).
+ * - Captures 16 kHz mono signed 16-bit PCM using [MediaRecorder.AudioSource.VOICE_RECOGNITION]
+ *   (falling back to [MediaRecorder.AudioSource.MIC]) so Android never switches into VoIP/earpiece
+ *   routing, emitting normalized RMS signal levels for Salk's solar voice animation.
+ * - Streams Float32 PCM playback over [AudioAttributes.USAGE_MEDIA] / [AudioAttributes.CONTENT_TYPE_SPEECH]
+ *   at dynamic model sample rates so replies always route loudly to the loudspeaker or connected headset
+ *   with instant barge-in stop, audio focus handling, and `ACTION_AUDIO_BECOMING_NOISY` protection.
  */
 class AudioPipelineService(
     context: Context,
@@ -119,31 +123,29 @@ class AudioPipelineService(
             }
             val bufferSize = maxOf(minBuffer * 2, 4096)
 
-            val recorder = try {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    sampleRate,
-                    channelConfig,
-                    audioFormat,
-                    bufferSize,
+            var sourceName = "VOICE_RECOGNITION"
+            var recorder = tryCreateRecorder(
+                audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate = sampleRate,
+                channelConfig = channelConfig,
+                audioFormat = audioFormat,
+                bufferSize = bufferSize,
+            )
+            if (recorder == null) {
+                sourceName = "MIC"
+                recorder = tryCreateRecorder(
+                    audioSource = MediaRecorder.AudioSource.MIC,
+                    sampleRate = sampleRate,
+                    channelConfig = channelConfig,
+                    audioFormat = audioFormat,
+                    bufferSize = bufferSize,
                 )
-            } catch (error: Throwable) {
-                close(SalkRuntimeError.AudioSessionFailed(error.message ?: "Unable to initialize AudioRecord"))
-                return@callbackFlow
             }
 
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                recorder.release()
+            if (recorder == null) {
                 close(SalkRuntimeError.AudioSessionFailed("Microphone hardware could not initialize."))
                 return@callbackFlow
             }
-
-            val aec = if (AcousticEchoCanceler.isAvailable()) {
-                runCatching { AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true } }.getOrNull()
-            } else null
-            val ns = if (NoiseSuppressor.isAvailable()) {
-                runCatching { NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true } }.getOrNull()
-            } else null
 
             activeRecorder = recorder
             val startNano = System.nanoTime()
@@ -151,11 +153,14 @@ class AudioPipelineService(
             val readJob = scope.launch(Dispatchers.IO) {
                 val frameSamples = 1024 // ~64ms at 16 kHz
                 val shortBuf = ShortArray(frameSamples)
+                var totalFrames = 0
                 try {
                     recorder.startRecording()
+                    Log.i(TAG, "AudioRecord started source=$sourceName rate=$sampleRate bufBytes=$bufferSize")
                     while (isActive && recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                         val readCount = recorder.read(shortBuf, 0, shortBuf.size)
                         if (readCount > 0) {
+                            totalFrames += 1
                             val bytes = ByteArray(readCount * 2)
                             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                             var sumSq = 0.0
@@ -170,17 +175,18 @@ class AudioPipelineService(
                             val elapsedSec = (System.nanoTime() - startNano) / 1_000_000_000.0
                             trySend(AudioCaptureChunk(bytes, scaledRms, elapsedSec))
                         } else if (readCount < 0) {
+                            Log.w(TAG, "AudioRecord read returned $readCount")
                             break
                         }
                     }
                 } catch (error: Throwable) {
+                    Log.w(TAG, "AudioRecord read error: ${error.message}")
                     close(SalkRuntimeError.AudioSessionFailed(error.message ?: "Microphone read error"))
                 } finally {
                     runCatching { recorder.stop() }
-                    runCatching { aec?.release() }
-                    runCatching { ns?.release() }
                     runCatching { recorder.release() }
                     if (activeRecorder === recorder) activeRecorder = null
+                    Log.i(TAG, "AudioRecord stopped source=$sourceName frames=$totalFrames")
                 }
             }
             activeCaptureJob = readJob
@@ -200,6 +206,7 @@ class AudioPipelineService(
         job?.cancel()
         withContext(Dispatchers.IO) {
             runCatching { rec?.stop() }
+            withTimeoutOrNull(600L) { job?.join() }
         }
     }
 
@@ -216,11 +223,17 @@ class AudioPipelineService(
     }
 
     override suspend fun waitForPlaybackCompletion() {
+        val startEpoch = playbackEpoch.get()
         val waiter = synchronized(playbackLock) {
             if (pendingChunks <= 0 || speakerMuted.get()) return
             CompletableDeferred<Unit>().also { completionWaiters.add(it) }
         }
         waiter.await()
+        // Allow AudioTrack's internal hardware ring buffer (~180ms) to finish draining so the last
+        // syllable is never clipped or picked up when the microphone reopens in hands-free mode.
+        if (!speakerMuted.get() && playbackEpoch.get() == startEpoch) {
+            delay(180L)
+        }
     }
 
     override suspend fun stopPlaybackImmediately() {
@@ -274,6 +287,7 @@ class AudioPipelineService(
                     continue
                 }
                 try {
+                    preparePlaybackRouting()
                     val track = ensureAudioTrack(item.chunk.sampleRate, item.chunk.channels)
                     if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
                         track.play()
@@ -286,11 +300,18 @@ class AudioPipelineService(
                         if (item.epoch != playbackEpoch.get() || speakerMuted.get()) break
                         val count = minOf(sliceSize, samples.size - offset)
                         val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
-                        if (written <= 0) break
+                        if (written <= 0) {
+                            Log.w(TAG, "AudioTrack write returned $written")
+                            break
+                        }
                         offset += written
                     }
-                } catch (_: Throwable) {
-                    // Track reset or stopped cleanly on interruption
+                    Log.i(
+                        TAG,
+                        "AudioTrack played samples=$offset/${samples.size} rate=${item.chunk.sampleRate} isFinal=${item.chunk.isFinal}",
+                    )
+                } catch (error: Throwable) {
+                    Log.w(TAG, "AudioTrack playback interrupted: ${error.message}")
                 } finally {
                     decrementPending()
                 }
@@ -317,7 +338,7 @@ class AudioPipelineService(
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build(),
                 )
@@ -332,11 +353,41 @@ class AudioPipelineService(
                 .setBufferSizeInBytes(bufferBytes)
                 .build()
 
+            Log.i(TAG, "AudioTrack created rate=$sampleRate channels=$channels usage=MEDIA bufBytes=$bufferBytes state=${track.state}")
             audioTrack = track
             trackSampleRate = sampleRate
             trackChannels = channels
             return track
         }
+    }
+
+    private fun preparePlaybackRouting() {
+        runCatching {
+            if (audioManager.mode != AudioManager.MODE_NORMAL) {
+                audioManager.mode = AudioManager.MODE_NORMAL
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun tryCreateRecorder(
+        audioSource: Int,
+        sampleRate: Int,
+        channelConfig: Int,
+        audioFormat: Int,
+        bufferSize: Int,
+    ): AudioRecord? {
+        val candidate = runCatching {
+            AudioRecord(audioSource, sampleRate, channelConfig, audioFormat, bufferSize)
+        }.getOrNull() ?: return null
+        if (candidate.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { candidate.release() }
+            return null
+        }
+        return candidate
     }
 
     private fun drainQueue() {
@@ -374,7 +425,7 @@ class AudioPipelineService(
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
@@ -414,5 +465,9 @@ class AudioPipelineService(
         if (!noisyReceiverRegistered) return
         noisyReceiverRegistered = false
         runCatching { appContext.unregisterReceiver(noisyReceiver) }
+    }
+
+    companion object {
+        private const val TAG = "SalkAudio"
     }
 }

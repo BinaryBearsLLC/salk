@@ -274,12 +274,14 @@ data class AppPreferences(
     val webSearchMode: WebSearchPermissionMode = WebSearchPermissionMode.ASK,
     /** Remember durable user facts locally across chats, organized into inspectable sections. */
     val enableUserMemory: Boolean = true,
-    /** Preload lightweight Supertonic TTS on app launch so Read Aloud starts immediately. */
+    /** Preload lightweight Supertonic TTS on app launch so Read Aloud and Voice Chat start immediately. */
     val preloadTTSOnLaunch: Boolean = true,
-    /** Preload Parakeet STT on app launch so dictation and voice loop start immediately. */
-    val preloadSTTOnLaunch: Boolean = false,
-    /** Preload the selected Chat LLM on app launch (skipped automatically if available RAM is critical). */
-    val preloadLLMOnLaunch: Boolean = false,
+    /** Preload Parakeet STT on app launch so dictation and Voice Chat start immediately. */
+    val preloadSTTOnLaunch: Boolean = true,
+    /** Preload the selected Chat LLM on app launch (skipped automatically on <8 GB phones or critical RAM). */
+    val preloadLLMOnLaunch: Boolean = true,
+    /** Tracks whether the user explicitly customized startup preload toggles in Settings. */
+    val hasCustomizedStartupPreload: Boolean = false,
     /** Show how fast each answer was written. */
     val showsSpeed: Boolean = false,
     /** Downloads the person asked for that haven't finished yet. They carry on by themselves. */

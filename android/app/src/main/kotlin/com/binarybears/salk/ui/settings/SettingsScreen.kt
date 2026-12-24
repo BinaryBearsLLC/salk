@@ -571,28 +571,34 @@ fun SettingsScreen(
                 SalkCardContainer {
                     ToggleSettingRow(
                         title = "Voice playback (TTS)",
-                        subtitle = "Preload Supertonic (~130 MB RAM) so Read aloud starts immediately",
+                        subtitle = "Preload Supertonic (~130 MB RAM) so Read aloud and Voice chat start immediately",
                         checked = prefs.preloadTTSOnLaunch,
                         onCheckedChange = { checked ->
-                            appViewModel.updatePreferences { it.copy(preloadTTSOnLaunch = checked) }
+                            appViewModel.updatePreferences {
+                                it.copy(preloadTTSOnLaunch = checked, hasCustomizedStartupPreload = true)
+                            }
                         },
                     )
                     SalkHairline()
                     ToggleSettingRow(
                         title = "Speech recognition (STT)",
-                        subtitle = "Preload Parakeet (~310 MB RAM) for instant dictation & voice mode",
+                        subtitle = "Preload Parakeet (~310 MB RAM) for instant dictation & Voice chat",
                         checked = prefs.preloadSTTOnLaunch,
                         onCheckedChange = { checked ->
-                            appViewModel.updatePreferences { it.copy(preloadSTTOnLaunch = checked) }
+                            appViewModel.updatePreferences {
+                                it.copy(preloadSTTOnLaunch = checked, hasCustomizedStartupPreload = true)
+                            }
                         },
                     )
                     SalkHairline()
                     ToggleSettingRow(
                         title = "Chat AI model (LLM)",
-                        subtitle = "Preload ${prefs.resolvedChatModel.friendlyName} (~1.3–3.2 GB RAM) for faster first replies",
+                        subtitle = "Preload ${prefs.resolvedChatModel.friendlyName} on 8 GB+ phones for instant first replies",
                         checked = prefs.preloadLLMOnLaunch,
                         onCheckedChange = { checked ->
-                            appViewModel.updatePreferences { it.copy(preloadLLMOnLaunch = checked) }
+                            appViewModel.updatePreferences {
+                                it.copy(preloadLLMOnLaunch = checked, hasCustomizedStartupPreload = true)
+                            }
                         },
                     )
                 }

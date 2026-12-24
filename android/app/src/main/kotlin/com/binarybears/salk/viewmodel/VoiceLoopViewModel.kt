@@ -243,6 +243,7 @@ class VoiceLoopViewModel(
         }
 
         audioPipeline.setSpeakerMuted(_uiState.value.isSpeakerMuted)
+        android.util.Log.i(TAG, "Starting hands-free voice loop speakerMuted=${_uiState.value.isSpeakerMuted}")
         dispatch(VoiceLoopEvent.Start(VoiceMode.HANDS_FREE_LOOP))
         onDiagnosticsChanged?.invoke()
     }
@@ -371,7 +372,7 @@ class VoiceLoopViewModel(
                 sttRuntime.loadSTTModel(sttModel)
             }
 
-            val session = sttRuntime.startStreamingSession(language = "en", endOfTurnSilenceMs = 2_000)
+            val session = sttRuntime.startStreamingSession(language = "en", endOfTurnSilenceMs = 1_600)
             activeSTTSession = session
 
             sttEventsJob = scope.launch {
@@ -381,12 +382,14 @@ class VoiceLoopViewModel(
                             is STTStreamEvent.SpeechStarted -> Unit
                             is STTStreamEvent.Partial -> dispatch(VoiceLoopEvent.PartialTranscript(event.text))
                             is STTStreamEvent.SpeechEnded -> {
+                                android.util.Log.i(TAG, "STT SpeechEnded in state=${_uiState.value.state.statusTitle}")
                                 if (_uiState.value.state == VoiceLoopState.Listening) {
                                     dispatch(VoiceLoopEvent.EndSpeechDetected)
                                 }
                             }
                             is STTStreamEvent.Final -> {
                                 val trimmed = event.result.text.trim()
+                                android.util.Log.i(TAG, "STT Final transcript chars=${trimmed.length}")
                                 if (trimmed.isEmpty()) {
                                     dispatch(VoiceLoopEvent.EmptyTranscript)
                                 } else {
@@ -398,6 +401,7 @@ class VoiceLoopViewModel(
                 } catch (_: CancellationException) {
                     // Expected on barge-in or stop
                 } catch (error: Throwable) {
+                    android.util.Log.w(TAG, "STT event stream error: ${error.message}")
                     val msg = error.message ?: "Transcription interrupted."
                     _uiState.update { it.copy(errorMessage = msg) }
                     dispatch(VoiceLoopEvent.Fail(msg))
@@ -443,10 +447,14 @@ class VoiceLoopViewModel(
             try {
                 val context = conversationContextProvider()
                 val baseVoicePrompt = ConversationCompactor.systemPrompt(prefs.voiceSystemPrompt, context.memory)
-                val fullVoicePrompt = if (!context.userMemoryPrompt.isNullOrBlank()) {
-                    "$baseVoicePrompt\n\n${context.userMemoryPrompt}"
-                } else {
-                    baseVoicePrompt
+                val fullVoicePrompt = buildString {
+                    append(baseVoicePrompt)
+                    if (!context.userMemoryPrompt.isNullOrBlank()) {
+                        append("\n\n").append(context.userMemoryPrompt)
+                    }
+                    if (!context.knowledgePromptIndex.isNullOrBlank()) {
+                        append("\n\n").append(context.knowledgePromptIndex)
+                    }
                 }
                 val request = LLMGenerationRequest(
                     conversationID = context.conversationID,
@@ -463,33 +471,48 @@ class VoiceLoopViewModel(
 
                 var ttsSession: TTSStreamingSession? = null
                 val canSpeak = !_uiState.value.isSpeakerMuted && downloadRuntime.isInstalled(ttsModel.id)
+                android.util.Log.i(TAG, "Starting voice LLM+TTS turn transcriptChars=${transcript.length} canSpeak=$canSpeak")
                 if (canSpeak) {
                     try {
                         if (ttsRuntime.loadedTTSModelID() != ttsModel.id) {
                             ttsRuntime.loadTTSModel(ttsModel, prefs.selectedVoice)
                         }
+                        // VoiceLoopViewModel chunks clean sentences via SentenceChunker before calling writeText,
+                        // so each writeText payload is synthesized immediately without waiting for extra delimiters.
                         val session = ttsRuntime.startStreamingSession(
                             voice = prefs.selectedVoice,
                             speed = prefs.ttsSpeed,
-                            accumulateSentences = true,
+                            accumulateSentences = false,
                         )
                         ttsSession = session
                         activeTTSSession = session
 
                         ttsPlaybackJob = scope.launch {
                             var receivedAudio = false
+                            var chunkCount = 0
+                            var totalSamples = 0
                             try {
                                 session.audioChunks.collect { chunk ->
                                     if (_uiState.value.isSpeakerMuted) return@collect
                                     if (chunk.samples.isNotEmpty()) {
+                                        chunkCount += 1
+                                        totalSamples += chunk.samples.size
                                         if (!receivedAudio) {
                                             receivedAudio = true
+                                            android.util.Log.i(
+                                                TAG,
+                                                "First TTS audio chunk ready samples=${chunk.samples.size} rate=${chunk.sampleRate}",
+                                            )
                                             dispatch(VoiceLoopEvent.FirstAudioChunkReady)
                                         }
                                         _uiState.update { it.copy(audioLevel = computeRms(chunk.samples)) }
                                         audioPipeline.enqueuePlayback(chunk)
                                     }
                                 }
+                                android.util.Log.i(
+                                    TAG,
+                                    "TTS audio stream finished chunks=$chunkCount totalSamples=$totalSamples",
+                                )
                                 if (receivedAudio && !_uiState.value.isSpeakerMuted) {
                                     audioPipeline.waitForPlaybackCompletion()
                                     if (!_uiState.value.isSpeakerMuted) {
@@ -499,7 +522,8 @@ class VoiceLoopViewModel(
                                 }
                             } catch (_: CancellationException) {
                                 // Barge-in or mute
-                            } catch (_: Throwable) {
+                            } catch (error: Throwable) {
+                                android.util.Log.w(TAG, "TTS playback stream error: ${error.message}")
                                 _uiState.update { it.copy(audioLevel = 0.0) }
                                 if (_uiState.value.state == VoiceLoopState.Speaking) {
                                     dispatch(VoiceLoopEvent.PlaybackCompleted)
@@ -507,7 +531,7 @@ class VoiceLoopViewModel(
                             }
                         }
                     } catch (error: Throwable) {
-                        android.util.Log.w("SalkVoice", "TTS streaming session failed to start: ${error.message}")
+                        android.util.Log.w(TAG, "TTS streaming session failed to start: ${error.message}")
                         ttsSession = null
                     }
                 }
@@ -573,6 +597,8 @@ class VoiceLoopViewModel(
     }
 
     companion object {
+        private const val TAG = "SalkVoice"
+
         private fun computeRms(samples: FloatArray): Double {
             if (samples.isEmpty()) return 0.0
             val step = maxOf(1, samples.size / 128)
