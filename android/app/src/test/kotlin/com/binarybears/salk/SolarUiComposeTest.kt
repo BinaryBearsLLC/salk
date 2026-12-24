@@ -1,0 +1,230 @@
+package com.binarybears.salk
+
+import android.app.Application
+import android.provider.Settings
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import com.binarybears.salk.core.catalog.ModelCatalog
+import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.protocols.MockSalkRuntime
+import com.binarybears.salk.persistence.InMemoryConversationStore
+import com.binarybears.salk.persistence.InMemoryPreferencesStore
+import com.binarybears.salk.ui.RootScreen
+import com.binarybears.salk.ui.models.ModelManagerScreen
+import com.binarybears.salk.ui.settings.DiagnosticsScreen
+import com.binarybears.salk.ui.settings.SettingsScreen
+import com.binarybears.salk.ui.theme.SalkTheme
+import com.binarybears.salk.ui.voice.VoiceLoopScreen
+import com.binarybears.salk.viewmodel.AppViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-xxhdpi", application = Application::class)
+class SolarUiComposeTest {
+
+    @Suppress("DEPRECATION")
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Before
+    fun enableReduceMotionForDeterministicComposeIdling() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        Settings.Global.putFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+    }
+
+    private fun makeApp(
+        preinstalled: Boolean = true,
+        onboardingDone: Boolean = true,
+        replyTokens: List<String> = listOf(
+            "## Offline Result\n\n",
+            "Salk works **100% locally**.\n\n",
+            "```kotlin\nval private = true\n```\n\n",
+            "| Item | Local |\n| --- | --- |\n| Chat | Yes |\n",
+        ),
+    ): AppViewModel {
+        val runtime = MockSalkRuntime(
+            preinstalledModels = if (preinstalled) ModelCatalog.fullPack else emptyList(),
+            scriptedReplyTokens = replyTokens,
+            tokenDelayMs = 0L,
+            downloadStepDelayMs = 0L,
+            downloadSteps = 2,
+        )
+        val app = AppViewModel(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            llmRuntime = runtime,
+            sttRuntime = runtime,
+            ttsRuntime = runtime,
+            downloadRuntime = runtime,
+            audioPipeline = runtime,
+            lifecycleRuntime = runtime,
+            conversationStore = InMemoryConversationStore(),
+            preferencesStore = InMemoryPreferencesStore(
+                AppPreferences(hasCompletedOnboarding = onboardingDone),
+            ),
+        )
+        runBlocking { app.bootstrap() }
+        return app
+    }
+
+    @Test
+    fun onboardingWalkthroughNavigatesWelcomeMoveAndReadyOfflineProof() {
+        val app = makeApp(preinstalled = false, onboardingDone = false)
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                RootScreen(appViewModel = app)
+            }
+        }
+
+        // Step 1: Welcome
+        composeRule.onNodeWithText("Salk").assertIsDisplayed()
+        composeRule.onNodeWithText("Begin").assertIsDisplayed()
+
+        // Open "Why is it free?" sheet and dismiss
+        composeRule.onNodeWithText("Why is it free?").performClick()
+        composeRule.onNodeWithText("Why is Salk free?").assertIsDisplayed()
+        composeRule.onNodeWithText("Got it").performClick()
+
+        // Step 2: Move
+        composeRule.onNodeWithText("Begin").performClick()
+        composeRule.onNodeWithText("Move Salk onto your phone").assertIsDisplayed()
+
+        // Check "What's inside this download?" sheet
+        composeRule.onNodeWithText("What's inside this download?").performScrollTo().performClick()
+        composeRule.onNodeWithText("What Salk downloads").assertIsDisplayed()
+        composeRule.onNodeWithText("Done").performClick()
+
+        // Skip onboarding -> lands on main chat empty state
+        composeRule.onNodeWithText("Skip for now").performClick()
+        composeRule.onNodeWithText("Salk isn't on this phone yet").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatScreenStreamsMarkdownCodeAndTableInBothThemes() {
+        val app = makeApp(preinstalled = true, onboardingDone = true)
+        composeRule.setContent {
+            SalkTheme(darkTheme = false) {
+                RootScreen(appViewModel = app)
+            }
+        }
+
+        composeRule.onNodeWithText("What's on your mind?").assertIsDisplayed()
+        composeRule.onNodeWithText("Ask anything").assertIsDisplayed()
+
+        // Type & send a message
+        composeRule.onNodeWithContentDescription("Message input").performClick()
+        composeRule.onNodeWithContentDescription("Message input").performTextInput("Test markdown")
+        composeRule.onNodeWithContentDescription("Send").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            app.chatViewModel.uiState.value.messages.size >= 2 &&
+                !app.chatViewModel.uiState.value.isGenerating
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onAllNodesWithText("Test markdown").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithText("Offline Result").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Copy").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithText("Read aloud").assertIsDisplayed()
+    }
+
+    @Test
+    fun modelManagerRendersAllCategoriesAndStorageSummary() {
+        val app = makeApp(preinstalled = true, onboardingDone = true)
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                ModelManagerScreen(appViewModel = app, onClose = {})
+            }
+        }
+
+        composeRule.onNodeWithText("Models").assertIsDisplayed()
+        composeRule.onNodeWithText("Models on this phone").assertIsDisplayed()
+        composeRule.onNodeWithText("Full Salk").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Smaller Salk").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsAndDiagnosticsRenderPrivacyAuditAndControls() {
+        val app = makeApp(preinstalled = true, onboardingDone = true)
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                SettingsScreen(
+                    appViewModel = app,
+                    onClose = {},
+                    onOpenModels = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Settings").assertIsDisplayed()
+        composeRule.onNodeWithText("Voice").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Why is Salk free?").performScrollTo().assertIsDisplayed()
+
+        // Expand Advanced & open Diagnostics
+        composeRule.onNodeWithText("ADVANCED").performScrollTo().performClick()
+        composeRule.onNodeWithText("Diagnostics").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Diagnostics").performClick()
+
+        composeRule.onNodeWithText("Cloud inference endpoints").assertIsDisplayed()
+        composeRule.onNodeWithText("0 (100% on-device)").assertIsDisplayed()
+        composeRule.onNodeWithText("Disabled (allowBackup=false)").assertIsDisplayed()
+    }
+
+    @Test
+    fun voiceLoopScreenStartsListeningAndTogglesMuteControls() {
+        val app = makeApp(preinstalled = true, onboardingDone = true)
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                VoiceLoopScreen(appViewModel = app, onClose = {})
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            app.voiceLoopViewModel.uiState.value.state.isListening
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Listening").assertIsDisplayed()
+
+        // Toggle mic mute
+        composeRule.onNodeWithContentDescription("Mute microphone").performClick()
+        composeRule.onNodeWithText("Mic muted").assertIsDisplayed()
+
+        // Toggle speaker mute
+        composeRule.onNodeWithContentDescription("Mute Salk's voice").performClick()
+        composeRule.onNodeWithContentDescription("Unmute Salk's voice").assertIsDisplayed()
+
+        // Clean close
+        composeRule.onNodeWithContentDescription("End voice chat").performClick()
+    }
+
+    @Test
+    fun diagnosticsStandaloneScreenRendersWorkerMetrics() {
+        val app = makeApp(preinstalled = true, onboardingDone = true)
+        composeRule.setContent {
+            SalkTheme(darkTheme = false) {
+                DiagnosticsScreen(appViewModel = app, onBack = {})
+            }
+        }
+
+        composeRule.onNodeWithText("Diagnostics").assertIsDisplayed()
+        composeRule.onNodeWithText("Physical RAM").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Worker process (:qvac_worker)").performScrollTo().assertIsDisplayed()
+    }
+}

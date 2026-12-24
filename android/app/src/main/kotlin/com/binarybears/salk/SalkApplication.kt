@@ -7,7 +7,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -164,13 +163,17 @@ class SalkApplication : Application() {
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = pushCurrentState()
-            override fun onLost(network: Network) = pushCurrentState()
+            override fun onLost(network: Network) {
+                applicationScope.launch {
+                    appViewModel.updateConnectivity(isOffline = true, isOnMobileData = false)
+                }
+            }
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
                 pushCurrentState()
         }
         networkCallback = callback
         runCatching {
-            cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback)
+            cm.registerDefaultNetworkCallback(callback)
         }
     }
 }

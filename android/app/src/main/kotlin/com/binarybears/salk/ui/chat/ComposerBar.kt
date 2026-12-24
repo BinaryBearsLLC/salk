@@ -93,29 +93,31 @@ fun ComposerBar(
                     .border(1.dp, c.hairline, shape)
                     .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
             ) {
-                Box(
+                BasicTextField(
+                    value = draftText,
+                    onValueChange = onDraftChange,
+                    enabled = hasInstalledChatModel,
+                    textStyle = SalkType.body.copy(color = c.inkPrimary),
+                    cursorBrush = SolidColor(c.accent),
+                    maxLines = 6,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(end = 6.dp),
-                ) {
-                    if (draftText.isEmpty()) {
-                        Text(
-                            text = if (hasInstalledChatModel) "Ask anything" else "Download Salk to start chatting",
-                            style = SalkType.body,
-                            color = c.inkTertiary,
-                        )
-                    }
-                    BasicTextField(
-                        value = draftText,
-                        onValueChange = onDraftChange,
-                        enabled = hasInstalledChatModel,
-                        textStyle = SalkType.body.copy(color = c.inkPrimary),
-                        cursorBrush = SolidColor(c.accent),
-                        maxLines = 6,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                        .padding(end = 6.dp)
+                        .semantics { contentDescription = "Message input" },
+                    decorationBox = { innerTextField ->
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            if (draftText.isEmpty()) {
+                                Text(
+                                    text = if (hasInstalledChatModel) "Ask anything" else "Download Salk to start chatting",
+                                    style = SalkType.body,
+                                    color = c.inkTertiary,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                )
 
                 Row(
                     modifier = Modifier

@@ -12,6 +12,8 @@ import androidx.core.content.ContextCompat
 import com.binarybears.salk.ui.RootScreen
 import com.binarybears.salk.ui.theme.SalkTheme
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Single edge-to-edge Activity hosting Salk's Jetpack Compose Solar UI,
@@ -69,9 +71,11 @@ class MainActivity : ComponentActivity() {
         if (alreadyGranted) return true
 
         val deferred = CompletableDeferred<Boolean>()
-        pendingMicPermission?.complete(false)
-        pendingMicPermission = deferred
-        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        withContext(Dispatchers.Main.immediate) {
+            pendingMicPermission?.complete(false)
+            pendingMicPermission = deferred
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
         return deferred.await()
     }
 }

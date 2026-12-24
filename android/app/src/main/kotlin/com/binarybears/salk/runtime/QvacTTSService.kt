@@ -163,18 +163,16 @@ class QvacTTSService(
                 if (frameRate != null && frameRate > 0) {
                     resolvedSampleRate = frameRate
                 }
-                if (frame.buffer.isNotEmpty()) {
-                    for (sample in frame.buffer) {
-                        allSamples.add(normalizeSignedInt16(sample))
+                val pcmBase64 = frame.pcm
+                if (!pcmBase64.isNullOrEmpty()) {
+                    val decoded = runCatching { Base64.decode(pcmBase64, Base64.DEFAULT) }.getOrNull()
+                    if (decoded != null && decoded.isNotEmpty()) {
+                        val chunk = TTSAudioChunk.fromPcmInt16LittleEndian(decoded, resolvedSampleRate)
+                        for (s in chunk.samples) allSamples.add(s)
                     }
-                } else {
-                    val pcmBase64 = frame.pcm
-                    if (!pcmBase64.isNullOrEmpty()) {
-                        val decoded = runCatching { Base64.decode(pcmBase64, Base64.DEFAULT) }.getOrNull()
-                        if (decoded != null && decoded.isNotEmpty()) {
-                            val chunk = TTSAudioChunk.fromPcmInt16LittleEndian(decoded, resolvedSampleRate)
-                            for (s in chunk.samples) allSamples.add(s)
-                        }
+                } else if (frame.buffer.isNotEmpty()) {
+                    for (s in normalizeSignedInt16Doubles(frame.buffer)) {
+                        allSamples.add(s)
                     }
                 }
             }
@@ -236,19 +234,10 @@ class QvacTTSService(
         }
 
         /** Converts signed 16-bit integer PCM values stored as Double (`-32768..32767`) into Float32 `[-1, 1]`. */
-        internal fun normalizeSignedInt16(sample: Double): Float {
-            // Handle both raw Int16-range doubles and already-normalized [-1, 1] values safely.
-            val scaled = if (kotlin.math.abs(sample) > 1.5) sample / 32768.0 else sample
-            return scaled.toFloat().coerceIn(-1f, 1f)
-        }
-
-        internal fun normalizeBuffer(samples: List<Double>): FloatArray {
+        internal fun normalizeSignedInt16Doubles(samples: List<Double>): FloatArray {
             if (samples.isEmpty()) return FloatArray(0)
-            // Detect whether buffer is Int16 range (max abs > 1.5) vs already normalized float
-            val isInt16Range = samples.any { kotlin.math.abs(it) > 1.5 }
             return FloatArray(samples.size) { i ->
-                val v = if (isInt16Range) samples[i] / 32768.0 else samples[i]
-                v.toFloat().coerceIn(-1f, 1f)
+                (samples[i] / 32768.0).toFloat().coerceIn(-1f, 1f)
             }
         }
     }
@@ -279,8 +268,21 @@ private class QvacTTSStreamingSession(
                     }
                     val isFinalFrame = frame.done || (frame.isLast == true)
 
-                    if (frame.buffer.isNotEmpty() || isFinalFrame) {
-                        val normalized = QvacTTSService.normalizeBuffer(frame.buffer)
+                    val pcmBase64 = frame.pcm
+                    if (!pcmBase64.isNullOrEmpty()) {
+                        val decoded = runCatching { Base64.decode(pcmBase64, Base64.DEFAULT) }.getOrNull()
+                        if (decoded != null && decoded.isNotEmpty()) {
+                            chunkOutput.trySend(
+                                TTSAudioChunk.fromPcmInt16LittleEndian(
+                                    pcmData = decoded,
+                                    sampleRate = activeSampleRate,
+                                    channels = 1,
+                                    isFinal = isFinalFrame,
+                                ),
+                            )
+                        }
+                    } else if (frame.buffer.isNotEmpty() || isFinalFrame) {
+                        val normalized = QvacTTSService.normalizeSignedInt16Doubles(frame.buffer)
                         chunkOutput.trySend(
                             TTSAudioChunk(
                                 samples = normalized,
@@ -289,21 +291,6 @@ private class QvacTTSStreamingSession(
                                 isFinal = isFinalFrame,
                             ),
                         )
-                    } else {
-                        val pcmBase64 = frame.pcm
-                        if (!pcmBase64.isNullOrEmpty()) {
-                            val decoded = runCatching { Base64.decode(pcmBase64, Base64.DEFAULT) }.getOrNull()
-                            if (decoded != null && decoded.isNotEmpty()) {
-                                chunkOutput.trySend(
-                                    TTSAudioChunk.fromPcmInt16LittleEndian(
-                                        pcmData = decoded,
-                                        sampleRate = activeSampleRate,
-                                        channels = 1,
-                                        isFinal = isFinalFrame,
-                                    ),
-                                )
-                            }
-                        }
                     }
 
                     if (frame.stopReason == TextToSpeechResponseStopReason.CANCELLED) {
