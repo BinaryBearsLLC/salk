@@ -53,6 +53,7 @@ fun DiagnosticsScreen(
 
     LaunchedEffect(Unit) {
         appViewModel.refreshDiagnostics()
+        appViewModel.refreshKnowledgePacks()
     }
 
     Column(
@@ -80,7 +81,12 @@ fun DiagnosticsScreen(
             SalkIconButton(
                 icon = Icons.Rounded.Refresh,
                 contentDescription = "Refresh diagnostics",
-                onClick = { scope.launch { appViewModel.refreshDiagnostics() } },
+                onClick = {
+                    scope.launch {
+                        appViewModel.refreshDiagnostics()
+                        appViewModel.refreshKnowledgePacks()
+                    }
+                },
             )
         }
         SalkHairline()
@@ -114,6 +120,18 @@ fun DiagnosticsScreen(
                             "On (empty · local SQLite)"
                         } else {
                             "On · $memSections ${if (memSections == 1) "section" else "sections"} ($memItems items)"
+                        },
+                    )
+                    SalkHairline()
+                    val totalPacks = appState.knowledgePacks.size
+                    val activePacks = appState.knowledgePacks.count { it.enabled }
+                    val activePassages = appState.knowledgePacks.filter { it.enabled }.sumOf { it.chunkCount }
+                    DiagnosticRow(
+                        "Knowledge packs",
+                        when {
+                            totalPacks == 0 -> "None installed (local FTS5)"
+                            activePacks == 0 -> "$totalPacks installed · 0 active (offline)"
+                            else -> "$activePacks active · $activePassages ${if (activePassages == 1) "passage" else "passages"} (local FTS5)"
                         },
                     )
                     SalkHairline()

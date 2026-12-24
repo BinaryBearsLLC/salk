@@ -89,9 +89,9 @@ private val TOUR_SLIDES = listOf(
         body = "When a question needs live facts, Salk asks with a compact pop-up: Allow once, Always allow, or Keep offline. Only the query is sent over HTTPS.",
     ),
     TourSlide(
-        overline = "MEMORY & ORGANIZATION",
-        title = "Smart sections & chat tags",
-        body = "Salk organizes lasting details into inspectable sections you can delete anytime in Settings. Long-press any chat in the sidebar to assign a project, color, and icon.",
+        overline = "MEMORY, KNOWLEDGE & TAGS",
+        title = "Personal memory, offline manuals & tags",
+        body = "Salk organizes lasting details into inspectable sections and lets you import offline PDF or text Knowledge packs in Settings. Long-press any chat in the sidebar to assign a project, color, and icon.",
     ),
     TourSlide(
         overline = "SSD CONTEXT & BACKGROUND",

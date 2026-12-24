@@ -1,8 +1,11 @@
 package com.binarybears.salk.viewmodel
 
+import android.net.Uri
 import com.binarybears.salk.core.catalog.ModelCategory
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.KnowledgeChunk
+import com.binarybears.salk.core.domain.KnowledgePack
 import com.binarybears.salk.core.domain.RuntimeDiagnostics
 import com.binarybears.salk.core.domain.SupertonicVoice
 import com.binarybears.salk.core.domain.UserMemoryFormatter
@@ -11,6 +14,7 @@ import com.binarybears.salk.core.memory.MemoryBudgetGuard
 import com.binarybears.salk.core.memory.MemoryPressureLevel
 import com.binarybears.salk.core.memory.MemoryRecoveryAction
 import com.binarybears.salk.core.protocols.AudioPipeline
+import com.binarybears.salk.core.protocols.KnowledgeRuntime
 import com.binarybears.salk.core.protocols.LLMRuntime
 import com.binarybears.salk.core.protocols.ModelDownloadRuntime
 import com.binarybears.salk.core.protocols.RuntimeLifecycle
@@ -52,6 +56,9 @@ data class AppUiState(
     val preferences: AppPreferences,
     val diagnostics: RuntimeDiagnostics,
     val memorySections: List<UserMemorySection> = emptyList(),
+    val knowledgePacks: List<KnowledgePack> = emptyList(),
+    val isImportingKnowledgePack: Boolean = false,
+    val knowledgeImportError: String? = null,
     val startupPreload: StartupPreloadState = StartupPreloadState(),
     val loadingPreviewVoice: SupertonicVoice? = null,
     val playingPreviewVoice: SupertonicVoice? = null,
@@ -85,6 +92,8 @@ class AppViewModel(
     private val backgroundNotifier: BackgroundReplyNotifier? = null,
     physicalMemoryBytes: Long = 8_589_934_592L,
     clipboardCopy: (String) -> Unit = {},
+    private val knowledgeRuntime: KnowledgeRuntime? = null,
+    private val knowledgeUriImporter: (suspend (Uri) -> KnowledgePack)? = null,
 ) {
     private val initialPrefs = preferencesStore.load()
     private val initialProfile = MemoryBudgetGuard.evaluateDeviceMemory(
@@ -122,6 +131,7 @@ class AppViewModel(
         onReplyDelivered = { title, preview -> handleReplyDelivered(title, preview) },
         clipboardCopy = clipboardCopy,
         onStatsUpdated = { refreshDiagnostics() },
+        knowledgeRuntime = knowledgeRuntime,
     )
 
     val modelManagerViewModel: ModelManagerViewModel = ModelManagerViewModel(
@@ -239,6 +249,7 @@ class AppViewModel(
         runCatching { lifecycleRuntime.startIfNeeded() }
         modelManagerViewModel.refresh()
         refreshDiagnostics()
+        refreshKnowledgePacks()
 
         val diag = _uiState.value.diagnostics
         val prefs = _uiState.value.preferences
@@ -579,6 +590,81 @@ class AppViewModel(
     fun deleteAllMemory() {
         conversationStore.deleteAllMemory()
         refreshMemory()
+    }
+
+    suspend fun refreshKnowledgePacks() {
+        val runtime = knowledgeRuntime ?: return
+        val packs = runCatching { runtime.listPacks() }.getOrDefault(emptyList())
+        _uiState.update { it.copy(knowledgePacks = packs) }
+    }
+
+    suspend fun importKnowledgeUri(uri: Uri): KnowledgePack? {
+        val importer = knowledgeUriImporter
+        if (importer == null) {
+            _uiState.update { it.copy(knowledgeImportError = "Document import is unavailable right now.") }
+            return null
+        }
+        _uiState.update { it.copy(isImportingKnowledgePack = true, knowledgeImportError = null) }
+        return try {
+            val pack = importer.invoke(uri)
+            refreshKnowledgePacks()
+            pack
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val message = error.message?.takeIf { it.isNotBlank() } ?: "Couldn't import that manual."
+            _uiState.update { it.copy(knowledgeImportError = message) }
+            null
+        } finally {
+            _uiState.update { it.copy(isImportingKnowledgePack = false) }
+        }
+    }
+
+    suspend fun importKnowledgeText(
+        title: String,
+        rawText: String,
+        sourceType: String = "txt",
+    ): KnowledgePack? {
+        val runtime = knowledgeRuntime
+        if (runtime == null) {
+            _uiState.update { it.copy(knowledgeImportError = "Knowledge packs are unavailable right now.") }
+            return null
+        }
+        _uiState.update { it.copy(isImportingKnowledgePack = true, knowledgeImportError = null) }
+        return try {
+            val pack = runtime.importTextDocument(title = title, rawText = rawText, sourceType = sourceType)
+            refreshKnowledgePacks()
+            pack
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val message = error.message?.takeIf { it.isNotBlank() } ?: "Couldn't import that document."
+            _uiState.update { it.copy(knowledgeImportError = message) }
+            null
+        } finally {
+            _uiState.update { it.copy(isImportingKnowledgePack = false) }
+        }
+    }
+
+    suspend fun setKnowledgePackEnabled(packId: String, enabled: Boolean) {
+        val runtime = knowledgeRuntime ?: return
+        runCatching { runtime.setPackEnabled(packId, enabled) }
+        refreshKnowledgePacks()
+    }
+
+    suspend fun deleteKnowledgePack(packId: String) {
+        val runtime = knowledgeRuntime ?: return
+        runCatching { runtime.deletePack(packId) }
+        refreshKnowledgePacks()
+    }
+
+    suspend fun loadKnowledgeChunks(packId: String): List<KnowledgeChunk> {
+        val runtime = knowledgeRuntime ?: return emptyList()
+        return runCatching { runtime.listChunks(packId) }.getOrDefault(emptyList())
+    }
+
+    fun dismissKnowledgeImportError() {
+        _uiState.update { it.copy(knowledgeImportError = null) }
     }
 
     fun dismissVoiceHint() {

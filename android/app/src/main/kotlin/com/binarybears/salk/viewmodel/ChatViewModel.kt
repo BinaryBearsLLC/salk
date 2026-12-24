@@ -5,6 +5,8 @@ import com.binarybears.salk.core.domain.ChatTagColor
 import com.binarybears.salk.core.domain.ChatTagIcon
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.GenerationStats
+import com.binarybears.salk.core.domain.KnowledgeChunker
+import com.binarybears.salk.core.domain.KnowledgeToolOutcome
 import com.binarybears.salk.core.domain.MessageRole
 import com.binarybears.salk.core.domain.UserMemoryFormatter
 import com.binarybears.salk.core.domain.WebSearchPermissionMode
@@ -14,6 +16,7 @@ import com.binarybears.salk.core.memory.ConversationCompactor
 import com.binarybears.salk.core.memory.ConversationMemory
 import com.binarybears.salk.core.memory.MemoryBudgetGuard
 import com.binarybears.salk.core.protocols.AudioPipeline
+import com.binarybears.salk.core.protocols.KnowledgeRuntime
 import com.binarybears.salk.core.protocols.LLMGenerationRequest
 import com.binarybears.salk.core.protocols.LLMRuntime
 import com.binarybears.salk.core.protocols.LLMStreamEvent
@@ -48,6 +51,7 @@ data class VoiceConversationContext(
     val history: List<ChatTurn>,
     val memory: ConversationMemory = ConversationMemory.full,
     val userMemoryPrompt: String? = null,
+    val knowledgePromptIndex: String? = null,
 )
 
 /** Pending opt-in confirmation shown to the user before Salk queries the internet. */
@@ -155,6 +159,7 @@ class ChatViewModel(
     private val onReplyDelivered: ((conversationTitle: String, replyPreview: String) -> Unit)? = null,
     private val clipboardCopy: (String) -> Unit = {},
     private val onStatsUpdated: (suspend () -> Unit)? = null,
+    private val knowledgeRuntime: KnowledgeRuntime? = null,
 ) {
     private val _uiState = MutableStateFlow(
         ChatUiState(contextBudget = budget(0, preferencesProvider(), resolvedContextTokensProvider())),
@@ -387,11 +392,16 @@ class ChatViewModel(
         } else {
             null
         }
+        val knowledgePromptIndex = knowledgeRuntime?.let { runtime ->
+            val enabledPacks = runCatching { runtime.listPacks().filter { it.enabled } }.getOrDefault(emptyList())
+            KnowledgeChunker.formatPromptIndex(enabledPacks)
+        }
         return VoiceConversationContext(
             conversationID = convo?.id ?: UUID.randomUUID().toString(),
             history = ConversationCompactor.rememberedTurns(latest.messages, latest.memory),
             memory = latest.memory,
             userMemoryPrompt = userMemoryPrompt,
+            knowledgePromptIndex = knowledgePromptIndex,
         )
     }
 
@@ -559,6 +569,26 @@ class ChatViewModel(
             SaveMemoryToolOutcome.Saved(section = saved.section, fact = saved.fact)
         } catch (error: Throwable) {
             SaveMemoryToolOutcome.Failed(error.message ?: "Unable to save memory locally.")
+        }
+    }
+
+    private suspend fun handleKnowledgeSearchToolCall(
+        query: String,
+        packName: String?,
+    ): KnowledgeToolOutcome {
+        val runtime = knowledgeRuntime ?: return KnowledgeToolOutcome.NoPacksEnabled
+        val enabledPacks = runCatching { runtime.listPacks().filter { it.enabled } }.getOrDefault(emptyList())
+        if (enabledPacks.isEmpty()) {
+            return KnowledgeToolOutcome.NoPacksEnabled
+        }
+        _uiState.update { it.copy(activeToolStatus = "Searching knowledge packs…") }
+        return try {
+            val response = runtime.search(query = query, packTitleFilter = packName, maxResults = 5)
+            KnowledgeToolOutcome.Results(response)
+        } catch (error: Throwable) {
+            KnowledgeToolOutcome.Failed(error.message ?: "Knowledge search failed.")
+        } finally {
+            _uiState.update { it.copy(activeToolStatus = null) }
         }
     }
 
@@ -940,6 +970,18 @@ class ChatViewModel(
             val latest = _uiState.value
             val enableWebSearch = prefs.webSearchMode != WebSearchPermissionMode.OFF && webSearchRuntime != null
             val enableUserMemory = prefs.enableUserMemory
+            val runtime = knowledgeRuntime
+            val enabledKnowledgePacks = if (runtime != null) {
+                runCatching { runtime.listPacks().filter { it.enabled } }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            val enableKnowledgeSearch = enabledKnowledgePacks.isNotEmpty()
+            val knowledgePromptIndex = if (enableKnowledgeSearch) {
+                KnowledgeChunker.formatPromptIndex(enabledKnowledgePacks)
+            } else {
+                null
+            }
             val baseSystemPrompt = systemPrompt(conversation, prefs, latest.memory)
             val savedMemoryBlock = if (enableUserMemory) {
                 UserMemoryFormatter.formatForSystemPrompt(store.fetchMemoryItems())
@@ -951,6 +993,13 @@ class ChatViewModel(
                 if (!savedMemoryBlock.isNullOrBlank()) {
                     append("\n\n")
                     append(savedMemoryBlock)
+                }
+                if (!knowledgePromptIndex.isNullOrBlank()) {
+                    append("\n\n")
+                    append(knowledgePromptIndex)
+                    append("\nYou have a strictly local, 100% offline `search_knowledge` tool that searches the user's active Knowledge Packs on this phone (works even in Airplane Mode). ")
+                    append("Whenever the user asks about topics covered by any active Knowledge Pack, call `search_knowledge` with a focused query (and optional `pack` title), ground your answer in the returned excerpts, and cite sources inline as `[Pack · Section]`. ")
+                    append("If no matching excerpt is found, say so clearly instead of guessing.")
                 }
                 if (enableWebSearch) {
                     append("\n\nToday's date is ")
@@ -996,6 +1045,12 @@ class ChatViewModel(
                 enableUserMemory = enableUserMemory,
                 saveMemoryHandler = if (enableUserMemory) {
                     { section, fact -> handleSaveMemoryToolCall(section, fact) }
+                } else {
+                    null
+                },
+                enableKnowledgeSearch = enableKnowledgeSearch,
+                knowledgeSearchHandler = if (enableKnowledgeSearch) {
+                    { query, pack -> handleKnowledgeSearchToolCall(query, pack) }
                 } else {
                     null
                 },

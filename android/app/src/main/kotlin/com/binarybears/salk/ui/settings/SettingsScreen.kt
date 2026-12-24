@@ -87,6 +87,7 @@ fun SettingsScreen(
 
     var showDiagnostics by remember { mutableStateOf(false) }
     var showMemoryInspector by remember { mutableStateOf(false) }
+    var showKnowledgePacks by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
     var showWebSearchPicker by remember { mutableStateOf(false) }
     var showPreloadPicker by remember { mutableStateOf(false) }
@@ -96,6 +97,10 @@ fun SettingsScreen(
     var showAdvanced by remember { mutableStateOf(false) }
     var confirmDeleteChats by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
+
+    LaunchedEffect(Unit) {
+        appViewModel.refreshKnowledgePacks()
+    }
 
     LaunchedEffect(showAdvanced) {
         if (showAdvanced) {
@@ -117,6 +122,15 @@ fun SettingsScreen(
         MemoryInspectorScreen(
             appViewModel = appViewModel,
             onBack = { showMemoryInspector = false },
+            modifier = modifier,
+        )
+        return
+    }
+
+    if (showKnowledgePacks) {
+        KnowledgePacksScreen(
+            appViewModel = appViewModel,
+            onBack = { showKnowledgePacks = false },
             modifier = modifier,
         )
         return
@@ -225,6 +239,22 @@ fun SettingsScreen(
                         title = "Inspect memory",
                         subtitle = memorySummary,
                         onClick = { showMemoryInspector = true },
+                    )
+                    SalkHairline()
+                    val activePacks = appState.knowledgePacks.filter { it.enabled }
+                    val activePassages = activePacks.sumOf { it.chunkCount }
+                    val knowledgeSummary = when {
+                        appState.knowledgePacks.isEmpty() -> "Import PDF/text manuals offline"
+                        activePacks.isEmpty() -> "${appState.knowledgePacks.size} installed · None active"
+                        else -> "${activePacks.size} active · $activePassages ${if (activePassages == 1) "passage" else "passages"}"
+                    }
+                    NavigationSettingRow(
+                        title = "Knowledge packs",
+                        subtitle = knowledgeSummary,
+                        onClick = {
+                            haptics.tap()
+                            showKnowledgePacks = true
+                        },
                     )
                     SalkHairline()
                     val preloadSummary = buildList {

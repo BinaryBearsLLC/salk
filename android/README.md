@@ -11,12 +11,12 @@
 
 ## Architecture
 
-- `salk-core/` — Pure Kotlin JVM domain module (model catalog pinned to QVAC `0.28.0`, KV-cache fallback policy, RAM/disk budget guard, auto-compaction, download state machine, streaming Markdown parser, 4×4 Bayer `DitheredSun` math, voice sentence chunker & voice loop state machine, runtime protocols + `MockSalkRuntime`).
+- `salk-core/` — Pure Kotlin JVM domain module (model catalog pinned to QVAC `0.28.0`, KV-cache fallback policy, RAM/disk budget guard, auto-compaction, download state machine, streaming Markdown parser, 4×4 Bayer `DitheredSun` math, voice sentence chunker & voice loop state machine, offline Knowledge Pack chunking & prompt indexing, runtime protocols + `MockSalkRuntime`).
 - `app/` — Android application:
-  - `persistence/` — Strictly local SQLite (`salk_local.db`, WAL mode, `allowBackup="false"`, excluded from cloud & device transfer) + local `SharedPreferences`.
-  - `runtime/` — `QvacRuntimeManager` hosting QVAC's isolated `:qvac_worker` process (`AndroidServiceTransport`), `QvacModelStore` (disk-truth reconciliation + stall watchdog), `QvacLLMService` (OpenCL/CPU auto-selection, RAM-aware `Auto` context window + saturation fallback ladder, disk-assisted memory mode, and opt-in `web_search` tool orchestration), `WebSearchService` (privacy-first, zero-API-key HTTPS search with persistent `Ask / Always allow / Off` permission policy), `QvacSTTService` (Parakeet 250M single-shot & breath-tolerant streaming VAD), `QvacTTSService` (Supertonic 3 Q8/Q4), and `AudioPipelineService` (`AudioRecord` AEC/NS + low-latency `AudioTrack` barge-in).
+  - `persistence/` — Strictly local SQLite (`salk_local.db` for chats & personal memory + `salk_knowledge.db` with FTS5 BM25 full-text search for Knowledge Packs; WAL mode, `allowBackup="false"`, excluded from cloud & device transfer) + local `SharedPreferences`.
+  - `runtime/` — `QvacRuntimeManager` hosting QVAC's isolated `:qvac_worker` process (`AndroidServiceTransport`), `QvacModelStore` (disk-truth reconciliation + stall watchdog), `QvacLLMService` (OpenCL/CPU auto-selection, RAM-aware `Auto` context window + saturation fallback ladder, disk-assisted memory mode, and tool orchestration for offline `search_knowledge`, local `remember_fact`, and opt-in `web_search`), `DocumentImporter` & `KnowledgeService` (100% offline PDF/MD/TXT/JSON extraction via `pdfbox-android` + FTS5 indexing), `WebSearchService` (privacy-first, zero-API-key HTTPS search with persistent `Ask / Always allow / Off` permission policy), `QvacSTTService` (Parakeet 250M single-shot & breath-tolerant streaming VAD), `QvacTTSService` (Supertonic 3 Q8/Q4), and `AudioPipelineService` (`AudioRecord` AEC/NS + low-latency `AudioTrack` barge-in).
   - `viewmodel/` — Pure Kotlin `StateFlow` ViewModels (`AppViewModel`, `ChatViewModel`, `ModelManagerViewModel`, `VoiceLoopViewModel`).
-  - `ui/` — Jetpack Compose Solar UI (Obsidian dark / Bone light palette, 24 fps `SunView`, 4-step Solar Onboarding with Airplane Mode proof, Streaming Chat with `<think>` reasoning & Read Aloud, Hands-Free Voice Loop, Model Manager, Sidebar, Settings & Diagnostics).
+  - `ui/` — Jetpack Compose Solar UI (Obsidian dark / Bone light palette, 24 fps `SunView`, 4-step Solar Onboarding with Airplane Mode proof, Feature Tour, Streaming Chat with `<think>` reasoning & Read Aloud, Hands-Free Voice Loop, Model Manager, Sidebar, Settings, Memory Inspector, Knowledge Packs & Diagnostics).
 
 ## Quick Start & USB Device Testing
 
@@ -63,7 +63,8 @@ adb logcat -v time | grep -iE "salk|qvac|bare|llama|opencl|vulkan|AndroidRuntime
 - **Voice & Dictation**: Test Push-to-Talk microphone dictation and the full-screen Hands-Free Voice Loop (including tapping the sun for instant barge-in and toggling speaker/mic mute).
 - **Opt-In Live Web Search**: Ask a real-time question while online to trigger the `web_search` confirmation pop-up (*Allow once*, *Always allow*, or *Keep offline*), verify persistent mode control in *Settings → Live web search*, and verify zero network requests when offline or set to *Off*.
 - **Local Personal Memory**: Ask Salk to remember personal preferences or projects, verify the strictly local `remember_fact` tool saves them into sections without network access, open *Settings → Inspect memory* to verify section/item deletion, and confirm recall in a new chat.
-- **Diagnostics & Privacy**: Open *Settings → Advanced → Diagnostics* to confirm `:qvac_worker` status, active LLM backend (OpenCL/CPU), KV cache format, RAM profile, Disk-assisted status, Live web search mode, and decode speed (`tok/s`).
+- **Local Knowledge Packs**: Open *Settings → Knowledge packs*, import a local `.pdf`, `.md`, or `.txt` manual offline, inspect its digested sections, toggle it on/off, and ask a question in Airplane Mode to verify Qwen 3.5 calls `search_knowledge` locally and cites `[Pack · Section]`.
+- **Diagnostics & Privacy**: Open *Settings → Advanced → Diagnostics* to confirm `:qvac_worker` status, active LLM backend (OpenCL/CPU), KV cache format, RAM profile, Disk-assisted status, Live web search mode, Knowledge packs status, and decode speed (`tok/s`).
 
 ## Cross-Platform Parity
 

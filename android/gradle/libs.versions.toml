@@ -4,6 +4,7 @@ kotlin = "2.4.20"
 coroutines = "1.11.0"
 serialization = "1.11.0"
 qvac = "0.28.0"
+pdfboxAndroid = "2.0.27.0"
 composeBom = "2026.04.01"
 activityCompose = "1.12.4"
 lifecycle = "2.10.0"
@@ -16,6 +17,7 @@ androidxTestExtJunit = "1.2.1"
 
 [libraries]
 qvac-sdk-android = { module = "io.tether:qvac-sdk-android", version.ref = "qvac" }
+pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfboxAndroid" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }

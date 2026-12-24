@@ -75,6 +75,8 @@ class SalkApplication : Application() {
             audioPipeline = container.audio,
             lifecycleRuntime = container.lifecycle,
             webSearchRuntime = container.webSearch,
+            knowledgeRuntime = container.knowledge,
+            knowledgeUriImporter = { uri -> container.knowledgeService.importUri(uri) },
             conversationStore = conversationStore,
             preferencesStore = preferencesStore,
             backgroundNotifier = backgroundNotifier,

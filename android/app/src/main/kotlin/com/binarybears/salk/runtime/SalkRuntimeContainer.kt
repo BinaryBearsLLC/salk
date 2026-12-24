@@ -8,12 +8,14 @@ import com.binarybears.salk.core.memory.MemoryBudgetGuard
 import com.binarybears.salk.core.memory.MemoryPressureLevel
 import com.binarybears.salk.core.memory.MemoryRecoveryAction
 import com.binarybears.salk.core.protocols.AudioPipeline
+import com.binarybears.salk.core.protocols.KnowledgeRuntime
 import com.binarybears.salk.core.protocols.LLMRuntime
 import com.binarybears.salk.core.protocols.ModelDownloadRuntime
 import com.binarybears.salk.core.protocols.RuntimeLifecycle
 import com.binarybears.salk.core.protocols.STTRuntime
 import com.binarybears.salk.core.protocols.TTSRuntime
 import com.binarybears.salk.core.protocols.WebSearchRuntime
+import com.binarybears.salk.persistence.SqliteKnowledgeStore
 import java.io.File
 
 /**
@@ -40,6 +42,12 @@ class SalkRuntimeContainer(
     val ttsService = QvacTTSService(runtimeManager, modelStore)
     val audioPipeline = AudioPipelineService(context.applicationContext, microphonePermissionRequester)
     val webSearchService = WebSearchService()
+    val knowledgeStore = SqliteKnowledgeStore(context.applicationContext)
+    val documentImporter = DocumentImporter(context.applicationContext)
+    val knowledgeService = KnowledgeService(
+        store = knowledgeStore,
+        documentImporter = documentImporter,
+    )
 
     val llm: LLMRuntime get() = llmService
     val stt: STTRuntime get() = sttService
@@ -47,6 +55,7 @@ class SalkRuntimeContainer(
     val downloads: ModelDownloadRuntime get() = modelStore
     val audio: AudioPipeline get() = audioPipeline
     val webSearch: WebSearchRuntime get() = webSearchService
+    val knowledge: KnowledgeRuntime get() = knowledgeService
     val lifecycle: RuntimeLifecycle get() = this
 
     init {
@@ -101,6 +110,7 @@ class SalkRuntimeContainer(
         sttService.unloadSTTModel()
         ttsService.unloadTTSModel()
         audioPipeline.deactivateSession()
+        runCatching { knowledgeStore.close() }
         runtimeManager.close()
     }
 

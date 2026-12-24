@@ -61,6 +61,7 @@ android {
 dependencies {
     implementation(project(":salk-core"))
     implementation(libs.qvac.sdk.android)
+    implementation(libs.pdfbox.android)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

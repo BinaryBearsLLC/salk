@@ -5,6 +5,10 @@ import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.GenerationStats
+import com.binarybears.salk.core.domain.KnowledgeChunk
+import com.binarybears.salk.core.domain.KnowledgePack
+import com.binarybears.salk.core.domain.KnowledgeSearchResponse
+import com.binarybears.salk.core.domain.KnowledgeToolOutcome
 import com.binarybears.salk.core.domain.RuntimeDiagnostics
 import com.binarybears.salk.core.domain.SupertonicVoice
 import com.binarybears.salk.core.memory.ContextWindowPreset
@@ -144,6 +148,25 @@ interface WebSearchRuntime {
     suspend fun search(query: String, maxResults: Int = 5): WebSearchResponse
 }
 
+/** Local offline Knowledge Packs runtime (PDF/MD/TXT ingestion + full-text search). */
+interface KnowledgeRuntime {
+    suspend fun listPacks(): List<KnowledgePack>
+    suspend fun listChunks(packId: String): List<KnowledgeChunk>
+    suspend fun importTextDocument(
+        title: String,
+        rawText: String,
+        sourceType: String = "txt",
+        description: String = "",
+    ): KnowledgePack
+    suspend fun setPackEnabled(packId: String, enabled: Boolean)
+    suspend fun deletePack(packId: String)
+    suspend fun search(
+        query: String,
+        packTitleFilter: String? = null,
+        maxResults: Int = 5,
+    ): KnowledgeSearchResponse
+}
+
 sealed class SaveMemoryToolOutcome {
     data class Saved(val section: String, val fact: String) : SaveMemoryToolOutcome()
     data object Disabled : SaveMemoryToolOutcome()
@@ -165,6 +188,8 @@ data class LLMGenerationRequest(
     val webSearchHandler: (suspend (query: String) -> WebSearchToolOutcome)? = null,
     val enableUserMemory: Boolean = false,
     val saveMemoryHandler: (suspend (section: String, fact: String) -> SaveMemoryToolOutcome)? = null,
+    val enableKnowledgeSearch: Boolean = false,
+    val knowledgeSearchHandler: (suspend (query: String, packName: String?) -> KnowledgeToolOutcome)? = null,
 )
 
 sealed class LLMStreamEvent {
@@ -490,6 +515,7 @@ class MockSalkRuntime(
     var simulateTurboQuantFallback: Boolean = true,
     var scriptedWebSearchQuery: String? = null,
     var scriptedMemorySave: Pair<String, String>? = null,
+    var scriptedKnowledgeQuery: Pair<String, String?>? = null,
     var simulatedFailureError: SalkRuntimeError? = null,
 ) : LLMRuntime, STTRuntime, TTSRuntime, ModelDownloadRuntime, AudioPipeline, RuntimeLifecycle {
 
@@ -518,6 +544,7 @@ class MockSalkRuntime(
     val completionRequests: MutableList<LLMGenerationRequest> = mutableListOf()
     val webSearchOutcomes: MutableList<WebSearchToolOutcome> = mutableListOf()
     val savedMemoryOutcomes: MutableList<SaveMemoryToolOutcome> = mutableListOf()
+    val knowledgeSearchOutcomes: MutableList<KnowledgeToolOutcome> = mutableListOf()
     val clearedConversationKVCaches: MutableList<String> = mutableListOf()
     var autoKVCacheClearCount: Int = 0
         private set
@@ -729,6 +756,14 @@ class MockSalkRuntime(
             emit(LLMStreamEvent.ToolStatus("Saving to memory…"))
             val outcome = request.saveMemoryHandler.invoke(scriptedMem.first, scriptedMem.second)
             mutex.withLock { savedMemoryOutcomes.add(outcome) }
+            emit(LLMStreamEvent.ToolStatus(null))
+        }
+
+        val scriptedKnowledge = scriptedKnowledgeQuery
+        if (request.enableKnowledgeSearch && request.knowledgeSearchHandler != null && scriptedKnowledge != null) {
+            emit(LLMStreamEvent.ToolStatus("Searching knowledge packs…"))
+            val outcome = request.knowledgeSearchHandler.invoke(scriptedKnowledge.first, scriptedKnowledge.second)
+            mutex.withLock { knowledgeSearchOutcomes.add(outcome) }
             emit(LLMStreamEvent.ToolStatus(null))
         }
 

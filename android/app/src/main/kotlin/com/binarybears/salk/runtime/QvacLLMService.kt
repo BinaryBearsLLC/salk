@@ -5,6 +5,7 @@ import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.GenerationStats
+import com.binarybears.salk.core.domain.KnowledgeToolOutcome
 import com.binarybears.salk.core.domain.MessageRole
 import com.binarybears.salk.core.memory.ContextWindowPreset
 import com.binarybears.salk.core.memory.KVCachePolicy
@@ -477,7 +478,8 @@ class QvacLLMService(
 
             val useWebSearchTool = request.enableWebSearch && request.webSearchHandler != null
             val useMemoryTool = request.enableUserMemory && request.saveMemoryHandler != null
-            val useAnyTool = useWebSearchTool || useMemoryTool
+            val useKnowledgeTool = request.enableKnowledgeSearch && request.knowledgeSearchHandler != null
+            val useAnyTool = useWebSearchTool || useMemoryTool || useKnowledgeTool
             val toolDialect = if (useAnyTool && request.modelID.startsWith("QWEN3_5", ignoreCase = true)) {
                 "qwen35"
             } else {
@@ -565,6 +567,44 @@ class QvacLLMService(
                             ),
                         )
                     }
+                    if (useKnowledgeTool) {
+                        val knowledgeHandler = request.knowledgeSearchHandler!!
+                        add(
+                            QvacTool(
+                                name = SEARCH_KNOWLEDGE_TOOL_NAME,
+                                description = "Search the user's strictly local offline Knowledge Packs (imported PDF, Markdown, and text manuals) " +
+                                    "for relevant passages. Works 100% offline with zero network calls. " +
+                                    "Call this whenever the user asks about topics covered in their active Knowledge Packs.",
+                                parameters = mapOf(
+                                    "query" to QvacToolParameter(
+                                        type = QvacToolParameterType.STRING,
+                                        description = "Concise search query describing the topic, procedure, plant, or fact to look up",
+                                    ),
+                                    "pack" to QvacToolParameter(
+                                        type = QvacToolParameterType.STRING,
+                                        description = "Optional Knowledge Pack title to narrow the search to a specific manual",
+                                    ),
+                                ),
+                                required = setOf("query"),
+                                handler = { args ->
+                                    val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                    val pack = args["pack"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                                    if (query.isEmpty()) {
+                                        send(LLMStreamEvent.ToolStatus(null))
+                                        buildJsonObject {
+                                            put("status", "error")
+                                            put("error", "Search query must not be empty.")
+                                        }
+                                    } else {
+                                        Log.i(TAG, "Model requested search_knowledge tool call")
+                                        val outcome = knowledgeHandler(query, pack)
+                                        send(LLMStreamEvent.ToolStatus(null))
+                                        encodeKnowledgeSearchOutcome(query, outcome)
+                                    }
+                                },
+                            ),
+                        )
+                    }
                 }
                 client.completion.orchestrate(
                     modelId = runtimeModelID,
@@ -610,6 +650,7 @@ class QvacLLMService(
                             when (event.call.name) {
                                 WEB_SEARCH_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Requesting web search…"))
                                 REMEMBER_FACT_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Saving to memory…"))
+                                SEARCH_KNOWLEDGE_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Searching knowledge packs…"))
                             }
                         }
                         is QvacCompletionEvent.Stats -> {
@@ -752,6 +793,52 @@ class QvacLLMService(
         private const val TAG = "SalkLLM"
         internal const val WEB_SEARCH_TOOL_NAME = "web_search"
         internal const val REMEMBER_FACT_TOOL_NAME = "remember_fact"
+        internal const val SEARCH_KNOWLEDGE_TOOL_NAME = "search_knowledge"
+
+        internal fun encodeKnowledgeSearchOutcome(
+            query: String,
+            outcome: KnowledgeToolOutcome,
+        ) = when (outcome) {
+            is KnowledgeToolOutcome.Results -> buildJsonObject {
+                val hits = outcome.response.hits
+                put("status", if (hits.isNotEmpty()) "ok" else "no_matches")
+                put("query", outcome.response.query.ifEmpty { query })
+                put(
+                    "instruction",
+                    if (hits.isNotEmpty()) {
+                        "Ground your answer in these local manual excerpts and cite [Pack · Section]. " +
+                            "For medical, first-aid, or plant foraging topics, include a brief safety caution and note this is reference material only."
+                    } else {
+                        "No matching passages were found in the active Knowledge Packs. State this clearly without inventing details from the manual."
+                    },
+                )
+                putJsonArray("results") {
+                    for (hit in hits) {
+                        add(
+                            buildJsonObject {
+                                put("pack", hit.packTitle)
+                                put("section", hit.sectionHeading.ifEmpty { "General" })
+                                if (hit.pageNumber != null) {
+                                    put("page", hit.pageNumber)
+                                }
+                                put("excerpt", hit.excerpt)
+                            },
+                        )
+                    }
+                }
+            }
+            is KnowledgeToolOutcome.NoPacksEnabled -> buildJsonObject {
+                put("status", "no_packs_enabled")
+                put(
+                    "message",
+                    "No offline Knowledge Packs are currently enabled. Let the user know they can import or enable manuals in Settings > Knowledge packs.",
+                )
+            }
+            is KnowledgeToolOutcome.Failed -> buildJsonObject {
+                put("status", "error")
+                put("error", outcome.reason)
+            }
+        }
 
         internal fun encodeSaveMemoryOutcome(outcome: SaveMemoryToolOutcome) = buildJsonObject {
             when (outcome) {
