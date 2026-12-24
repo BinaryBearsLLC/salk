@@ -4,7 +4,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -70,6 +75,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     appViewModel: AppViewModel,
@@ -345,12 +351,15 @@ fun SettingsScreen(
                         )
                         SalkHairline()
                         val effectivePreset = appViewModel.resolvedContextWindowPreset(prefs, appState.diagnostics)
-                        val contextSubtitle = if (prefs.contextWindowAuto) {
-                            val modeTag = if (prefs.diskAssistedContext) "RAM + SSD" else "RAM"
-                            "Auto · ${effectivePreset.displayName} (adapts to $modeTag)"
-                        } else {
-                            val modeTag = if (prefs.diskAssistedContext) "SSD-assisted" else "RAM fallback"
-                            "${prefs.contextWindow.displayName} · Manual ($modeTag)"
+                        val contextSubtitle = when {
+                            prefs.contextWindowAuto && !prefs.diskAssistedContext ->
+                                "Auto Fast · ${effectivePreset.displayName} (RAM · max speed)"
+                            prefs.contextWindowAuto && prefs.diskAssistedContext ->
+                                "Auto Extended · ${effectivePreset.displayName} (SSD · slower tok/s)"
+                            prefs.diskAssistedContext ->
+                                "${prefs.contextWindow.displayName} · Manual (SSD · slower)"
+                            else ->
+                                "${prefs.contextWindow.displayName} · Manual (RAM)"
                         }
                         NavigationSettingRow(
                             title = "Context window",
@@ -361,7 +370,7 @@ fun SettingsScreen(
                         val freeDiskLabel = appState.diagnostics.memoryProfile.formattedFreeDisk
                         ToggleSettingRow(
                             title = "Disk-assisted context (SSD)",
-                            subtitle = "Uses mmap & up to 1 GB of your $freeDiskLabel free storage to unlock longer contexts (16K–64K; slightly slower)",
+                            subtitle = "Uses mmap & flash storage ($freeDiskLabel free) to unlock 16K–64K contexts. Trades some tok/s speed for longer chats.",
                             checked = prefs.diskAssistedContext,
                             onCheckedChange = { checked ->
                                 appViewModel.updatePreferences { it.copy(diskAssistedContext = checked) }
@@ -645,12 +654,16 @@ fun SettingsScreen(
         val memProfile = appState.diagnostics.memoryProfile
         val safePresets = ContextWindowPreset.safePresets(
             physicalMemoryBytes = memProfile.physicalMemoryBytes,
-            allowDiskExtension = prefs.diskAssistedContext,
+            allowDiskExtension = true,
             freeDiskSpaceBytes = memProfile.freeDiskSpaceBytes,
         )
         val ramOnlyMax = ContextWindowPreset.maximumSafe(memProfile.physicalMemoryBytes).tokenCount
-        val autoPreset = appViewModel.resolvedContextWindowPreset(
-            prefs.copy(contextWindowAuto = true),
+        val autoFastPreset = appViewModel.resolvedContextWindowPreset(
+            prefs.copy(contextWindowAuto = true, diskAssistedContext = false),
+            appState.diagnostics,
+        )
+        val autoExtendedPreset = appViewModel.resolvedContextWindowPreset(
+            prefs.copy(contextWindowAuto = true, diskAssistedContext = true),
             appState.diagnostics,
         )
         SalkSheet(onDismissRequest = { showContextPicker = false }, title = "Context window") {
@@ -659,13 +672,18 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-                // Auto (RAM + optional SSD-aware) option
+                // 1. Auto Fast (RAM) — Recommended
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
+                            haptics.tick()
                             appViewModel.updatePreferences {
-                                it.copy(contextWindowAuto = true, contextWindow = autoPreset)
+                                it.copy(
+                                    contextWindowAuto = true,
+                                    diskAssistedContext = false,
+                                    contextWindow = autoFastPreset,
+                                )
                             }
                             showContextPicker = false
                         }
@@ -674,22 +692,42 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Auto Fast (RAM)",
+                                style = SalkType.bodyMedium,
+                                color = c.inkPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(c.accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "Recommended",
+                                    style = SalkType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.accent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Auto (${autoPreset.displayName} now)",
-                            style = SalkType.bodyMedium,
-                            color = c.inkPrimary,
-                        )
-                        Text(
-                            text = if (prefs.diskAssistedContext) {
-                                "Adapts to available RAM + SSD storage (${memProfile.formattedFreeDisk} free) with automatic step-down"
-                            } else {
-                                "Measures available RAM automatically and steps down if memory gets tight"
-                            },
+                            text = "Maximum tok/s speed · Adapts within fast RAM (${autoFastPreset.displayName} now)",
                             style = SalkType.caption,
                             color = c.inkSecondary,
                         )
                     }
-                    if (prefs.contextWindowAuto) {
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (prefs.contextWindowAuto && !prefs.diskAssistedContext) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = "Selected",
@@ -699,6 +737,58 @@ fun SettingsScreen(
                     }
                 }
                 SalkHairline()
+
+                // 2. Auto Extended (SSD)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.tick()
+                            appViewModel.updatePreferences {
+                                it.copy(
+                                    contextWindowAuto = true,
+                                    diskAssistedContext = true,
+                                    contextWindow = autoExtendedPreset,
+                                )
+                            }
+                            showContextPicker = false
+                        }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto Extended (SSD)",
+                            style = SalkType.bodyMedium,
+                            color = c.inkPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Longer context (16K–64K, ${autoExtendedPreset.displayName} now) using SSD storage (${memProfile.formattedFreeDisk} free) · Penalizes tok/s speed",
+                            style = SalkType.caption,
+                            color = c.inkSecondary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (prefs.contextWindowAuto && prefs.diskAssistedContext) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                SalkHairline()
+
+                // 3. Manual Presets
+                Text(
+                    text = "MANUAL PRESETS",
+                    style = SalkType.overline,
+                    color = c.inkTertiary,
+                    modifier = Modifier.padding(top = 14.dp, bottom = 4.dp),
+                )
                 safePresets.forEachIndexed { idx, preset ->
                     val selected = !prefs.contextWindowAuto && prefs.contextWindow == preset
                     val usesSsdExtension = preset.tokenCount > ramOnlyMax
@@ -706,8 +796,13 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
+                                haptics.tick()
                                 appViewModel.updatePreferences {
-                                    it.copy(contextWindowAuto = false, contextWindow = preset)
+                                    it.copy(
+                                        contextWindowAuto = false,
+                                        contextWindow = preset,
+                                        diskAssistedContext = usesSsdExtension,
+                                    )
                                 }
                                 showContextPicker = false
                             }
@@ -716,13 +811,47 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = preset.displayName,
+                                    style = SalkType.bodyMedium,
+                                    color = c.inkPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                if (usesSsdExtension) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(c.surfaceSecondary)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = "SSD · slower",
+                                            style = SalkType.caption.copy(fontWeight = FontWeight.Medium),
+                                            color = c.inkSecondary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (usesSsdExtension) "${preset.displayName} · SSD assist" else preset.displayName,
-                                style = SalkType.bodyMedium,
-                                color = c.inkPrimary,
+                                text = if (usesSsdExtension) {
+                                    "${preset.subtitle} · Uses SSD (trades speed for length)"
+                                } else {
+                                    "${preset.subtitle} · Fast RAM"
+                                },
+                                style = SalkType.caption,
+                                color = c.inkSecondary,
                             )
-                            Text(text = preset.subtitle, style = SalkType.caption, color = c.inkSecondary)
                         }
+                        Spacer(modifier = Modifier.width(12.dp))
                         if (selected) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,

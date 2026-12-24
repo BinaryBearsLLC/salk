@@ -372,7 +372,7 @@ class VoiceLoopViewModel(
                 sttRuntime.loadSTTModel(sttModel)
             }
 
-            val session = sttRuntime.startStreamingSession(language = "en", endOfTurnSilenceMs = 1_600)
+            val session = sttRuntime.startStreamingSession(language = "en", endOfTurnSilenceMs = 1_150)
             activeSTTSession = session
 
             sttEventsJob = scope.launch {
@@ -471,14 +471,17 @@ class VoiceLoopViewModel(
 
                 var ttsSession: TTSStreamingSession? = null
                 val canSpeak = !_uiState.value.isSpeakerMuted && downloadRuntime.isInstalled(ttsModel.id)
+                val turnStartNano = System.nanoTime()
+                var firstTokenNano = 0L
+                var dispatchedFirstClause = false
                 android.util.Log.i(TAG, "Starting voice LLM+TTS turn transcriptChars=${transcript.length} canSpeak=$canSpeak")
                 if (canSpeak) {
                     try {
                         if (ttsRuntime.loadedTTSModelID() != ttsModel.id) {
                             ttsRuntime.loadTTSModel(ttsModel, prefs.selectedVoice)
                         }
-                        // VoiceLoopViewModel chunks clean sentences via SentenceChunker before calling writeText,
-                        // so each writeText payload is synthesized immediately without waiting for extra delimiters.
+                        // VoiceLoopViewModel chunks clean sentences via SentenceChunker(fastFirstClause = true)
+                        // before calling writeText, so each payload synthesizes immediately while LLM streams.
                         val session = ttsRuntime.startStreamingSession(
                             voice = prefs.selectedVoice,
                             speed = prefs.ttsSpeed,
@@ -499,9 +502,16 @@ class VoiceLoopViewModel(
                                         totalSamples += chunk.samples.size
                                         if (!receivedAudio) {
                                             receivedAudio = true
+                                            val nowNano = System.nanoTime()
+                                            val firstTokenToFirstAudioMs = if (firstTokenNano > 0L) {
+                                                (nowNano - firstTokenNano) / 1_000_000L
+                                            } else {
+                                                -1L
+                                            }
+                                            val turnToFirstAudioMs = (nowNano - turnStartNano) / 1_000_000L
                                             android.util.Log.i(
                                                 TAG,
-                                                "First TTS audio chunk ready samples=${chunk.samples.size} rate=${chunk.sampleRate}",
+                                                "First TTS audio chunk ready samples=${chunk.samples.size} rate=${chunk.sampleRate} firstTokenToFirstAudioMs=$firstTokenToFirstAudioMs turnToFirstAudioMs=$turnToFirstAudioMs",
                                             )
                                             dispatch(VoiceLoopEvent.FirstAudioChunkReady)
                                         }
@@ -536,7 +546,7 @@ class VoiceLoopViewModel(
                     }
                 }
 
-                val chunker = SentenceChunker(cleanMarkdownForSpeech = true)
+                val chunker = SentenceChunker(cleanMarkdownForSpeech = true, fastFirstClause = true)
                 val fullReply = StringBuilder()
                 val accumulatedThinking = StringBuilder()
                 var finalStats: GenerationStats? = null
@@ -546,14 +556,29 @@ class VoiceLoopViewModel(
                     when (event) {
                         is LLMStreamEvent.ThinkingDelta -> accumulatedThinking.append(event.delta)
                         is LLMStreamEvent.TextDelta -> {
-                            if (!didEmitFirstToken) {
+                            if (!didEmitFirstToken && event.delta.isNotEmpty()) {
                                 didEmitFirstToken = true
+                                firstTokenNano = System.nanoTime()
+                                val ttftMs = (firstTokenNano - turnStartNano) / 1_000_000L
+                                android.util.Log.i(TAG, "First voice LLM token arrived ttftMs=$ttftMs")
                                 dispatch(VoiceLoopEvent.FirstAssistantToken)
                             }
                             fullReply.append(event.delta)
                             dispatch(VoiceLoopEvent.AssistantTextDelta(event.delta))
                             if (ttsSession != null && !_uiState.value.isSpeakerMuted) {
                                 for (sentence in chunker.append(event.delta)) {
+                                    if (!dispatchedFirstClause) {
+                                        dispatchedFirstClause = true
+                                        val deltaMs = if (firstTokenNano > 0L) {
+                                            (System.nanoTime() - firstTokenNano) / 1_000_000L
+                                        } else {
+                                            0L
+                                        }
+                                        android.util.Log.i(
+                                            TAG,
+                                            "Dispatched first TTS clause chars=${sentence.length} afterFirstTokenMs=$deltaMs",
+                                        )
+                                    }
                                     runCatching { ttsSession.writeText(sentence) }
                                 }
                             }

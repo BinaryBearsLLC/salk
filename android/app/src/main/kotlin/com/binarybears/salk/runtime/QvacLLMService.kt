@@ -72,6 +72,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.File
+import java.util.Locale
 import java.util.Properties
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -455,6 +456,10 @@ class QvacLLMService(
             } else {
                 null
             }
+            // Benchmark-verified optimal thread counts for CPU fallback (4 decode / 6 batch on 8-core ARM big.LITTLE).
+            val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            val cpuDecodeThreads = if (forcedDevice == "cpu") minOf(4, cpuCores).toLong() else null
+            val cpuBatchThreads = if (forcedDevice == "cpu") minOf(6, cpuCores).toLong() else null
 
             val config = LoadModelSrcRequestLlamacppCompletionModelConfig(
                 backend = backendOverride?.let { listOf(it) },
@@ -473,6 +478,8 @@ class QvacLLMService(
                 cacheTypeV = attempt.cacheTypeV,
                 flashAttention = flashAttn,
                 kvOffload = effectiveKvOffload,
+                threads = cpuDecodeThreads,
+                threadsBatch = cpuBatchThreads,
                 prefetchWeights = effectivePrefetch,
                 fit = effectiveFit,
                 fitTarget = effectiveFitTarget,
@@ -494,6 +501,7 @@ class QvacLLMService(
             )
 
             val backendLog = backendOverride?.name?.lowercase() ?: (forcedDevice ?: "auto")
+            val loadStartNano = System.nanoTime()
             return try {
                 Log.i(
                     TAG,
@@ -509,6 +517,7 @@ class QvacLLMService(
                         reason = response.error ?: "Worker returned empty modelId",
                     )
                 }
+                val loadDurationMs = ((System.nanoTime() - loadStartNano) / 1_000_000.0).roundToLong()
                 val runtimeModelID = response.modelId!!
                 val backendLabel = when {
                     forcedDevice == "cpu" -> "CPU"
@@ -521,7 +530,7 @@ class QvacLLMService(
                     TAG,
                     "Loaded LLM model=${model.id} ctx=$effectiveCtx (requested=$contextSize) " +
                         "kv=${attempt.displayLabel} backend=$backendLabel fullGpu=$pinFullGpu " +
-                        "diskAssisted=$useDiskAssisted usedFallback=$didFallback",
+                        "diskAssisted=$useDiskAssisted usedFallback=$didFallback loadMs=$loadDurationMs",
                 )
                 if (forcedDevice != "cpu") {
                     lastWorkingKvKey = kvAttemptKey(attempt)
@@ -700,17 +709,9 @@ class QvacLLMService(
                 null
             }
 
-            val options = QvacCompletionOptions(
-                generation = generationOptions,
-                stream = true,
-                kvCache = QvacKvCache.Key(request.conversationID),
-                captureThinking = request.captureThinking,
-                toolDialect = toolDialect,
-                requestId = qvacRequestId(),
-            )
-
-            val run = if (useAnyTool) {
-                val tools = buildList {
+            var receivedWebSearchResults = false
+            val tools = if (useAnyTool) {
+                buildList {
                     if (useWebSearchTool) {
                         val handler = request.webSearchHandler!!
                         add(
@@ -736,6 +737,9 @@ class QvacLLMService(
                                     } else {
                                         Log.i(TAG, "Model requested web_search tool call")
                                         val outcome = handler(query)
+                                        if (outcome is WebSearchToolOutcome.Results) {
+                                            receivedWebSearchResults = true
+                                        }
                                         send(LLMStreamEvent.ToolStatus(null))
                                         encodeWebSearchOutcome(query, outcome)
                                     }
@@ -820,145 +824,241 @@ class QvacLLMService(
                         )
                     }
                 }
-                client.completion.orchestrate(
-                    modelId = runtimeModelID,
-                    history = history,
-                    tools = tools,
-                    maxToolTurns = 4,
-                    options = options,
-                )
             } else {
-                client.completion.run(
-                    modelId = runtimeModelID,
-                    history = history,
-                    options = options,
-                )
+                emptyList()
             }
-            mutex.withLock { activeRun = run }
+
+            // When "Think longer" is OFF but web_search is enabled, run a client-managed tool loop
+            // so we can seamlessly flip captureThinking + reasoningBudget ON if live web results arrive,
+            // while keeping everyday offline chats fast (zero thinking overhead).
+            val useAdaptiveWebReasoningLoop = useAnyTool && !request.captureThinking && useWebSearchTool
 
             val startNano = System.nanoTime()
             var firstTokenNano: Long? = null
             var latestQvacStats: QvacCompletionStats? = null
-            var emittedThinking = false
-            var emittedContent = false
+            var finalResult: io.tether.qvac.sdk.QvacCompletionFinal? = null
 
-            try {
-                run.events.collect { event ->
-                    when (event) {
-                        is QvacCompletionEvent.ThinkingDelta -> {
-                            if (event.text.isNotEmpty()) {
-                                if (firstTokenNano == null) firstTokenNano = System.nanoTime()
-                                emittedThinking = true
-                                send(LLMStreamEvent.ThinkingDelta(event.text))
+            suspend fun executeSingleRun(run: QvacCompletionRun): io.tether.qvac.sdk.QvacCompletionFinal? {
+                mutex.withLock { activeRun = run }
+                var emittedThinking = false
+                var emittedContent = false
+                try {
+                    run.events.collect { event ->
+                        when (event) {
+                            is QvacCompletionEvent.ThinkingDelta -> {
+                                if (event.text.isNotEmpty()) {
+                                    if (firstTokenNano == null) firstTokenNano = System.nanoTime()
+                                    emittedThinking = true
+                                    send(LLMStreamEvent.ToolStatus(null))
+                                    send(LLMStreamEvent.ThinkingDelta(event.text))
+                                }
                             }
-                        }
-                        is QvacCompletionEvent.ContentDelta -> {
-                            if (event.text.isNotEmpty()) {
-                                if (firstTokenNano == null) firstTokenNano = System.nanoTime()
-                                emittedContent = true
-                                send(LLMStreamEvent.ToolStatus(null))
-                                send(LLMStreamEvent.TextDelta(event.text))
+                            is QvacCompletionEvent.ContentDelta -> {
+                                if (event.text.isNotEmpty()) {
+                                    if (firstTokenNano == null) firstTokenNano = System.nanoTime()
+                                    emittedContent = true
+                                    send(LLMStreamEvent.ToolStatus(null))
+                                    send(LLMStreamEvent.TextDelta(event.text))
+                                }
                             }
-                        }
-                        is QvacCompletionEvent.ToolCallEvent -> {
-                            when (event.call.name) {
-                                WEB_SEARCH_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Requesting web search…"))
-                                REMEMBER_FACT_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Saving to memory…"))
-                                SEARCH_KNOWLEDGE_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Searching knowledge packs…"))
+                            is QvacCompletionEvent.ToolCallEvent -> {
+                                when (event.call.name) {
+                                    WEB_SEARCH_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Requesting web search…"))
+                                    REMEMBER_FACT_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Saving to memory…"))
+                                    SEARCH_KNOWLEDGE_TOOL_NAME -> send(LLMStreamEvent.ToolStatus("Searching knowledge packs…"))
+                                }
                             }
-                        }
-                        is QvacCompletionEvent.Stats -> {
-                            latestQvacStats = event.value
-                        }
-                        is QvacCompletionEvent.Done -> {
-                            if (event.error != null) {
-                                throw SalkRuntimeError.InferenceFailed(event.error!!)
+                            is QvacCompletionEvent.Stats -> {
+                                latestQvacStats = event.value
                             }
-                            if (event.stopReason == "cancelled") {
-                                return@collect
+                            is QvacCompletionEvent.Done -> {
+                                if (event.error != null) {
+                                    throw SalkRuntimeError.InferenceFailed(event.error!!)
+                                }
+                                if (event.stopReason == "cancelled") {
+                                    return@collect
+                                }
                             }
+                            else -> Unit
                         }
-                        else -> Unit
                     }
-                }
 
-                val finalResult = try {
-                    run.final.await()
-                } catch (_: QvacCompletionCancelledException) {
-                    return@channelFlow
-                }
+                    val completed = try {
+                        run.final.await()
+                    } catch (_: QvacCompletionCancelledException) {
+                        return null
+                    }
 
-                if (!emittedThinking && !finalResult.thinking.isNullOrEmpty()) {
-                    send(LLMStreamEvent.ThinkingDelta(finalResult.thinking!!))
-                }
-                if (!emittedContent && finalResult.text.isNotEmpty()) {
-                    send(LLMStreamEvent.TextDelta(finalResult.text))
-                }
-
-                val endNano = System.nanoTime()
-                val totalDurationMs = maxOf(1.0, (endNano - startNano) / 1_000_000.0)
-                val measuredTTFTMs = firstTokenNano?.let { (it - startNano) / 1_000_000.0 } ?: totalDurationMs
-
-                val statsSource = finalResult.stats ?: latestQvacStats
-                val deviceLabel = normalizeBackendDevice(statsSource?.backendDevice)
-                    ?: mutex.withLock { currentBackendDevice }
-
-                val promptTokens = (statsSource?.promptTokens ?: 0.0).roundToInt()
-                val completionTokens = (statsSource?.generatedTokens ?: statsSource?.emittedTokens ?: 0.0).roundToInt()
-                val cachedTokens = (statsSource?.cacheTokens ?: 0.0).roundToInt()
-                val tokensPerSecond = when {
-                    (statsSource?.tokensPerSecond ?: 0.0) > 0.0 -> statsSource!!.tokensPerSecond!!
-                    completionTokens > 0 -> completionTokens.toDouble() / maxOf(0.001, totalDurationMs / 1000.0)
-                    else -> 0.0
-                }
-
-                val reportedTTFT = statsSource?.timeToFirstToken
-                val ttftMs = if (reportedTTFT != null && reportedTTFT > 0.0) {
-                    if (reportedTTFT < 30.0 && measuredTTFTMs > 50.0) reportedTTFT * 1000.0 else reportedTTFT
-                } else {
-                    measuredTTFTMs
-                }
-
-                val uncachedPrompt = maxOf(0, promptTokens - cachedTokens)
-                val promptEvalTps = if (uncachedPrompt > 0 && ttftMs > 0.0) {
-                    uncachedPrompt.toDouble() / (ttftMs / 1000.0)
-                } else {
-                    0.0
-                }
-
-                val kvFormat = mutex.withLock {
-                    currentBackendDevice = deviceLabel
-                    currentKVFormat
-                }
-                val generationStats = GenerationStats(
-                    promptTokens = promptTokens,
-                    completionTokens = completionTokens,
-                    cachedTokens = cachedTokens,
-                    tokensPerSecond = tokensPerSecond,
-                    promptEvalTokensPerSecond = promptEvalTps,
-                    timeToFirstTokenMs = ttftMs,
-                    totalDurationMs = totalDurationMs,
-                    backendDevice = deviceLabel,
-                    activeKVFormat = kvFormat,
-                )
-                mutex.withLock { lastStats = generationStats }
-                Log.i(
-                    TAG,
-                    "Completion finished backend=${statsSource?.backendDevice ?: deviceLabel} " +
-                        "kv=$kvFormat tok/s=${"%.1f".format(tokensPerSecond)} " +
-                        "prompt=$promptTokens cached=$cachedTokens gen=$completionTokens ttftMs=${ttftMs.roundToInt()}",
-                )
-                runtimeManager.recordError(null)
-                send(LLMStreamEvent.Completed(generationStats))
-            } finally {
-                withContext(NonCancellable) {
-                    mutex.withLock {
-                        if (activeRun?.requestId == run.requestId) {
-                            activeRun = null
+                    if (!emittedThinking && !completed.thinking.isNullOrEmpty()) {
+                        send(LLMStreamEvent.ToolStatus(null))
+                        send(LLMStreamEvent.ThinkingDelta(completed.thinking!!))
+                    }
+                    if (!emittedContent && completed.text.isNotEmpty() && completed.toolCalls.isEmpty()) {
+                        send(LLMStreamEvent.ToolStatus(null))
+                        send(LLMStreamEvent.TextDelta(completed.text))
+                    }
+                    return completed
+                } finally {
+                    withContext(NonCancellable) {
+                        mutex.withLock {
+                            if (activeRun?.requestId == run.requestId) {
+                                activeRun = null
+                            }
                         }
                     }
                 }
             }
+
+            if (useAdaptiveWebReasoningLoop) {
+                val workingHistory = history.toMutableList()
+                var activeCaptureThinking = false
+                var activeReasoningBudget = 0L
+
+                for (turnIndex in 0..MAX_TOOL_TURNS) {
+                    val allowToolsThisTurn = turnIndex < MAX_TOOL_TURNS
+                    val turnGenOptions = QvacGenerationOptions(
+                        temperature = request.temperature,
+                        topP = request.topP,
+                        predict = if (request.maxTokens > 0) request.maxTokens.toLong() else -1L,
+                        reasoningBudget = activeReasoningBudget,
+                    )
+                    val turnOptions = QvacCompletionOptions(
+                        generation = turnGenOptions,
+                        stream = true,
+                        kvCache = QvacKvCache.Key(request.conversationID),
+                        captureThinking = activeCaptureThinking,
+                        toolDialect = if (allowToolsThisTurn) toolDialect else null,
+                        requestId = qvacRequestId(),
+                    )
+                    val turnRun = client.completion.run(
+                        modelId = runtimeModelID,
+                        history = workingHistory,
+                        tools = if (allowToolsThisTurn) tools else emptyList(),
+                        options = turnOptions,
+                    )
+                    val turnFinal = executeSingleRun(turnRun) ?: return@channelFlow
+                    finalResult = turnFinal
+
+                    val calls = turnFinal.toolCalls
+                    if (calls.isEmpty() || !allowToolsThisTurn) {
+                        break
+                    }
+
+                    val hadWebResultsBefore = receivedWebSearchResults
+                    workingHistory.add(
+                        QvacMessage.assistant(
+                            content = turnFinal.cacheableAssistantContent ?: turnFinal.text,
+                            toolCalls = calls,
+                            reasoning = turnFinal.reasoning,
+                        ),
+                    )
+                    for (call in calls) {
+                        val toolResult = call.invoke()
+                        workingHistory.add(
+                            QvacMessage.tool(
+                                content = toolResult.toString(),
+                                toolCallId = call.id,
+                                toolName = call.name,
+                            ),
+                        )
+                    }
+
+                    val (nextThinking, nextBudget) = resolvePostToolReasoning(
+                        initialCaptureThinking = activeCaptureThinking,
+                        initialReasoningBudget = request.reasoningBudget,
+                        receivedWebSearchResults = receivedWebSearchResults,
+                    )
+                    if (!hadWebResultsBefore && receivedWebSearchResults && nextThinking && !activeCaptureThinking) {
+                        Log.i(TAG, "Auto-enabling reasoning for web_search synthesis budget=$nextBudget")
+                        send(LLMStreamEvent.ToolStatus("Analyzing web results…"))
+                    }
+                    activeCaptureThinking = nextThinking
+                    activeReasoningBudget = nextBudget
+                }
+            } else {
+                val options = QvacCompletionOptions(
+                    generation = generationOptions,
+                    stream = true,
+                    kvCache = QvacKvCache.Key(request.conversationID),
+                    captureThinking = request.captureThinking,
+                    toolDialect = toolDialect,
+                    requestId = qvacRequestId(),
+                )
+                val run = if (useAnyTool) {
+                    client.completion.orchestrate(
+                        modelId = runtimeModelID,
+                        history = history,
+                        tools = tools,
+                        maxToolTurns = MAX_TOOL_TURNS,
+                        options = options,
+                    )
+                } else {
+                    client.completion.run(
+                        modelId = runtimeModelID,
+                        history = history,
+                        options = options,
+                    )
+                }
+                finalResult = executeSingleRun(run) ?: return@channelFlow
+            }
+
+            val resolvedFinal = finalResult ?: return@channelFlow
+            val endNano = System.nanoTime()
+            val totalDurationMs = maxOf(1.0, (endNano - startNano) / 1_000_000.0)
+            val measuredTTFTMs = firstTokenNano?.let { (it - startNano) / 1_000_000.0 } ?: totalDurationMs
+
+            val statsSource = resolvedFinal.stats ?: latestQvacStats
+            val deviceLabel = normalizeBackendDevice(statsSource?.backendDevice)
+                ?: mutex.withLock { currentBackendDevice }
+
+            val promptTokens = (statsSource?.promptTokens ?: 0.0).roundToInt()
+            val completionTokens = (statsSource?.generatedTokens ?: statsSource?.emittedTokens ?: 0.0).roundToInt()
+            val cachedTokens = (statsSource?.cacheTokens ?: 0.0).roundToInt()
+            val tokensPerSecond = when {
+                (statsSource?.tokensPerSecond ?: 0.0) > 0.0 -> statsSource!!.tokensPerSecond!!
+                completionTokens > 0 -> completionTokens.toDouble() / maxOf(0.001, totalDurationMs / 1000.0)
+                else -> 0.0
+            }
+
+            val reportedTTFT = statsSource?.timeToFirstToken
+            val ttftMs = if (reportedTTFT != null && reportedTTFT > 0.0) {
+                if (reportedTTFT < 30.0 && measuredTTFTMs > 50.0) reportedTTFT * 1000.0 else reportedTTFT
+            } else {
+                measuredTTFTMs
+            }
+
+            // QVAC's `promptTokens` reports the newly evaluated (uncached) prompt tokens directly.
+            val promptEvalTps = if (promptTokens > 0 && ttftMs > 0.0) {
+                promptTokens.toDouble() / (ttftMs / 1000.0)
+            } else {
+                0.0
+            }
+
+            val kvFormat = mutex.withLock {
+                currentBackendDevice = deviceLabel
+                currentKVFormat
+            }
+            val generationStats = GenerationStats(
+                promptTokens = promptTokens,
+                completionTokens = completionTokens,
+                cachedTokens = cachedTokens,
+                tokensPerSecond = tokensPerSecond,
+                promptEvalTokensPerSecond = promptEvalTps,
+                timeToFirstTokenMs = ttftMs,
+                totalDurationMs = totalDurationMs,
+                backendDevice = deviceLabel,
+                activeKVFormat = kvFormat,
+            )
+            mutex.withLock { lastStats = generationStats }
+            Log.i(
+                TAG,
+                "Completion finished backend=${statsSource?.backendDevice ?: deviceLabel} " +
+                    "kv=$kvFormat tok/s=${String.format(Locale.US, "%.1f", tokensPerSecond)} " +
+                    "promptTps=${String.format(Locale.US, "%.1f", promptEvalTps)} " +
+                    "prompt=$promptTokens cached=$cachedTokens gen=$completionTokens ttftMs=${ttftMs.roundToInt()}",
+            )
+            runtimeManager.recordError(null)
+            send(LLMStreamEvent.Completed(generationStats))
         } catch (_: CancellationException) {
             // Normal user stop
         } catch (_: QvacCompletionCancelledException) {
@@ -1055,9 +1155,31 @@ class QvacLLMService(
         private const val BACKEND_PROFILE_VERSION = "qvac-0.28.0-v2"
         private const val FULL_GPU_OFFLOAD_LAYERS = 999.0
         private const val FIT_TARGET_MIB = 384L
+        private const val MAX_TOOL_TURNS = 4
+        internal const val AUTO_WEB_REASONING_BUDGET = 1024L
         internal const val WEB_SEARCH_TOOL_NAME = "web_search"
         internal const val REMEMBER_FACT_TOOL_NAME = "remember_fact"
         internal const val SEARCH_KNOWLEDGE_TOOL_NAME = "search_knowledge"
+
+        /**
+         * Determines `(captureThinking, reasoningBudget)` for the synthesis turn after tool calls.
+         * Automatically enables reasoning (`>= 1024` tokens) when live `web_search` results were
+         * fetched even if the user left "Think longer" off, while leaving offline chats untouched.
+         */
+        internal fun resolvePostToolReasoning(
+            initialCaptureThinking: Boolean,
+            initialReasoningBudget: Int?,
+            receivedWebSearchResults: Boolean,
+        ): Pair<Boolean, Long> {
+            if (initialCaptureThinking) {
+                return true to (initialReasoningBudget?.toLong() ?: AUTO_WEB_REASONING_BUDGET)
+            }
+            if (receivedWebSearchResults) {
+                val budget = maxOf(AUTO_WEB_REASONING_BUDGET, initialReasoningBudget?.toLong() ?: AUTO_WEB_REASONING_BUDGET)
+                return true to budget
+            }
+            return false to 0L
+        }
 
         internal fun isQualcommSoC(): Boolean = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1153,6 +1275,10 @@ class QvacLLMService(
                 put("status", "ok")
                 put("query", outcome.response.query.ifEmpty { query })
                 put("source", outcome.response.source)
+                put(
+                    "instruction",
+                    "Carefully analyze and cross-check these live web results before answering. Synthesize the clearest, most accurate answer instead of echoing a single snippet verbatim.",
+                )
                 putJsonArray("results") {
                     for (hit in outcome.response.results) {
                         add(

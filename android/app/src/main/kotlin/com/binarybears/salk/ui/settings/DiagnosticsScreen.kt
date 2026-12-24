@@ -198,12 +198,16 @@ fun DiagnosticsScreen(
                     val ctxLabel = when {
                         diag.activeContextTokens != null && diag.didContextFallback ->
                             "${diag.activeContextTokens} tok (RAM fallback)"
+                        diag.activeContextTokens != null && appState.preferences.contextWindowAuto && !appState.preferences.diskAssistedContext ->
+                            "${diag.activeContextTokens} tok (Auto Fast · RAM)"
                         diag.activeContextTokens != null && appState.preferences.contextWindowAuto ->
-                            "${diag.activeContextTokens} tok (Auto)"
+                            "${diag.activeContextTokens} tok (Auto Extended · SSD)"
                         diag.activeContextTokens != null ->
                             "${diag.activeContextTokens} tok (Manual)"
+                        appState.preferences.contextWindowAuto && !appState.preferences.diskAssistedContext ->
+                            "Auto Fast (${effectivePreset.displayName} · RAM)"
                         appState.preferences.contextWindowAuto ->
-                            "Auto (${effectivePreset.displayName})"
+                            "Auto Extended (${effectivePreset.displayName} · SSD)"
                         else ->
                             "${effectivePreset.displayName} (Manual)"
                     }
@@ -213,9 +217,9 @@ fun DiagnosticsScreen(
                         "Memory mode",
                         when {
                             diag.isDiskAssistedMemory -> "Disk-assisted (SSD + mmap)"
-                            appState.preferences.diskAssistedContext -> "RAM + SSD assist ready (1 GB cache)"
-                            diag.activeChatModelID != null -> "RAM-resident (mmap)"
-                            else -> "RAM only"
+                            appState.preferences.diskAssistedContext -> "Auto Extended · SSD ready"
+                            diag.activeChatModelID != null -> "Fast RAM (mmap)"
+                            else -> "Fast RAM"
                         },
                     )
                     SalkHairline()

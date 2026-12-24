@@ -99,7 +99,19 @@ class MemoryBudgetGuardTest {
 
     @Test
     fun optimalContextWindowAdaptsToPhysicalAndLiveAvailableRam() {
-        // 12 GB device with abundant free RAM (6 GB+) -> 32K for 4B
+        // Auto Fast (RAM): 12 GB device caps 4B models at 8K for peak GPU tok/s speed
+        assertEquals(
+            ContextWindowPreset.STANDARD_8K,
+            MemoryBudgetGuard.optimalContextWindow(
+                physicalMemoryBytes = 12_000_000_000L,
+                availableMemoryBytes = 6_000_000_000L,
+                model = ModelCatalog.qwen35_4B,
+                kvCacheMode = KVCacheCompressionMode.AUTO,
+                allowDiskExtension = false,
+            ),
+        )
+
+        // Auto Extended (SSD): unlocks 32K/16K for 4B when disk extension is opted in
         assertEquals(
             ContextWindowPreset.LARGE_32K,
             MemoryBudgetGuard.optimalContextWindow(
@@ -107,10 +119,11 @@ class MemoryBudgetGuardTest {
                 availableMemoryBytes = 6_000_000_000L,
                 model = ModelCatalog.qwen35_4B,
                 kvCacheMode = KVCacheCompressionMode.AUTO,
+                allowDiskExtension = true,
+                freeDiskSpaceBytes = 20_000_000_000L,
             ),
         )
 
-        // 12 GB device with strong free RAM (~4.6 GB) -> 16K
         assertEquals(
             ContextWindowPreset.EXTENDED_16K,
             MemoryBudgetGuard.optimalContextWindow(
@@ -118,6 +131,8 @@ class MemoryBudgetGuardTest {
                 availableMemoryBytes = 4_600_000_000L,
                 model = ModelCatalog.qwen35_4B,
                 kvCacheMode = KVCacheCompressionMode.AUTO,
+                allowDiskExtension = true,
+                freeDiskSpaceBytes = 0L,
             ),
         )
 
@@ -143,7 +158,7 @@ class MemoryBudgetGuardTest {
             ),
         )
 
-        // 8 GB device never exceeds 16K physical ceiling even with high free RAM
+        // Smaller 2B models on 8 GB devices still allow up to 16K in RAM
         assertEquals(
             ContextWindowPreset.EXTENDED_16K,
             MemoryBudgetGuard.optimalContextWindow(

@@ -10,9 +10,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,11 +28,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AirplanemodeActive
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -42,8 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -51,6 +60,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -63,6 +74,7 @@ import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
 import com.binarybears.salk.ui.theme.SunView
 import com.binarybears.salk.ui.theme.rememberSalkHaptics
+import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -94,9 +106,14 @@ private val TOUR_SLIDES = listOf(
         body = "Salk organizes lasting details into inspectable sections and lets you import offline PDF or text Knowledge packs in Settings. Long-press any chat in the sidebar to assign a project, color, and icon.",
     ),
     TourSlide(
-        overline = "SSD CONTEXT & BACKGROUND",
-        title = "Longer chats & background replies",
-        body = "When Disk-assisted context is active, a small disk icon appears under Salk so longer chats use flash storage safely. Switch apps mid-reply and Salk notifies you locally when ready.",
+        overline = "BACKGROUND REPLIES",
+        title = "Keep going while you switch apps",
+        body = "Switch apps mid-reply and Salk finishes privately on this phone, notifying you locally when ready. When Extended Context (SSD) is active, a small disk icon appears under Salk.",
+    ),
+    TourSlide(
+        overline = "CONTEXT & SPEED",
+        title = "Choose your context mode",
+        body = "Pick how Salk balances response speed and chat length. You can change this anytime in Settings → Advanced → Context window.",
     ),
 )
 
@@ -105,11 +122,18 @@ private val TOUR_SLIDES = listOf(
 fun FeatureTourScreen(
     onFinish: () -> Unit,
     modifier: Modifier = Modifier,
+    appViewModel: AppViewModel? = null,
 ) {
     val c = SalkTheme.colors
     val haptics = rememberSalkHaptics()
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(pageCount = { TOUR_SLIDES.size })
+    val appState = appViewModel?.uiState?.collectAsState()?.value
+    var previewExtendedSsd by remember { mutableStateOf(false) }
+
+    val isContextAuto = appState?.preferences?.contextWindowAuto ?: true
+    val isDiskAssisted = appState?.preferences?.diskAssistedContext ?: previewExtendedSsd
+    val manualPresetLabel = appState?.preferences?.contextWindow?.displayName
 
     LaunchedEffect(pagerState.currentPage) {
         if (pagerState.currentPage > 0) {
@@ -154,49 +178,122 @@ fun FeatureTourScreen(
                 .fillMaxWidth(),
         ) { page ->
             val slide = TOUR_SLIDES[page]
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Box(
+            if (page == TOUR_SLIDES.lastIndex) {
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(230.dp),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    when (page) {
-                        0 -> OfflinePreviewVisual()
-                        1 -> ReadAloudPreviewVisual()
-                        2 -> WebSearchPreviewVisual()
-                        3 -> MemoryAndTagsPreviewVisual()
-                        else -> DiskAndBackgroundPreviewVisual()
+                    Text(
+                        text = slide.overline,
+                        style = SalkType.overline,
+                        color = c.accent,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = slide.title,
+                        style = SalkType.display,
+                        color = c.inkPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = slide.body,
+                        style = SalkType.subbody,
+                        color = c.inkSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(22.dp))
+
+                    ContextModeChoiceCard(
+                        icon = Icons.Rounded.Bolt,
+                        title = "Auto Fast (RAM)",
+                        badge = "Recommended",
+                        description = "Best speed (max tok/s). Keeps context in fast RAM and adapts automatically.",
+                        selected = isContextAuto && !isDiskAssisted,
+                        onClick = {
+                            haptics.tick()
+                            previewExtendedSsd = false
+                            appViewModel?.updatePreferences {
+                                it.copy(contextWindowAuto = true, diskAssistedContext = false)
+                            }
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    ContextModeChoiceCard(
+                        icon = Icons.Rounded.Storage,
+                        title = "Extended Context (SSD)",
+                        badge = null,
+                        description = "Longer chats (16K–64K) using flash storage. Trades some speed (lower tok/s) for memory.",
+                        selected = isContextAuto && isDiskAssisted,
+                        onClick = {
+                            haptics.tick()
+                            previewExtendedSsd = true
+                            appViewModel?.updatePreferences {
+                                it.copy(contextWindowAuto = true, diskAssistedContext = true)
+                            }
+                        },
+                    )
+
+                    if (!isContextAuto && manualPresetLabel != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Currently set to manual $manualPresetLabel in Settings — tap a card to switch to Auto.",
+                            style = SalkType.caption,
+                            color = c.inkTertiary,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(230.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when (page) {
+                            0 -> OfflinePreviewVisual()
+                            1 -> ReadAloudPreviewVisual()
+                            2 -> WebSearchPreviewVisual()
+                            3 -> MemoryAndTagsPreviewVisual()
+                            else -> DiskAndBackgroundPreviewVisual()
+                        }
+                    }
 
-                Spacer(modifier = Modifier.height(24.dp))
-                Text(
-                    text = slide.overline,
-                    style = SalkType.overline,
-                    color = c.accent,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = slide.title,
-                    style = SalkType.display,
-                    color = c.inkPrimary,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = slide.body,
-                    style = SalkType.body,
-                    color = c.inkSecondary,
-                    textAlign = TextAlign.Center,
-                )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    Text(
+                        text = slide.overline,
+                        style = SalkType.overline,
+                        color = c.accent,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = slide.title,
+                        style = SalkType.display,
+                        color = c.inkPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = slide.body,
+                        style = SalkType.body,
+                        color = c.inkSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
 
@@ -247,6 +344,114 @@ fun FeatureTourScreen(
             },
         )
         Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ContextModeChoiceCard(
+    icon: ImageVector,
+    title: String,
+    badge: String?,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = SalkTheme.colors
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) c.accent else c.hairline,
+        animationSpec = tween(200),
+        label = "tour_context_border",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) c.accent.copy(alpha = 0.08f) else c.surface,
+        animationSpec = tween(200),
+        label = "tour_context_bg",
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(SalkRadius.card))
+            .background(bgColor)
+            .border(if (selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(SalkRadius.card))
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(if (selected) c.accent.copy(alpha = 0.16f) else c.surfaceSecondary),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) c.accent else c.inkSecondary,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = SalkType.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.inkPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                if (!badge.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = badge,
+                            style = SalkType.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.accent,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = description,
+                style = SalkType.caption,
+                color = c.inkSecondary,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (selected) c.accent else Color.Transparent)
+                .border(1.5.dp, if (selected) c.accent else c.hairline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Selected",
+                    tint = c.onAccent,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
     }
 }
 

@@ -8,11 +8,13 @@ class SentenceChunker(
     minSentenceCharacters: Int = 20,
     maxClauseCharacters: Int = 160,
     val cleanMarkdownForSpeech: Boolean = true,
+    val fastFirstClause: Boolean = false,
 ) {
     val minSentenceCharacters: Int = maxOf(1, minSentenceCharacters)
     val maxClauseCharacters: Int = maxOf(this.minSentenceCharacters + 20, maxClauseCharacters)
 
     private var buffer: String = ""
+    private var hasEmittedFirstChunk: Boolean = false
 
     val pendingText: String get() = buffer
 
@@ -28,23 +30,101 @@ class SentenceChunker(
         val current = buffer
         buffer = ""
         val cleaned = prepareOutput(current)
+        if (cleaned.isNotEmpty()) {
+            hasEmittedFirstChunk = true
+        }
         return cleaned.ifEmpty { null }
     }
 
     fun reset() {
         buffer = ""
+        hasEmittedFirstChunk = false
     }
 
     private fun extractReadyChunks(): List<String> {
         val emitted = ArrayList<String>()
         while (true) {
-            val splitIdx = findSplitIndex(buffer) ?: break
+            val splitIdx = if (fastFirstClause && !hasEmittedFirstChunk) {
+                findFastFirstSplitIndex(buffer)
+            } else {
+                findSplitIndex(buffer)
+            } ?: break
             val prefix = buffer.substring(0, splitIdx)
             buffer = buffer.substring(splitIdx).dropWhile { it == ' ' || it == '\t' || it == '\n' }
             val candidate = prepareOutput(prefix)
-            if (candidate.isNotEmpty()) emitted.add(candidate)
+            if (candidate.isNotEmpty()) {
+                emitted.add(candidate)
+                hasEmittedFirstChunk = true
+            }
         }
         return emitted
+    }
+
+    /**
+     * Ultra-low-latency split heuristic for the very first spoken clause in Voice Loop:
+     * - Splits immediately on any terminal sentence punctuation (`.`, `!`, `?` + whitespace),
+     * - Splits on a natural clause boundary (`:`, `;`, `,`, `—`, `–` + whitespace) once >= 4 words exist,
+     * - Splits on a newline once >= 2 words exist,
+     * - Falls back to splitting right after the 10th word so TTS starts while the LLM is still streaming.
+     */
+    private fun findFastFirstSplitIndex(text: String): Int? {
+        if (countOccurrences("```", text) % 2 == 1) return null
+
+        val paraBreak = text.indexOf("\n\n")
+        if (paraBreak >= 1) return paraBreak + 2
+
+        var idx = 0
+        var wordCount = 0
+        var inWord = false
+        var tenthWordEnd: Int? = null
+
+        while (idx < text.length) {
+            val ch = text[idx]
+            if (ch.isWhitespace()) {
+                if (inWord) {
+                    wordCount += 1
+                    inWord = false
+                    if (wordCount == 10 && tenthWordEnd == null) {
+                        tenthWordEnd = idx + 1
+                    }
+                }
+                if (ch == '\n' && wordCount >= 2) {
+                    return idx + 1
+                }
+                idx += 1
+                continue
+            } else {
+                inWord = true
+            }
+
+            if (ch == '.' || ch == '!' || ch == '?') {
+                var endIdx = idx + 1
+                while (endIdx < text.length && (text[endIdx] == '.' || text[endIdx] == '!' || text[endIdx] == '?')) {
+                    endIdx += 1
+                }
+                while (endIdx < text.length && text[endIdx] in "\"')]") {
+                    endIdx += 1
+                }
+                if (endIdx < text.length && text[endIdx].isWhitespace()) {
+                    if (ch == '.' && (isDecimalPoint(text, idx) || isAbbreviationPeriod(text, idx))) {
+                        idx = endIdx
+                        continue
+                    }
+                    if (endIdx >= 2) return endIdx
+                }
+            } else if (ch == ':' || ch == ';' || ch == ',' || ch == '—' || ch == '–') {
+                val endIdx = idx + 1
+                if (endIdx < text.length && text[endIdx].isWhitespace()) {
+                    val wordsSoFar = if (inWord) wordCount + 1 else wordCount
+                    if (wordsSoFar >= 4) {
+                        return endIdx
+                    }
+                }
+            }
+            idx += 1
+        }
+
+        return tenthWordEnd
     }
 
     private fun findSplitIndex(text: String): Int? {

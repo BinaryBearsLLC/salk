@@ -255,7 +255,7 @@ data class AppPreferences(
     /** When true, Salk measures available RAM and picks the largest safe context window automatically. */
     val contextWindowAuto: Boolean = true,
     /** When true and free SSD/flash storage is available, unlocks longer contexts via disk-backed checkpoints & mmap. */
-    val diskAssistedContext: Boolean = true,
+    val diskAssistedContext: Boolean = false,
     val kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
     val enableThinking: Boolean = false,
     val reasoningBudget: Int = 1024,

@@ -298,6 +298,7 @@ fun RootScreen(
         ) {
             OverlayTouchBlocker {
                 FeatureTourScreen(
+                    appViewModel = appViewModel,
                     onFinish = {
                         appViewModel.completeFeatureTour()
                         if (appState.preferences.backgroundRepliesEnabled) {

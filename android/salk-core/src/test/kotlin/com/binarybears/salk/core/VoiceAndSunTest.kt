@@ -38,6 +38,17 @@ class VoiceAndSunTest {
     }
 
     @Test
+    fun sentenceChunkerFastFirstClauseFlushesInitialClauseThenNormalSentences() {
+        val chunker = SentenceChunker(minSentenceCharacters = 18, cleanMarkdownForSpeech = true, fastFirstClause = true)
+        val first = chunker.append("On clear winter mornings, ")
+        assertEquals(listOf("On clear winter mornings,"), first)
+        val mid = chunker.append("temperatures drop rapidly, ")
+        assertTrue(mid.isEmpty(), "Subsequent comma clause should wait for full sentence boundary")
+        val done = chunker.append("especially in valleys. ")
+        assertEquals(listOf("temperatures drop rapidly, especially in valleys."), done)
+    }
+
+    @Test
     fun speechSegmentsExcludeCodeAndTables() {
         val md = """
             # Intro

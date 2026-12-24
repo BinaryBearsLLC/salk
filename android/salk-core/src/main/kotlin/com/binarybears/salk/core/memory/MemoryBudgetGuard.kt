@@ -193,9 +193,23 @@ object MemoryBudgetGuard {
             allowDiskExtension = allowDiskExtension,
             freeDiskSpaceBytes = freeDiskSpaceBytes,
         )
+        // In Auto Fast (RAM) mode, cap 4B-class models at 8K so active GPU KV buffers stay fast
+        // without triggering FP16 step-down or SSD-assisted slowdown; Auto Extended (SSD) unlocks 16K–64K.
+        val fastRamCapTokens = if (!allowDiskExtension && model.estimatedActiveRAMBytes >= 3_000_000_000L) {
+            ContextWindowPreset.STANDARD_8K.tokenCount
+        } else {
+            Int.MAX_VALUE
+        }
+        val effectiveCeilingTokens = minOf(physicalCeiling.tokenCount, fastRamCapTokens)
+
         if (availableMemoryBytes <= 0L) {
-            return ContextWindowPreset.recommended(physicalMemoryBytes)
+            val recommended = ContextWindowPreset.recommended(physicalMemoryBytes)
                 .clamped(physicalMemoryBytes, allowDiskExtension, freeDiskSpaceBytes)
+            return if (recommended.tokenCount <= effectiveCeilingTokens) {
+                recommended
+            } else {
+                ContextWindowPreset.STANDARD_8K
+            }
         }
 
         val hasDiskBoost = allowDiskExtension && freeDiskSpaceBytes >= diskExtendedContextMinFreeBytes
@@ -211,7 +225,7 @@ object MemoryBudgetGuard {
             allowDiskExtension = allowDiskExtension,
             freeDiskSpaceBytes = freeDiskSpaceBytes,
         )
-            .filter { it.tokenCount <= physicalCeiling.tokenCount }
+            .filter { it.tokenCount <= effectiveCeilingTokens }
             .sortedByDescending { it.tokenCount }
 
         for (preset in candidates) {
