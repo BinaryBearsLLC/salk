@@ -1,0 +1,216 @@
+package com.binarybears.salk.core.domain
+
+import com.binarybears.salk.core.catalog.ModelCatalog
+import com.binarybears.salk.core.catalog.ModelDescriptor
+import com.binarybears.salk.core.memory.ContextWindowPreset
+import com.binarybears.salk.core.memory.KVCacheCompressionMode
+import com.binarybears.salk.core.memory.KVCachePolicy
+import com.binarybears.salk.core.memory.MemoryBudgetGuard
+import com.binarybears.salk.core.memory.MemoryPressureLevel
+import com.binarybears.salk.core.memory.MemoryTier
+import kotlinx.serialization.Serializable
+import java.util.Locale
+import java.util.UUID
+
+/** Role of a turn within a local conversation transcript. */
+@Serializable
+enum class MessageRole {
+    SYSTEM,
+    USER,
+    ASSISTANT;
+
+    val rawValue: String get() = name.lowercase(Locale.US)
+
+    companion object {
+        fun fromRaw(raw: String): MessageRole = when (raw.lowercase(Locale.US)) {
+            "system" -> SYSTEM
+            "user" -> USER
+            else -> ASSISTANT
+        }
+    }
+}
+
+/** Performance and runtime telemetry attached to a completed assistant generation. */
+@Serializable
+data class GenerationStats(
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    val tokensPerSecond: Double = 0.0,
+    val promptEvalTokensPerSecond: Double = 0.0,
+    val timeToFirstTokenMs: Double = 0.0,
+    val totalDurationMs: Double = 0.0,
+    val backendDevice: String = "Auto",
+    val activeKVFormat: String? = null,
+) {
+    val totalTokens: Int get() = promptTokens + completionTokens
+
+    val formattedSpeed: String
+        get() = String.format(Locale.US, "%.1f tok/s", tokensPerSecond)
+}
+
+/** Pure-value domain model representing one chat message turn. */
+@Serializable
+data class ChatTurn(
+    val id: String = UUID.randomUUID().toString(),
+    val role: MessageRole,
+    val content: String,
+    val thinkingContent: String? = null,
+    /** Seconds spent reasoning before the first word of the answer. */
+    val thinkingDuration: Double? = null,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val stats: GenerationStats? = null,
+    val isVoiceOrigin: Boolean = false,
+    val isStreaming: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+/** Lightweight summary used for conversation sidebars and search lists. */
+@Serializable
+data class ConversationSummary(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "New Chat",
+    val preview: String = "",
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+    val messageCount: Int = 0,
+    val modelID: String = ModelCatalog.defaultChatModel.id,
+)
+
+/** Built-in English voices bundled inside the Supertonic 3 `tts-ggml` model. */
+@Serializable
+enum class SupertonicVoice(
+    val voiceCode: String,
+    val displayName: String,
+    val toneDescription: String,
+) {
+    F1("F1", "Clara (F1)", "Warm & balanced"),
+    F2("F2", "Maya (F2)", "Bright & conversational"),
+    F3("F3", "Nora (F3)", "Calm & clear"),
+    F4("F4", "Elena (F4)", "Crisp & studio"),
+    F5("F5", "Iris (F5)", "Soft & expressive"),
+    M1("M1", "Jonas (M1)", "Calm & steady"),
+    M2("M2", "Liam (M2)", "Clear & friendly"),
+    M3("M3", "Owen (M3)", "Deep & composed"),
+    M4("M4", "Theo (M4)", "Energetic & direct"),
+    M5("M5", "Arthur (M5)", "Warm & measured");
+
+    val id: String get() = voiceCode
+
+    /** Just the name, without the technical code. */
+    val firstName: String get() = displayName.substringBefore(" ")
+}
+
+/** Persistent user preferences stored strictly on-device. */
+@Serializable
+data class AppPreferences(
+    val selectedChatModelID: String = ModelCatalog.defaultChatModel.id,
+    val selectedSTTModelID: String = ModelCatalog.defaultSTTModel.id,
+    val selectedTTSModelID: String = ModelCatalog.defaultTTSModel.id,
+    val contextWindow: ContextWindowPreset = ContextWindowPreset.STANDARD_8K,
+    val kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
+    val enableThinking: Boolean = false,
+    val reasoningBudget: Int = 1024,
+    val temperature: Double = 0.7,
+    val topP: Double = 0.9,
+    val maxResponseTokens: Int = 2048,
+    val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+    val voiceSystemPrompt: String = DEFAULT_VOICE_SYSTEM_PROMPT,
+    val selectedVoice: SupertonicVoice = SupertonicVoice.F1,
+    val ttsSpeed: Double = 1.0,
+    val lowMemoryVoiceMode: Boolean = false,
+    val voiceIdleUnloadSeconds: Double = 300.0,
+    /** Sum up the oldest messages when a chat gets long. */
+    val autoTrimContext: Boolean = true,
+    /** Show how fast each answer was written. */
+    val showsSpeed: Boolean = false,
+    /** Downloads the person asked for that haven't finished yet. They carry on by themselves. */
+    val pendingDownloadIDs: List<String> = emptyList(),
+    val hasCompletedOnboarding: Boolean = false,
+) {
+    val resolvedChatModel: ModelDescriptor
+        get() = ModelCatalog.model(selectedChatModelID) ?: ModelCatalog.defaultChatModel
+
+    val resolvedSTTModel: ModelDescriptor
+        get() = ModelCatalog.model(selectedSTTModelID) ?: ModelCatalog.defaultSTTModel
+
+    val resolvedTTSModel: ModelDescriptor
+        get() = ModelCatalog.model(selectedTTSModelID) ?: ModelCatalog.defaultTTSModel
+
+    val kvCachePolicy: KVCachePolicy
+        get() = KVCachePolicy(mode = kvCacheMode)
+
+    companion object {
+        const val DEFAULT_SYSTEM_PROMPT: String =
+            "You are Salk, a private, 100% offline AI assistant running directly on the user's device. " +
+                "Be clear, accurate, direct, and helpful. Format code and structured answers cleanly in Markdown."
+
+        const val DEFAULT_VOICE_SYSTEM_PROMPT: String =
+            "You are Salk, a private offline voice assistant running on the user's device. " +
+                "Respond naturally in concise spoken English—avoid Markdown formatting, tables, bullet symbols, or raw code blocks unless explicitly asked."
+    }
+}
+
+/** Hardware RAM and disk capability snapshot computed by [MemoryBudgetGuard]. */
+@Serializable
+data class DeviceMemoryProfile(
+    val physicalMemoryBytes: Long,
+    val availableMemoryBytes: Long,
+    val freeDiskSpaceBytes: Long,
+    val memoryTier: MemoryTier,
+    val isBelowRecommendedRAM: Boolean,
+    val recommendedMaxContext: ContextWindowPreset,
+    val recommendedChatModelID: String,
+) {
+    val physicalMemoryGB: Double get() = physicalMemoryBytes.toDouble() / 1_073_741_824.0
+    val availableMemoryGB: Double get() = availableMemoryBytes.toDouble() / 1_073_741_824.0
+
+    val formattedPhysicalMemory: String
+        get() = String.format(Locale.US, "%.1f GB", physicalMemoryGB)
+
+    val formattedAvailableMemory: String
+        get() = String.format(Locale.US, "%.2f GB", availableMemoryGB)
+
+    val formattedFreeDisk: String
+        get() = com.binarybears.salk.core.catalog.ByteFormatting.formatBytes(freeDiskSpaceBytes)
+
+    companion object {
+        fun evaluate(
+            physicalMemoryBytes: Long,
+            availableMemoryBytes: Long,
+            freeDiskSpaceBytes: Long,
+        ): DeviceMemoryProfile = MemoryBudgetGuard.evaluateDeviceMemory(
+            physicalMemoryBytes = physicalMemoryBytes,
+            availableMemoryBytes = availableMemoryBytes,
+            freeDiskSpaceBytes = freeDiskSpaceBytes,
+        )
+    }
+}
+
+/** Live local-runtime health, hardware acceleration, and privacy diagnostics snapshot. */
+@Serializable
+data class RuntimeDiagnostics(
+    val workerRunning: Boolean = false,
+    val workerPaused: Boolean = false,
+    val activeChatModelID: String? = null,
+    val activeSTTModelID: String? = null,
+    val activeTTSModelID: String? = null,
+    val llmBackendDevice: String = "Not Loaded",
+    val activeKVCacheFormat: String = "Not Loaded",
+    val sttBackendLabel: String? = null,
+    val lastTokensPerSecond: Double? = null,
+    val lastPromptTokens: Int? = null,
+    val lastCachedTokens: Int? = null,
+    val memoryProfile: DeviceMemoryProfile = DeviceMemoryProfile.evaluate(
+        physicalMemoryBytes = 8_589_934_592L,
+        availableMemoryBytes = 5_000_000_000L,
+        freeDiskSpaceBytes = 20_000_000_000L,
+    ),
+    val memoryPressureLevel: MemoryPressureLevel = MemoryPressureLevel.NOMINAL,
+    val totalModelStorageBytes: Long = 0L,
+    val totalCacheStorageBytes: Long = 0L,
+    val offlineCapable: Boolean = false,
+    val zeroCloudVerified: Boolean = true,
+    val lastErrorMessage: String? = null,
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+)

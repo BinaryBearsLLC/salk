@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="salk_canvas_dark">#070708</color>
+    <color name="salk_canvas_light">#F4F3EE</color>
+    <color name="salk_accent">#FF4D1C</color>
+</resources>

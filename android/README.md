@@ -1,0 +1,64 @@
+# Salk for Android
+
+**Free, Private, 100% Offline AI Chat & Voice for Android** — powered by [QVAC SDK `0.28.0`](https://github.com/tetherto/qvac) running locally on-device with zero cloud inference, zero accounts, and zero telemetry.
+
+## Requirements
+
+- **Device**: Android 10 (API 29) or newer, **ARM64 (`arm64-v8a`)**.
+- **RAM**: 8 GB+ recommended for Qwen 3.5 4B + offline voice; 6 GB devices automatically default to Qwen 3.5 2B and a 4K context window.
+- **Storage**: ~3.5–4.5 GB free for the full chat + voice pack (one-time SHA-256 verified download).
+- **Build machine**: JDK 21 (or 17+), Android SDK Platform 36 (`compileSdk = 36`), and `adb` (`platform-tools`).
+
+## Architecture
+
+- `salk-core/` — Pure Kotlin JVM domain module (model catalog pinned to QVAC `0.28.0`, KV-cache fallback policy, RAM/disk budget guard, auto-compaction, download state machine, streaming Markdown parser, 4×4 Bayer `DitheredSun` math, voice sentence chunker & voice loop state machine, runtime protocols + `MockSalkRuntime`).
+- `app/` — Android application:
+  - `persistence/` — Strictly local SQLite (`salk_local.db`, WAL mode, `allowBackup="false"`, excluded from cloud & device transfer) + local `SharedPreferences`.
+  - `runtime/` — `QvacRuntimeManager` hosting QVAC's isolated `:qvac_worker` process (`AndroidServiceTransport`), `QvacModelStore` (disk-truth reconciliation + stall watchdog), `QvacLLMService` (OpenCL/CPU auto-selection + KV cache fallback ladder + disk checkpoints), `QvacSTTService` (Parakeet 250M single-shot & streaming VAD), `QvacTTSService` (Supertonic 3 Q8/Q4), and `AudioPipelineService` (`AudioRecord` AEC/NS + low-latency `AudioTrack` barge-in).
+  - `viewmodel/` — Pure Kotlin `StateFlow` ViewModels (`AppViewModel`, `ChatViewModel`, `ModelManagerViewModel`, `VoiceLoopViewModel`).
+  - `ui/` — Jetpack Compose Solar UI (Obsidian dark / Bone light palette, 24 fps `SunView`, 4-step Solar Onboarding with Airplane Mode proof, Streaming Chat with `<think>` reasoning & Read Aloud, Hands-Free Voice Loop, Model Manager, Sidebar, Settings & Diagnostics).
+
+## Quick Start & USB Device Testing
+
+### 1. Pull the branch & fetch QVAC Android SDK `0.28.0`
+
+```bash
+git fetch origin
+git checkout feat/android
+./android/scripts/fetch-qvac-sdk.sh
+```
+
+`fetch-qvac-sdk.sh` downloads `qvac-sdk-android-0.28.0-maven.zip` from `tetherto/qvac`, verifies its SHA-256 checksum, and unpacks it into the gitignored `android/.qvac-maven/` local Maven repository.
+
+### 2. Run unit tests & build the Debug APK
+
+```bash
+cd android
+./gradlew :salk-core:test :app:testDebugUnitTest :app:checkDebugBuild :app:assembleDebug
+```
+
+### 3. Install & debug on a physical Android phone over USB
+
+1. On your Android phone, enable **Developer Options** (*Settings → About phone → tap Build number 7 times*) and turn on **USB debugging**.
+2. Connect the phone via USB and accept the **Allow USB debugging** prompt on the phone.
+3. Verify the phone is visible and install Salk:
+
+```bash
+adb devices
+cd android
+./gradlew :app:installDebug
+adb shell am start -n com.binarybears.salk/.MainActivity
+```
+
+4. Stream live logs from both the UI process and the isolated `:qvac_worker` inference process while testing:
+
+```bash
+adb logcat -v time | grep -iE "salk|qvac|bare|llama|opencl|vulkan|AndroidRuntime"
+```
+
+### 4. Device Test Checklist
+
+- **Solar Onboarding**: Run through *Welcome → Move → Sunrise → Ready*; toggle Airplane Mode in Android Quick Settings on the *Ready* screen and verify the live indicator flips to offline.
+- **Offline Chat & Reasoning**: With Airplane Mode still enabled, send a message, toggle **Think longer**, verify streaming Markdown/code blocks/tables, Copy, and **Read aloud** with paragraph highlighting.
+- **Voice & Dictation**: Test Push-to-Talk microphone dictation and the full-screen Hands-Free Voice Loop (including tapping the sun for instant barge-in and toggling speaker/mic mute).
+- **Diagnostics & Privacy**: Open *Settings → Advanced → Diagnostics* to confirm `:qvac_worker` status, active LLM backend (OpenCL/CPU), KV cache format, RAM profile, and decode speed (`tok/s`).

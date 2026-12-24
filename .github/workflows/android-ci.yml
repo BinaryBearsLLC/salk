@@ -1,0 +1,164 @@
+name: Android CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - feat/android
+    paths:
+      - "android/**"
+      - ".github/workflows/android-ci.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android-ci.yml"
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test & Verify APK (Android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Static Privacy & Zero-Cloud Guardrail (Android)
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+
+          ROOT = "android"
+          SCAN_EXTENSIONS = {".kt", ".kts", ".java", ".xml", ".toml", ".properties", ".pro"}
+
+          FORBIDDEN_PATTERNS = [
+              ("Firebase SDK", re.compile(r"\b(com\.google\.firebase|FirebaseAnalytics|FirebaseCrashlytics|FirebasePerf|google-services)\b")),
+              ("Google Analytics / Ads", re.compile(r"\b(com\.google\.android\.gms\.analytics|com\.google\.android\.gms\.ads|AdvertisingIdClient)\b")),
+              ("Amplitude SDK", re.compile(r"\bcom\.amplitude\b")),
+              ("Mixpanel SDK", re.compile(r"\bcom\.mixpanel\b")),
+              ("Segment SDK", re.compile(r"\bcom\.segment\.analytics\b")),
+              ("PostHog SDK", re.compile(r"\bcom\.posthog\b")),
+              ("Sentry SDK", re.compile(r"\bio\.sentry\b")),
+              ("Datadog SDK", re.compile(r"\bcom\.datadoghq\b")),
+              ("AppsFlyer SDK", re.compile(r"\bcom\.appsflyer\b")),
+              ("Adjust SDK", re.compile(r"\bcom\.adjust\.sdk\b")),
+              ("Bugsnag SDK", re.compile(r"\bcom\.bugsnag\b")),
+              ("OneSignal SDK", re.compile(r"\bcom\.onesignal\b")),
+              ("RevenueCat SDK", re.compile(r"\bcom\.revenuecat\b")),
+              ("Cloud LLM Endpoint", re.compile(r"https?://api\.(openai|anthropic|groq|together|mistral|cohere)\.", re.IGNORECASE)),
+          ]
+
+          violations = []
+
+          for dirpath, dirnames, filenames in os.walk(ROOT):
+              dirnames[:] = [d for d in dirnames if d not in {".gradle", "build", ".qvac-maven"}]
+              for name in sorted(filenames):
+                  ext = os.path.splitext(name)[1].lower()
+                  if ext not in SCAN_EXTENSIONS:
+                      continue
+                  path = os.path.join(dirpath, name)
+                  try:
+                      with open(path, "r", encoding="utf-8") as f:
+                          lines = f.readlines()
+                  except UnicodeDecodeError:
+                      continue
+                  for lineno, raw_line in enumerate(lines, start=1):
+                      for label, regex in FORBIDDEN_PATTERNS:
+                          if regex.search(raw_line):
+                              violations.append(f"{path}:{lineno}: forbidden reference ({label}): {raw_line.strip()}")
+
+          manifest_path = os.path.join(ROOT, "app", "src", "main", "AndroidManifest.xml")
+          if not os.path.isfile(manifest_path):
+              violations.append(f"{manifest_path}: missing AndroidManifest.xml")
+          else:
+              ns = {"android": "http://schemas.android.com/apk/res/android"}
+              tree = ET.parse(manifest_path)
+              app = tree.getroot().find("application")
+              if app is None:
+                  violations.append(f"{manifest_path}: missing <application>")
+              else:
+                  allow_backup = app.attrib.get(f"{{{ns['android']}}}allowBackup")
+                  if allow_backup != "false":
+                      violations.append(f"{manifest_path}: android:allowBackup must be 'false' (found {allow_backup!r})")
+                  cleartext = app.attrib.get(f"{{{ns['android']}}}usesCleartextTraffic")
+                  if cleartext != "false":
+                      violations.append(f"{manifest_path}: android:usesCleartextTraffic must be 'false' (found {cleartext!r})")
+
+          if violations:
+              print("ANDROID PRIVACY / ZERO-CLOUD GUARDRAIL FAILED:", file=sys.stderr)
+              for item in violations:
+                  print(f"  - {item}", file=sys.stderr)
+              sys.exit(1)
+
+          print("Android privacy & zero-cloud guardrail passed with zero violations.")
+          PY
+
+      - name: Cache QVAC Android SDK 0.28.0 Maven repository
+        uses: actions/cache@v4
+        with:
+          path: android/.qvac-maven
+          key: qvac-sdk-android-0.28.0-889fd60f
+
+      - name: Fetch & SHA-256 verify QVAC Android SDK 0.28.0
+        run: ./android/scripts/fetch-qvac-sdk.sh
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Run unit tests, build verification, and assemble debug APK
+        working-directory: android
+        run: ./gradlew :salk-core:test :app:testDebugUnitTest :app:checkDebugBuild :app:assembleDebug --console=plain
+
+      - name: Verify APK architecture & bundled QVAC assets
+        run: |
+          python3 - <<'PY'
+          import sys
+          import zipfile
+
+          apk_path = "android/app/build/outputs/apk/debug/app-debug.apk"
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              names = zf.namelist()
+
+          libs = [n for n in names if n.startswith("lib/")]
+          bad_abis = [n for n in libs if not n.startswith("lib/arm64-v8a/")]
+          if not libs:
+              print("ERROR: APK contains no native libraries.", file=sys.stderr)
+              sys.exit(1)
+          if bad_abis:
+              print(f"ERROR: APK includes non-arm64-v8a native libs: {bad_abis[:5]}", file=sys.stderr)
+              sys.exit(1)
+
+          required_assets = [
+              "assets/io/tether/qvac/sdk/barekit/worker/index.bundle",
+              "assets/qvac/profile.json",
+          ]
+          missing = [a for a in required_assets if a not in names]
+          if missing:
+              print(f"ERROR: APK missing required QVAC assets: {missing}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"APK verified: {len(libs)} arm64-v8a native libs, required QVAC worker bundle & profile present.")
+          PY
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: salk-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

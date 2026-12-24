@@ -44,3 +44,18 @@ Playground.xcworkspace
 *.gguf.part
 *.mlmodelc/
 *.mlpackage/
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/build/
+android/*/build/
+android/.qvac-maven/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+*.jks
+*.keystore
+

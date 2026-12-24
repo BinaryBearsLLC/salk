@@ -1,0 +1,920 @@
+package com.binarybears.salk.viewmodel
+
+import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.ChatTurn
+import com.binarybears.salk.core.domain.GenerationStats
+import com.binarybears.salk.core.domain.MessageRole
+import com.binarybears.salk.core.memory.CompactionPlan
+import com.binarybears.salk.core.memory.ContextBudgetStatus
+import com.binarybears.salk.core.memory.ConversationCompactor
+import com.binarybears.salk.core.memory.ConversationMemory
+import com.binarybears.salk.core.memory.MemoryBudgetGuard
+import com.binarybears.salk.core.protocols.AudioPipeline
+import com.binarybears.salk.core.protocols.LLMGenerationRequest
+import com.binarybears.salk.core.protocols.LLMRuntime
+import com.binarybears.salk.core.protocols.LLMStreamEvent
+import com.binarybears.salk.core.protocols.ModelDownloadRuntime
+import com.binarybears.salk.core.protocols.SalkRuntimeError
+import com.binarybears.salk.core.protocols.TTSAudioChunk
+import com.binarybears.salk.core.protocols.TTSRuntime
+import com.binarybears.salk.core.voice.SpeechSegment
+import com.binarybears.salk.persistence.ConversationRecord
+import com.binarybears.salk.persistence.ConversationStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/** What the voice mode sends to the model along with the person's words. */
+data class VoiceConversationContext(
+    val conversationID: String,
+    val history: List<ChatTurn>,
+    val memory: ConversationMemory = ConversationMemory.full,
+)
+
+/** What Salk is busy with before the first word of an answer. */
+enum class ReplyPreparation {
+    LOADING_MODEL,
+    MAKING_ROOM,
+}
+
+data class ChatUiState(
+    val conversations: List<ConversationRecord> = emptyList(),
+    val activeConversation: ConversationRecord? = null,
+    val messages: List<ChatTurn> = emptyList(),
+    val draftText: String = "",
+    val searchQuery: String = "",
+    val isGenerating: Boolean = false,
+    val preparation: ReplyPreparation? = null,
+    val thinkingStartedAtMs: Long? = null,
+    val contextBudget: ContextBudgetStatus = MemoryBudgetGuard.evaluateContextBudget(0, 8192, 2048),
+    val isCompacting: Boolean = false,
+    val needsLongChatChoice: Boolean = false,
+    val memory: ConversationMemory = ConversationMemory.full,
+    val errorBannerMessage: String? = null,
+    val speakingMessageID: String? = null,
+    val speakingBlockID: String? = null,
+    val copiedMessageID: String? = null,
+) {
+    val filteredConversations: List<ConversationRecord>
+        get() {
+            val started = conversations.filter { it.messages.isNotEmpty() }
+            val trimmed = searchQuery.trim()
+            if (trimmed.isEmpty()) return started
+            val lowered = trimmed.lowercase()
+            return started.filter { convo ->
+                convo.title.lowercase().contains(lowered) ||
+                    convo.messages.any { it.content.lowercase().contains(lowered) }
+            }
+        }
+
+    val canSendDraft: Boolean
+        get() = draftText.isNotBlank() && !isGenerating
+
+    val canRegenerate: Boolean
+        get() = !isGenerating && messages.any { it.role == MessageRole.USER }
+
+    val isLastMessageUnanswered: Boolean
+        get() = !isGenerating && messages.lastOrNull()?.role == MessageRole.USER
+
+    val visibleContextFraction: Double?
+        get() {
+            val fraction = contextBudget.fractionUsed
+            return if (fraction >= ConversationCompactor.noticeThreshold) minOf(1.0, fraction) else null
+        }
+
+    val canMakeRoom: Boolean
+        get() = !isGenerating && !isCompacting && ConversationCompactor.plan(
+            turns = ConversationCompactor.rememberedTurns(messages, memory),
+            measuredTokens = contextBudget.usedTokens,
+            promptLimit = contextBudget.effectivePromptLimit,
+        ) != null
+}
+
+/**
+ * ViewModel driving multi-turn on-device streaming chat, 40 Hz UI flushing, `<think>` capture,
+ * exact `calcTokens` context budgeting, auto-compaction, Read Aloud with paragraph follow,
+ * and per-conversation KV-cache cleanup.
+ */
+class ChatViewModel(
+    private val scope: CoroutineScope,
+    private val llmRuntime: LLMRuntime,
+    private val ttsRuntime: TTSRuntime,
+    private val downloadRuntime: ModelDownloadRuntime,
+    private val audioPipeline: AudioPipeline,
+    private val store: ConversationStore,
+    private val preferencesProvider: () -> AppPreferences,
+    private val clipboardCopy: (String) -> Unit = {},
+    private val onStatsUpdated: (suspend () -> Unit)? = null,
+) {
+    private val _uiState = MutableStateFlow(
+        ChatUiState(contextBudget = budget(0, preferencesProvider())),
+    )
+    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    private var generationJob: Job? = null
+    private var compactionDeferred: Deferred<Boolean>? = null
+    private var readAloudJob: Job? = null
+    private var copiedResetJob: Job? = null
+
+    init {
+        reloadConversations()
+    }
+
+    fun setDraftText(text: String) {
+        _uiState.update { it.copy(draftText = text) }
+    }
+
+    fun setSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun reloadConversations() {
+        try {
+            val fetched = store.fetchConversations()
+            _uiState.update { state ->
+                val current = state.activeConversation
+                val refreshed = current?.let { c -> fetched.firstOrNull { it.id == c.id } }
+                    ?: fetched.firstOrNull()
+                val msgs = if (state.isGenerating && refreshed?.id == current?.id) {
+                    state.messages
+                } else {
+                    refreshed?.sortedMessages?.map { it.toChatTurn() }.orEmpty()
+                }
+                state.copy(
+                    conversations = fetched,
+                    activeConversation = refreshed,
+                    messages = msgs,
+                    memory = refreshed?.memory ?: ConversationMemory.full,
+                )
+            }
+        } catch (error: Throwable) {
+            _uiState.update { it.copy(errorBannerMessage = "Salk couldn't open your chats. ${error.message.orEmpty()}") }
+        }
+    }
+
+    fun createNewConversation(): ConversationRecord? {
+        val s = _uiState.value
+        if (s.isGenerating || s.isCompacting) {
+            scope.launch { cancelGeneration() }
+        }
+        _uiState.update { it.copy(errorBannerMessage = null) }
+        val active = _uiState.value.activeConversation
+        if (active != null && active.messages.isEmpty()) return active
+
+        val prefs = preferencesProvider()
+        return try {
+            val convo = store.createConversation(
+                title = "New Chat",
+                modelId = prefs.selectedChatModelID,
+                systemPrompt = prefs.systemPrompt,
+            )
+            _uiState.update {
+                it.copy(
+                    activeConversation = convo,
+                    messages = emptyList(),
+                    memory = ConversationMemory.full,
+                    contextBudget = budget(0, prefs),
+                    needsLongChatChoice = false,
+                )
+            }
+            reloadConversations()
+            convo
+        } catch (error: Throwable) {
+            _uiState.update { it.copy(errorBannerMessage = "Salk couldn't start a new chat. ${error.message.orEmpty()}") }
+            null
+        }
+    }
+
+    fun selectConversation(conversation: ConversationRecord) {
+        if (_uiState.value.activeConversation?.id == conversation.id) return
+        if (_uiState.value.isGenerating || _uiState.value.isCompacting) {
+            scope.launch { cancelGeneration() }
+        }
+        val fresh = store.fetchConversation(conversation.id) ?: conversation
+        _uiState.update {
+            it.copy(
+                activeConversation = fresh,
+                messages = fresh.sortedMessages.map { m -> m.toChatTurn() },
+                memory = fresh.memory,
+                needsLongChatChoice = false,
+                errorBannerMessage = null,
+            )
+        }
+        scope.launch { refreshContextBudget() }
+    }
+
+    suspend fun deleteConversation(conversation: ConversationRecord) {
+        val isDeletingActive = _uiState.value.activeConversation?.id == conversation.id
+        if (isDeletingActive && (_uiState.value.isGenerating || _uiState.value.isCompacting)) {
+            cancelGeneration()
+            runCatching { compactionDeferred?.await() }
+            generationJob?.join()
+        }
+        try {
+            val deletedId = store.deleteConversation(conversation.id)
+            llmRuntime.clearKVCache(deletedId)
+            if (isDeletingActive) {
+                _uiState.update { it.copy(activeConversation = null, messages = emptyList(), memory = ConversationMemory.full) }
+            }
+            reloadConversations()
+            refreshContextBudget()
+        } catch (error: Throwable) {
+            _uiState.update { it.copy(errorBannerMessage = "Salk couldn't delete that chat. ${error.message.orEmpty()}") }
+        }
+    }
+
+    suspend fun deleteAllConversations() {
+        if (_uiState.value.isGenerating || _uiState.value.isCompacting) {
+            cancelGeneration()
+            runCatching { compactionDeferred?.await() }
+            generationJob?.join()
+        }
+        try {
+            val ids = store.deleteAllConversations()
+            for (id in ids) llmRuntime.clearKVCache(id)
+            llmRuntime.clearAllAutoKVCaches()
+            _uiState.update { it.copy(activeConversation = null, messages = emptyList(), memory = ConversationMemory.full) }
+            reloadConversations()
+            refreshContextBudget()
+        } catch (error: Throwable) {
+            _uiState.update { it.copy(errorBannerMessage = "Salk couldn't delete your chats. ${error.message.orEmpty()}") }
+        }
+    }
+
+    fun recordVoiceTurn(
+        userTranscript: String,
+        assistantReply: String,
+        thinkingText: String? = null,
+        stats: GenerationStats? = null,
+    ) {
+        val trimmedUser = userTranscript.trim()
+        if (trimmedUser.isEmpty()) return
+        val convo = ensureActiveConversation() ?: return
+
+        try {
+            val prefs = preferencesProvider()
+            if (convo.title == "New Chat") {
+                val titled = convo.copy(title = deriveTitle(trimmedUser), modelId = prefs.selectedChatModelID)
+                store.updateConversation(titled)
+                _uiState.update { it.copy(activeConversation = titled) }
+            }
+            val userMsg = store.appendMessage(
+                conversationId = convo.id,
+                role = MessageRole.USER,
+                content = trimmedUser,
+                isVoiceOrigin = true,
+                modelId = prefs.selectedChatModelID,
+            )
+            val added = mutableListOf(userMsg.toChatTurn())
+
+            val trimmedReply = assistantReply.trim()
+            if (trimmedReply.isNotEmpty()) {
+                val assistantMsg = store.appendMessage(
+                    conversationId = convo.id,
+                    role = MessageRole.ASSISTANT,
+                    content = trimmedReply,
+                    thinkingText = thinkingText,
+                    stats = stats,
+                    isVoiceOrigin = true,
+                    modelId = prefs.selectedChatModelID,
+                )
+                added.add(assistantMsg.toChatTurn())
+            }
+            _uiState.update { it.copy(messages = it.messages + added) }
+            reloadConversations()
+            scope.launch {
+                refreshContextBudget()
+                compactIfNeeded()
+            }
+        } catch (error: Throwable) {
+            _uiState.update { it.copy(errorBannerMessage = "Salk couldn't save what you said. ${error.message.orEmpty()}") }
+        }
+    }
+
+    suspend fun prepareVoiceTurn(): VoiceConversationContext {
+        settleCompaction()
+        refreshContextBudget()
+        val s = _uiState.value
+        if (preferencesProvider().autoTrimContext &&
+            s.contextBudget.fractionUsed >= ConversationCompactor.urgentThreshold
+        ) {
+            compact(isUrgent = true)
+        }
+        val convo = ensureActiveConversation()
+        val latest = _uiState.value
+        return VoiceConversationContext(
+            conversationID = convo?.id ?: UUID.randomUUID().toString(),
+            history = ConversationCompactor.rememberedTurns(latest.messages, latest.memory),
+            memory = latest.memory,
+        )
+    }
+
+    suspend fun sendDraft() {
+        val prompt = _uiState.value.draftText.trim()
+        if (prompt.isEmpty()) return
+        _uiState.update { it.copy(draftText = "") }
+        sendMessage(prompt, isVoiceOrigin = false)
+    }
+
+    suspend fun sendMessage(text: String, isVoiceOrigin: Boolean = false) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || _uiState.value.isGenerating) return
+        _uiState.update { it.copy(errorBannerMessage = null) }
+
+        val convo = ensureActiveConversation() ?: return
+        val prefs = preferencesProvider()
+        val updatedConvo = convo.copy(
+            title = if (convo.title == "New Chat") deriveTitle(trimmed) else convo.title,
+            modelId = prefs.selectedChatModelID,
+        )
+        store.updateConversation(updatedConvo)
+        _uiState.update { it.copy(activeConversation = updatedConvo) }
+
+        try {
+            val userEntity = store.appendMessage(
+                conversationId = updatedConvo.id,
+                role = MessageRole.USER,
+                content = trimmed,
+                isVoiceOrigin = isVoiceOrigin,
+                modelId = prefs.selectedChatModelID,
+            )
+            _uiState.update { it.copy(messages = it.messages + userEntity.toChatTurn()) }
+            reloadConversations()
+        } catch (error: Throwable) {
+            _uiState.update { it.copy(errorBannerMessage = "Salk couldn't save your message. ${error.message.orEmpty()}") }
+            return
+        }
+
+        streamAssistantResponse(updatedConvo, prefs, isVoiceOrigin)
+    }
+
+    suspend fun regenerateLastResponse() {
+        val s = _uiState.value
+        val convo = s.activeConversation ?: return
+        if (s.isGenerating) return
+        _uiState.update { it.copy(errorBannerMessage = null) }
+
+        val fresh = store.fetchConversation(convo.id) ?: convo
+        val sorted = fresh.sortedMessages
+        if (sorted.none { it.role == MessageRole.USER }) return
+
+        if (!downloadRuntime.isInstalled(preferencesProvider().resolvedChatModel.id)) {
+            _uiState.update { it.copy(errorBannerMessage = MISSING_MODEL_MESSAGE) }
+            return
+        }
+
+        val toRemove = HashSet<String>()
+        for (msg in sorted.asReversed()) {
+            if (msg.role == MessageRole.ASSISTANT) toRemove.add(msg.id) else break
+        }
+        if (toRemove.isNotEmpty()) {
+            try {
+                store.removeMessages(toRemove, fresh.id)
+                _uiState.update { it.copy(messages = it.messages.filterNot { m -> m.id in toRemove }) }
+                llmRuntime.clearKVCache(fresh.id)
+                reloadConversations()
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(errorBannerMessage = "Salk couldn't try again. ${error.message.orEmpty()}") }
+                return
+            }
+        }
+
+        streamAssistantResponse(fresh, preferencesProvider(), isVoiceOrigin = false)
+    }
+
+    suspend fun cancelGeneration() {
+        generationJob?.cancel()
+        compactionDeferred?.cancel()
+        llmRuntime.cancelActiveGeneration()
+    }
+
+    // MARK: - Long Chats
+
+    suspend fun refreshContextBudget() {
+        val prefs = preferencesProvider()
+        val s = _uiState.value
+        val convoId = s.activeConversation?.id
+        val turns = ConversationCompactor.rememberedTurns(s.messages, s.memory)
+
+        var usedTokens = 0
+        if (turns.isNotEmpty()) {
+            val system = systemPrompt(s.activeConversation, prefs, s.memory)
+            val loadedId = llmRuntime.loadedChatModelID()
+            usedTokens = if (loadedId != null) {
+                runCatching { llmRuntime.countTokens(loadedId, turns, system) }
+                    .getOrElse { MemoryBudgetGuard.estimateTokens(turns, system) }
+            } else {
+                MemoryBudgetGuard.estimateTokens(turns, system)
+            }
+        }
+
+        if (_uiState.value.activeConversation?.id != convoId) return
+        val nextBudget = budget(usedTokens, prefs)
+        val latest = _uiState.value
+        val hasPlan = ConversationCompactor.plan(
+            turns = ConversationCompactor.rememberedTurns(latest.messages, latest.memory),
+            measuredTokens = nextBudget.usedTokens,
+            promptLimit = nextBudget.effectivePromptLimit,
+        ) != null
+        val needsChoice = nextBudget.fractionUsed >= ConversationCompactor.compactionThreshold &&
+            (latest.memory.compactionCount >= ConversationCompactor.maximumCompactions || !prefs.autoTrimContext) &&
+            hasPlan
+
+        val updatedConvo = latest.activeConversation?.copy(estimatedTokens = usedTokens)
+        if (updatedConvo != null) store.updateConversation(updatedConvo)
+
+        _uiState.update {
+            it.copy(
+                activeConversation = updatedConvo ?: it.activeConversation,
+                contextBudget = nextBudget,
+                needsLongChatChoice = needsChoice,
+            )
+        }
+    }
+
+    suspend fun forgetOldestMessages() {
+        val s = _uiState.value
+        if (s.isGenerating || s.isCompacting) return
+        val convo = s.activeConversation ?: return
+        val plan = compactionPlan() ?: return
+        remember(ConversationMemory(firstRememberedID = plan.firstRememberedID), convo)
+    }
+
+    suspend fun makeRoom(): Boolean {
+        val s = _uiState.value
+        if (s.isGenerating || s.isCompacting) return false
+        val prefs = preferencesProvider()
+        if (!downloadRuntime.isInstalled(prefs.resolvedChatModel.id)) return false
+        try {
+            loadChatModelIfNeeded(prefs)
+        } catch (error: Throwable) {
+            _uiState.update { it.copy(errorBannerMessage = error.message ?: "Unable to start model.") }
+            return false
+        }
+        return compact(isUrgent = false)
+    }
+
+    private suspend fun compactIfNeeded() {
+        val prefs = preferencesProvider()
+        val s = _uiState.value
+        if (!prefs.autoTrimContext ||
+            s.isGenerating ||
+            s.isCompacting ||
+            s.contextBudget.fractionUsed < ConversationCompactor.compactionThreshold ||
+            s.memory.compactionCount >= ConversationCompactor.maximumCompactions
+        ) {
+            return
+        }
+        compact(isUrgent = false)
+    }
+
+    private suspend fun settleCompaction() {
+        val deferred = compactionDeferred ?: return
+        if (_uiState.value.contextBudget.fractionUsed < ConversationCompactor.urgentThreshold) {
+            deferred.cancel()
+            llmRuntime.cancelActiveGeneration()
+        }
+        runCatching { deferred.await() }
+    }
+
+    private fun compactionPlan(): CompactionPlan? {
+        val s = _uiState.value
+        return ConversationCompactor.plan(
+            turns = ConversationCompactor.rememberedTurns(s.messages, s.memory),
+            measuredTokens = s.contextBudget.usedTokens,
+            promptLimit = s.contextBudget.effectivePromptLimit,
+        )
+    }
+
+    private suspend fun compact(isUrgent: Boolean): Boolean {
+        val s = _uiState.value
+        val convo = s.activeConversation ?: return false
+        val plan = compactionPlan() ?: return false
+        val previous = s.memory
+
+        _uiState.update { it.copy(isCompacting = true) }
+        val deferred = scope.async {
+            val notes = writeNotes(plan, previous.summary)
+            if (_uiState.value.activeConversation?.id != convo.id || (notes == null && !isUrgent)) {
+                return@async false
+            }
+            remember(
+                ConversationMemory(
+                    summary = notes ?: previous.summary,
+                    firstRememberedID = plan.firstRememberedID,
+                    compactionCount = previous.compactionCount + 1,
+                ),
+                convo,
+            )
+            true
+        }
+        compactionDeferred = deferred
+        return try {
+            deferred.await()
+        } catch (_: CancellationException) {
+            deferred.cancel()
+            false
+        } finally {
+            compactionDeferred = null
+            _uiState.update { it.copy(isCompacting = false) }
+        }
+    }
+
+    private suspend fun remember(newMemory: ConversationMemory, conversation: ConversationRecord) {
+        val updated = conversation.copy(
+            memorySummary = newMemory.summary,
+            memoryStartID = newMemory.firstRememberedID,
+            compactionCount = newMemory.compactionCount,
+        )
+        _uiState.update { it.copy(memory = newMemory, activeConversation = updated) }
+        try {
+            store.updateConversation(updated)
+        } catch (error: Throwable) {
+            _uiState.update { it.copy(errorBannerMessage = "Salk couldn't save this chat. ${error.message.orEmpty()}") }
+        }
+        llmRuntime.clearKVCache(conversation.id)
+        refreshContextBudget()
+    }
+
+    private suspend fun writeNotes(plan: CompactionPlan, previousSummary: String?): String? {
+        val prefs = preferencesProvider()
+        val contextTokens = prefs.contextWindow.tokenCount
+        val requestID = UUID.randomUUID().toString()
+        val prompt = ConversationCompactor.summaryPrompt(
+            turns = plan.older,
+            previousSummary = previousSummary,
+            tokenRatio = plan.tokenRatio,
+            contextTokens = contextTokens,
+        )
+        val text = StringBuilder()
+        var isComplete = false
+        try {
+            llmRuntime.streamCompletion(
+                LLMGenerationRequest(
+                    conversationID = requestID,
+                    modelID = prefs.resolvedChatModel.id,
+                    messages = listOf(ChatTurn(role = MessageRole.USER, content = prompt)),
+                    systemPrompt = "",
+                    maxTokens = ConversationCompactor.summaryTokenLimit,
+                    temperature = 0.2,
+                    topP = 0.9,
+                    captureThinking = false,
+                    reasoningBudget = null,
+                    contextSize = contextTokens,
+                ),
+            ).collect { event ->
+                when (event) {
+                    is LLMStreamEvent.TextDelta -> text.append(event.delta)
+                    is LLMStreamEvent.Completed -> isComplete = true
+                    is LLMStreamEvent.ThinkingDelta -> Unit
+                }
+            }
+        } catch (_: Throwable) {
+            isComplete = false
+        }
+        llmRuntime.clearKVCache(requestID)
+        return if (isComplete) ConversationCompactor.cleanSummary(text.toString()) else null
+    }
+
+    // MARK: - Message Actions (Copy & Read Aloud)
+
+    fun copyMessage(turn: ChatTurn) {
+        clipboardCopy(turn.content)
+        _uiState.update { it.copy(copiedMessageID = turn.id) }
+        copiedResetJob?.cancel()
+        copiedResetJob = scope.launch {
+            delay(2_000L)
+            _uiState.update { if (it.copiedMessageID == turn.id) it.copy(copiedMessageID = null) else it }
+        }
+    }
+
+    suspend fun toggleReadAloud(turn: ChatTurn) {
+        if (_uiState.value.speakingMessageID == turn.id) {
+            stopReadAloud()
+            return
+        }
+        readAloud(turn.id, turn.content)
+    }
+
+    suspend fun readAloud(messageID: String, text: String) {
+        val segments = SpeechSegment.segments(text)
+        if (segments.isEmpty()) return
+
+        stopReadAloud()
+        _uiState.update { it.copy(speakingMessageID = messageID, errorBannerMessage = null) }
+
+        val prefs = preferencesProvider()
+        val ttsModel = prefs.resolvedTTSModel
+
+        readAloudJob = scope.launch {
+            try {
+                if (!downloadRuntime.isInstalled(ttsModel.id)) {
+                    _uiState.update {
+                        it.copy(errorBannerMessage = "Salk's voice isn't on this phone. You can download it in Settings, under Models.")
+                    }
+                    return@launch
+                }
+                if (ttsRuntime.loadedTTSModelID() != ttsModel.id) {
+                    ttsRuntime.loadTTSModel(ttsModel, prefs.selectedVoice)
+                }
+
+                fun prepare(index: Int): Deferred<TTSAudioChunk>? {
+                    if (index >= segments.size) return null
+                    val segmentText = segments[index].text
+                    return scope.async { ttsRuntime.synthesize(segmentText, prefs.selectedVoice, prefs.ttsSpeed) }
+                }
+
+                var next = prepare(0)
+                for ((index, segment) in segments.withIndex()) {
+                    val audio = next?.await() ?: return@launch
+                    next = prepare(index + 1)
+                    _uiState.update { it.copy(speakingBlockID = segment.blockID) }
+                    audioPipeline.enqueuePlayback(audio)
+                    audioPipeline.waitForPlaybackCompletion()
+                }
+            } catch (_: CancellationException) {
+                // Stopped by user
+            } catch (error: Throwable) {
+                _uiState.update { it.copy(errorBannerMessage = error.message ?: "Unable to read aloud.") }
+            } finally {
+                _uiState.update { state ->
+                    if (state.speakingMessageID == messageID) {
+                        state.copy(speakingMessageID = null, speakingBlockID = null)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun stopReadAloud() {
+        readAloudJob?.cancel()
+        readAloudJob = null
+        _uiState.update { it.copy(speakingMessageID = null, speakingBlockID = null) }
+        audioPipeline.stopPlaybackImmediately()
+    }
+
+    fun dismissErrorBanner() {
+        _uiState.update { it.copy(errorBannerMessage = null) }
+    }
+
+    // MARK: - Private Streaming Pipeline
+
+    private fun ensureActiveConversation(): ConversationRecord? =
+        _uiState.value.activeConversation ?: createNewConversation()
+
+    private suspend fun loadChatModelIfNeeded(prefs: AppPreferences) {
+        val model = prefs.resolvedChatModel
+        if (llmRuntime.loadedChatModelID() == model.id) return
+        _uiState.update { it.copy(preparation = ReplyPreparation.LOADING_MODEL) }
+        try {
+            llmRuntime.loadChatModel(model, prefs.contextWindow.tokenCount, prefs.kvCachePolicy)
+        } finally {
+            _uiState.update { it.copy(preparation = null) }
+        }
+    }
+
+    private suspend fun streamAssistantResponse(
+        conversation: ConversationRecord,
+        prefs: AppPreferences,
+        isVoiceOrigin: Boolean,
+    ) {
+        if (!downloadRuntime.isInstalled(prefs.resolvedChatModel.id)) {
+            _uiState.update { it.copy(errorBannerMessage = MISSING_MODEL_MESSAGE) }
+            return
+        }
+        if (_uiState.value.isGenerating) return
+
+        val assistantID = UUID.randomUUID().toString()
+        val placeholder = ChatTurn(
+            id = assistantID,
+            role = MessageRole.ASSISTANT,
+            content = "",
+            isVoiceOrigin = isVoiceOrigin,
+            isStreaming = true,
+        )
+        _uiState.update { it.copy(messages = it.messages + placeholder, isGenerating = true) }
+
+        var wasCancelled = false
+        val job = scope.launch {
+            wasCancelled = runGeneration(assistantID, conversation, prefs, isVoiceOrigin)
+        }
+        generationJob = job
+        job.join()
+        generationJob = null
+
+        if (!wasCancelled) {
+            compactIfNeeded()
+        }
+    }
+
+    private suspend fun runGeneration(
+        assistantID: String,
+        conversation: ConversationRecord,
+        prefs: AppPreferences,
+        isVoiceOrigin: Boolean,
+    ): Boolean {
+        val model = prefs.resolvedChatModel
+        val contextTokens = prefs.contextWindow.tokenCount
+        val content = StringBuilder()
+        val thinking = StringBuilder()
+        var thinkingStartMs: Long? = null
+        var thinkingDurationSec: Double? = null
+        var finalStats: GenerationStats? = null
+        var failure: Throwable? = null
+        var wasStopped = false
+
+        try {
+            loadChatModelIfNeeded(prefs)
+            settleCompaction()
+            refreshContextBudget()
+
+            val budgetNow = _uiState.value.contextBudget
+            if (prefs.autoTrimContext && budgetNow.fractionUsed >= ConversationCompactor.urgentThreshold) {
+                _uiState.update { it.copy(preparation = ReplyPreparation.MAKING_ROOM) }
+                compact(isUrgent = true)
+                _uiState.update { it.copy(preparation = null) }
+            }
+
+            val latest = _uiState.value
+            val request = LLMGenerationRequest(
+                conversationID = conversation.id,
+                modelID = model.id,
+                messages = ConversationCompactor.rememberedTurns(latest.messages, latest.memory),
+                systemPrompt = systemPrompt(conversation, prefs, latest.memory),
+                maxTokens = ConversationCompactor.responseTokenLimit(
+                    maxResponseTokens = prefs.maxResponseTokens,
+                    promptTokens = latest.contextBudget.usedTokens,
+                    contextTokens = contextTokens,
+                ),
+                temperature = prefs.temperature,
+                topP = prefs.topP,
+                captureThinking = prefs.enableThinking && model.supportsThinking,
+                reasoningBudget = if (prefs.enableThinking) prefs.reasoningBudget else null,
+                contextSize = contextTokens,
+            )
+
+            var lastFlushNano = System.nanoTime() - FLUSH_INTERVAL_NS
+            llmRuntime.streamCompletion(request).collect { event ->
+                var isFirst = false
+                when (event) {
+                    is LLMStreamEvent.ThinkingDelta -> {
+                        if (thinking.isEmpty()) {
+                            thinkingStartMs = System.currentTimeMillis()
+                            _uiState.update { it.copy(thinkingStartedAtMs = thinkingStartMs) }
+                            isFirst = true
+                        }
+                        thinking.append(event.delta)
+                    }
+                    is LLMStreamEvent.TextDelta -> {
+                        if (content.isEmpty()) {
+                            thinkingDurationSec = thinkingStartMs?.let { (System.currentTimeMillis() - it) / 1000.0 }
+                            isFirst = true
+                        }
+                        content.append(event.delta)
+                    }
+                    is LLMStreamEvent.Completed -> {
+                        finalStats = event.stats
+                        isFirst = true
+                    }
+                }
+                val now = System.nanoTime()
+                if (isFirst || now - lastFlushNano >= FLUSH_INTERVAL_NS) {
+                    lastFlushNano = now
+                    val cStr = content.toString()
+                    val tStr = thinking.toString().ifEmpty { null }
+                    _uiState.update { state ->
+                        val updated = state.messages.map { turn ->
+                            if (turn.id == assistantID) {
+                                turn.copy(content = cStr, thinkingContent = tStr, thinkingDuration = thinkingDurationSec)
+                            } else {
+                                turn
+                            }
+                        }
+                        state.copy(messages = updated)
+                    }
+                }
+            }
+        } catch (_: CancellationException) {
+            wasStopped = true
+        } catch (error: Throwable) {
+            failure = error
+        }
+
+        val finalContent = content.toString()
+        val finalThinking = thinking.toString().ifEmpty { null }
+        val hasAnswer = finalContent.isNotBlank()
+        if (thinkingDurationSec == null) {
+            thinkingDurationSec = thinkingStartMs?.let { (System.currentTimeMillis() - it) / 1000.0 }
+        }
+
+        val bannerError = when {
+            failure != null && !wasStopped -> {
+                if (failure is SalkRuntimeError.ContextOverflow) {
+                    "That's more than Salk can read at once. Try a shorter message, or start a new chat."
+                } else {
+                    failure.message ?: "Salk had a problem while answering."
+                }
+            }
+            !hasAnswer && !wasStopped -> "Salk didn't find the words this time."
+            else -> null
+        }
+
+        _uiState.update { state ->
+            val nextMsgs = if (hasAnswer || wasStopped) {
+                state.messages.map { turn ->
+                    if (turn.id == assistantID) {
+                        turn.copy(
+                            content = finalContent,
+                            thinkingContent = finalThinking,
+                            thinkingDuration = thinkingDurationSec,
+                            isStreaming = false,
+                            stats = finalStats,
+                        )
+                    } else {
+                        turn
+                    }
+                }
+            } else {
+                state.messages.filterNot { it.id == assistantID }
+            }
+            state.copy(
+                messages = nextMsgs,
+                thinkingStartedAtMs = null,
+                preparation = null,
+                isGenerating = false,
+                errorBannerMessage = bannerError ?: state.errorBannerMessage,
+            )
+        }
+
+        if (hasAnswer || wasStopped) {
+            try {
+                store.appendMessage(
+                    conversationId = conversation.id,
+                    id = assistantID,
+                    role = MessageRole.ASSISTANT,
+                    content = finalContent,
+                    thinkingText = finalThinking,
+                    thinkingSeconds = thinkingDurationSec,
+                    stats = finalStats,
+                    isVoiceOrigin = isVoiceOrigin,
+                    modelId = model.id,
+                )
+            } catch (error: Throwable) {
+                _uiState.update {
+                    it.copy(errorBannerMessage = "Salk couldn't save this answer. ${error.message.orEmpty()}")
+                }
+            }
+        }
+
+        reloadConversations()
+        refreshContextBudget()
+        onStatsUpdated?.invoke()
+        return wasStopped
+    }
+
+    companion object {
+        private const val FLUSH_INTERVAL_NS = 25_000_000L // ~40 Hz
+        private const val MISSING_MODEL_MESSAGE =
+            "Salk needs its model to answer, and it's not downloaded on this phone."
+
+        private fun budget(usedTokens: Int, prefs: AppPreferences): ContextBudgetStatus {
+            val maxTokens = prefs.contextWindow.tokenCount
+            return MemoryBudgetGuard.evaluateContextBudget(
+                usedTokens = usedTokens,
+                maxContextTokens = maxTokens,
+                reservedResponseTokens = ConversationCompactor.reservedResponseTokens(
+                    maxResponseTokens = prefs.maxResponseTokens,
+                    contextTokens = maxTokens,
+                ),
+            )
+        }
+
+        private fun systemPrompt(
+            conversation: ConversationRecord?,
+            prefs: AppPreferences,
+            memory: ConversationMemory,
+        ): String {
+            val base = conversation?.systemPrompt?.takeIf { it.isNotEmpty() } ?: prefs.systemPrompt
+            return ConversationCompactor.systemPrompt(base, memory)
+        }
+
+        internal fun deriveTitle(prompt: String): String {
+            val singleLine = prompt.replace("\n", " ").trim()
+            if (singleLine.length <= 44) return singleLine
+            val prefix = singleLine.take(44)
+            val lastSpace = prefix.lastIndexOf(' ')
+            return if (lastSpace > 16) "${prefix.substring(0, lastSpace)}…" else "$prefix…"
+        }
+    }
+}

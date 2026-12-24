@@ -1,0 +1,580 @@
+package com.binarybears.salk.ui.settings
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.binarybears.salk.core.catalog.ByteFormatting
+import com.binarybears.salk.core.domain.SupertonicVoice
+import com.binarybears.salk.core.memory.ContextWindowPreset
+import com.binarybears.salk.core.memory.KVCacheCompressionMode
+import com.binarybears.salk.ui.theme.SalkButtonStyle
+import com.binarybears.salk.ui.theme.SalkCardContainer
+import com.binarybears.salk.ui.theme.SalkFilledButton
+import com.binarybears.salk.ui.theme.SalkHairline
+import com.binarybears.salk.ui.theme.SalkIconButton
+import com.binarybears.salk.ui.theme.SalkSectionHeader
+import com.binarybears.salk.ui.theme.SalkSheet
+import com.binarybears.salk.ui.theme.SalkSpace
+import com.binarybears.salk.ui.theme.SalkTheme
+import com.binarybears.salk.ui.theme.SalkType
+import com.binarybears.salk.ui.theme.WhyFreeSheet
+import com.binarybears.salk.viewmodel.AppViewModel
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsScreen(
+    appViewModel: AppViewModel,
+    onClose: () -> Unit,
+    onOpenModels: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = SalkTheme.colors
+    val scope = rememberCoroutineScope()
+    val appState by appViewModel.uiState.collectAsState()
+    val modelState by appViewModel.modelManagerViewModel.uiState.collectAsState()
+    val prefs = appState.preferences
+
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var showVoicePicker by remember { mutableStateOf(false) }
+    var showContextPicker by remember { mutableStateOf(false) }
+    var showKVPicker by remember { mutableStateOf(false) }
+    var showWhyFree by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var confirmDeleteChats by remember { mutableStateOf(false) }
+
+    if (showDiagnostics) {
+        DiagnosticsScreen(
+            appViewModel = appViewModel,
+            onBack = { showDiagnostics = false },
+            modifier = modifier,
+        )
+        return
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(c.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SalkSpace.pageHorizontal, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(text = "Settings", style = SalkType.title, color = c.inkPrimary)
+            SalkIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = "Close settings",
+                onClick = onClose,
+            )
+        }
+        SalkHairline()
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = SalkSpace.pageHorizontal, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            // Core settings
+            Column {
+                SalkSectionHeader(title = "Salk on this phone")
+                SalkCardContainer {
+                    NavigationSettingRow(
+                        title = "Models",
+                        subtitle = "${prefs.resolvedChatModel.friendlyName} · ${ByteFormatting.formatShort(modelState.storageSummary.modelsBytes)} on phone",
+                        onClick = onOpenModels,
+                    )
+                    SalkHairline()
+                    NavigationSettingRow(
+                        title = "Voice",
+                        subtitle = "${prefs.selectedVoice.firstName} · ${prefs.selectedVoice.toneDescription}",
+                        onClick = { showVoicePicker = true },
+                    )
+                    SalkHairline()
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(text = "Speaking speed", style = SalkType.body, color = c.inkPrimary)
+                            Text(
+                                text = String.format(Locale.US, "%.2fx", prefs.ttsSpeed),
+                                style = SalkType.subbody.copy(fontWeight = FontWeight.Medium),
+                                color = c.inkSecondary,
+                            )
+                        }
+                        Slider(
+                            value = prefs.ttsSpeed.toFloat(),
+                            onValueChange = { v ->
+                                val stepped = ((v * 20f).roundToInt() / 20.0).coerceIn(0.75, 1.40)
+                                appViewModel.updatePreferences { it.copy(ttsSpeed = stepped) }
+                            },
+                            valueRange = 0.75f..1.40f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = c.accent,
+                                activeTrackColor = c.accent,
+                                inactiveTrackColor = c.surfaceSecondary,
+                            ),
+                        )
+                    }
+                    SalkHairline()
+                    ToggleSettingRow(
+                        title = "Sum up long chats automatically",
+                        subtitle = "Keeps older chats nimble without losing what matters",
+                        checked = prefs.autoTrimContext,
+                        onCheckedChange = { checked ->
+                            appViewModel.updatePreferences { it.copy(autoTrimContext = checked) }
+                        },
+                    )
+                    SalkHairline()
+                    NavigationSettingRow(
+                        title = "Why is Salk free?",
+                        subtitle = "No servers, no subscriptions, no tracking",
+                        onClick = { showWhyFree = true },
+                    )
+                }
+            }
+
+            // Collapsible Advanced section
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAdvanced = !showAdvanced }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "ADVANCED",
+                        style = SalkType.overline,
+                        color = c.inkTertiary,
+                    )
+                    Icon(
+                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = c.inkTertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                AnimatedVisibility(visible = showAdvanced) {
+                    SalkCardContainer {
+                        NavigationSettingRow(
+                            title = "Diagnostics",
+                            subtitle = "Runtime health, RAM, GPU/CPU backend, privacy audit",
+                            onClick = { showDiagnostics = true },
+                        )
+                        SalkHairline()
+                        ToggleSettingRow(
+                            title = "Show answer speed",
+                            subtitle = "Display tokens per second under replies",
+                            checked = prefs.showsSpeed,
+                            onCheckedChange = { checked ->
+                                appViewModel.updatePreferences { it.copy(showsSpeed = checked) }
+                            },
+                        )
+                        SalkHairline()
+                        NavigationSettingRow(
+                            title = "Context window",
+                            subtitle = "${prefs.contextWindow.displayName} · ${prefs.contextWindow.subtitle}",
+                            onClick = { showContextPicker = true },
+                        )
+                        SalkHairline()
+                        NavigationSettingRow(
+                            title = "KV cache compression",
+                            subtitle = prefs.kvCacheMode.displayName,
+                            onClick = { showKVPicker = true },
+                        )
+                        SalkHairline()
+                        StepperSettingRow(
+                            title = "Max answer length",
+                            valueText = "${prefs.maxResponseTokens} tokens",
+                            canDecrement = prefs.maxResponseTokens > 512,
+                            canIncrement = prefs.maxResponseTokens < 4096,
+                            onDecrement = {
+                                appViewModel.updatePreferences {
+                                    it.copy(maxResponseTokens = maxOf(512, it.maxResponseTokens - 256))
+                                }
+                            },
+                            onIncrement = {
+                                appViewModel.updatePreferences {
+                                    it.copy(maxResponseTokens = minOf(4096, it.maxResponseTokens + 256))
+                                }
+                            },
+                        )
+                        SalkHairline()
+                        StepperSettingRow(
+                            title = "Reasoning budget",
+                            valueText = "${prefs.reasoningBudget} tokens",
+                            canDecrement = prefs.reasoningBudget > 256,
+                            canIncrement = prefs.reasoningBudget < 4096,
+                            onDecrement = {
+                                appViewModel.updatePreferences {
+                                    it.copy(reasoningBudget = maxOf(256, it.reasoningBudget - 256))
+                                }
+                            },
+                            onIncrement = {
+                                appViewModel.updatePreferences {
+                                    it.copy(reasoningBudget = minOf(4096, it.reasoningBudget + 256))
+                                }
+                            },
+                        )
+                        SalkHairline()
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(text = "Creativity (temperature)", style = SalkType.body, color = c.inkPrimary)
+                                Text(
+                                    text = String.format(Locale.US, "%.2f", prefs.temperature),
+                                    style = SalkType.subbody.copy(fontWeight = FontWeight.Medium),
+                                    color = c.inkSecondary,
+                                )
+                            }
+                            Slider(
+                                value = prefs.temperature.toFloat(),
+                                onValueChange = { v ->
+                                    val stepped = ((v * 20f).roundToInt() / 20.0).coerceIn(0.0, 1.2)
+                                    appViewModel.updatePreferences { it.copy(temperature = stepped) }
+                                },
+                                valueRange = 0.0f..1.2f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = c.accent,
+                                    activeTrackColor = c.accent,
+                                    inactiveTrackColor = c.surfaceSecondary,
+                                ),
+                            )
+                        }
+                        SalkHairline()
+                        ToggleSettingRow(
+                            title = "Low-memory voice mode",
+                            subtitle = "Unload voice models immediately after each voice session",
+                            checked = prefs.lowMemoryVoiceMode,
+                            onCheckedChange = { checked ->
+                                appViewModel.updatePreferences { it.copy(lowMemoryVoiceMode = checked) }
+                            },
+                        )
+                        SalkHairline()
+                        NavigationSettingRow(
+                            title = if (modelState.isClearingCaches) "Clearing temporary files…" else "Clear temporary files",
+                            subtitle = "${ByteFormatting.formatBytes(modelState.storageSummary.kvCacheBytes)} of conversation cache",
+                            onClick = {
+                                if (!modelState.isClearingCaches) {
+                                    scope.launch { appViewModel.modelManagerViewModel.clearCaches() }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            // Danger action: delete all chats
+            SalkFilledButton(
+                text = "Delete all chats",
+                style = SalkButtonStyle.OUTLINE,
+                onClick = { confirmDeleteChats = true },
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+
+    if (showWhyFree) {
+        WhyFreeSheet(onDismiss = { showWhyFree = false })
+    }
+
+    if (showVoicePicker) {
+        SalkSheet(onDismissRequest = { showVoicePicker = false }, title = "Salk's voice") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SupertonicVoice.entries.forEachIndexed { idx, voice ->
+                    val selected = prefs.selectedVoice == voice
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                appViewModel.updatePreferences { it.copy(selectedVoice = voice) }
+                                showVoicePicker = false
+                            }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Text(text = voice.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
+                            Text(text = voice.toneDescription, style = SalkType.caption, color = c.inkSecondary)
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = c.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (idx < SupertonicVoice.entries.lastIndex) SalkHairline()
+                }
+            }
+        }
+    }
+
+    if (showContextPicker) {
+        val safePresets = ContextWindowPreset.safePresets(appState.diagnostics.memoryProfile.physicalMemoryBytes)
+        SalkSheet(onDismissRequest = { showContextPicker = false }, title = "Context window") {
+            safePresets.forEachIndexed { idx, preset ->
+                val selected = prefs.contextWindow == preset
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            appViewModel.updatePreferences { it.copy(contextWindow = preset) }
+                            showContextPicker = false
+                        }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = preset.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
+                        Text(text = preset.subtitle, style = SalkType.caption, color = c.inkSecondary)
+                    }
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (idx < safePresets.lastIndex) SalkHairline()
+            }
+        }
+    }
+
+    if (showKVPicker) {
+        SalkSheet(onDismissRequest = { showKVPicker = false }, title = "KV cache compression") {
+            KVCacheCompressionMode.entries.forEachIndexed { idx, mode ->
+                val selected = prefs.kvCacheMode == mode
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            appViewModel.updatePreferences { it.copy(kvCacheMode = mode) }
+                            showKVPicker = false
+                        }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = mode.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
+                        Text(text = mode.summary, style = SalkType.caption, color = c.inkSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (idx < KVCacheCompressionMode.entries.lastIndex) SalkHairline()
+            }
+        }
+    }
+
+    if (confirmDeleteChats) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteChats = false },
+            containerColor = c.sheet,
+            titleContentColor = c.inkPrimary,
+            textContentColor = c.inkSecondary,
+            title = { Text("Delete all chats?") },
+            text = { Text("Every conversation and its local memory cache will be removed from this phone permanently.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteChats = false
+                        scope.launch { appViewModel.chatViewModel.deleteAllConversations() }
+                    },
+                ) {
+                    Text("Delete all", color = c.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteChats = false }) {
+                    Text("Cancel", color = c.inkSecondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun NavigationSettingRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val c = SalkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = SalkType.body, color = c.inkPrimary)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(text = subtitle, style = SalkType.caption, color = c.inkSecondary)
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = c.inkTertiary,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun ToggleSettingRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val c = SalkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = SalkType.body, color = c.inkPrimary)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(text = subtitle, style = SalkType.caption, color = c.inkSecondary)
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = c.onAccent,
+                checkedTrackColor = c.accent,
+                uncheckedThumbColor = c.inkSecondary,
+                uncheckedTrackColor = c.surfaceSecondary,
+                uncheckedBorderColor = c.hairline,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun StepperSettingRow(
+    title: String,
+    valueText: String,
+    canDecrement: Boolean,
+    canIncrement: Boolean,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+) {
+    val c = SalkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = SalkType.body, color = c.inkPrimary)
+            Text(text = valueText, style = SalkType.caption, color = c.inkSecondary)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SalkIconButton(
+                icon = Icons.Rounded.Remove,
+                contentDescription = "Decrease $title",
+                onClick = onDecrement,
+                enabled = canDecrement,
+                background = c.surfaceSecondary,
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            SalkIconButton(
+                icon = Icons.Rounded.Add,
+                contentDescription = "Increase $title",
+                onClick = onIncrement,
+                enabled = canIncrement,
+                background = c.surfaceSecondary,
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+        }
+    }
+}
