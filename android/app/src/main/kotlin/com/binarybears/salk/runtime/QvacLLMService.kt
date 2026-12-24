@@ -1,5 +1,6 @@
 package com.binarybears.salk.runtime
 
+import android.util.Log
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.ChatTurn
@@ -76,24 +77,39 @@ class QvacLLMService(
     private var currentKVFormat: String = "Not Loaded"
     private var currentBackendDevice: String = "Not Loaded"
     private var currentContextSize: Int = ContextWindowPreset.STANDARD_8K.tokenCount
+    private var requestedContextSize: Int = ContextWindowPreset.STANDARD_8K.tokenCount
+    private var currentDiskAssisted: Boolean = false
     private var currentKVPolicy: KVCachePolicy = KVCachePolicy.default
     private var lastLoadResult: LLMLoadResult? = null
     private var activeRun: QvacCompletionRun? = null
     private var lastStats: GenerationStats? = null
+    /** Set once OpenCL reports it does not support quantized KV caches on this GPU, avoiding repeat retries. */
+    @Volatile
+    private var openclRequiresUnquantizedKV: Boolean = false
 
     suspend fun lastGenerationStats(): GenerationStats? = mutex.withLock { lastStats }
+    suspend fun didContextFallback(): Boolean = mutex.withLock {
+        loadedRuntimeModelID != null && currentContextSize < requestedContextSize
+    }
 
     suspend fun resetLoadedState() = mutex.withLock {
         loadedCatalogModelID = null
         loadedRuntimeModelID = null
         currentKVFormat = "Not Loaded"
         currentBackendDevice = "Not Loaded"
+        currentDiskAssisted = false
         lastLoadResult = null
         activeRun = null
     }
 
     override suspend fun loadedChatModelID(): String? = mutex.withLock { loadedCatalogModelID }
     override suspend fun activeKVCacheFormat(): String = mutex.withLock { currentKVFormat }
+    override suspend fun activeContextSize(): Int? = mutex.withLock {
+        if (loadedRuntimeModelID != null) currentContextSize else null
+    }
+    override suspend fun isDiskAssistedMemory(): Boolean = mutex.withLock {
+        loadedRuntimeModelID != null && currentDiskAssisted
+    }
     override suspend fun backendDevice(): String = mutex.withLock {
         if (loadedCatalogModelID == null) "Not Loaded" else currentBackendDevice
     }
@@ -173,13 +189,21 @@ class QvacLLMService(
         }
 
         val physicalMemory = memoryObserver.currentPhysicalMemoryBytes()
-        val maxSafeContext = ContextWindowPreset.maximumSafe(physicalMemory).tokenCount
-        val resolvedContext = maxOf(2048, minOf(contextSize, maxSafeContext))
+        val availableMemory = memoryObserver.currentAvailableMemoryBytes()
+        val contextLadder = MemoryBudgetGuard.contextFallbackLadder(
+            requestedTokens = contextSize,
+            physicalMemoryBytes = physicalMemory,
+            availableMemoryBytes = availableMemory,
+            model = model,
+            kvCacheMode = kvPolicy.mode,
+        )
+        val initialContext = contextLadder.first()
 
         mutex.withLock {
             if (loadedCatalogModelID == model.id &&
                 loadedRuntimeModelID != null &&
-                currentContextSize == resolvedContext &&
+                requestedContextSize == contextSize &&
+                currentContextSize <= initialContext &&
                 currentKVPolicy == kvPolicy &&
                 lastLoadResult != null
             ) {
@@ -195,8 +219,20 @@ class QvacLLMService(
         runtimeManager.checkpointDirectory.mkdirs()
         runtimeManager.openclCacheDirectory.mkdirs()
 
-        val tightMemory = MemoryBudgetGuard.isTightMemory(memoryObserver.currentAvailableMemoryBytes())
-        val attempts = kvPolicy.loadAttempts(tightMemory = tightMemory)
+        val tightMemory = MemoryBudgetGuard.isTightMemory(availableMemory)
+        val initialDiskAssisted = MemoryBudgetGuard.shouldUseDiskAssistedMemory(
+            physicalMemoryBytes = physicalMemory,
+            availableMemoryBytes = availableMemory,
+            model = model,
+        )
+        val criticalMemory = MemoryBudgetGuard.isCriticalAvailableMemory(availableMemory)
+        val rawAttempts = kvPolicy.loadAttempts(tightMemory = tightMemory)
+        val attempts = if (openclRequiresUnquantizedKV) {
+            rawAttempts.filter { it.cacheTypeK == "f16" && it.cacheTypeV == "f16" }
+                .ifEmpty { listOf(com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto) }
+        } else {
+            rawAttempts
+        }
         val checkpointStorage = if (kvPolicy.checkpointConfig.cacheCheckpointStorage == "memory") {
             LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage.MEMORY
         } else {
@@ -206,79 +242,142 @@ class QvacLLMService(
         var lastFailure: Throwable? = null
 
         // First try letting @qvac/inference pick the optimal Android backend (OpenCL / CPU per device).
-        // If every KV attempt fails, make one final explicit CPU + FP16 fallback attempt.
-        val loadPlan: List<Pair<com.binarybears.salk.core.memory.KVCacheLoadAttempt, String?>> =
+        // If every KV attempt fails at a context size, step down the context window ladder before
+        // falling back to explicit CPU + FP16.
+        val kvLoadPlan: List<Pair<com.binarybears.salk.core.memory.KVCacheLoadAttempt, String?>> =
             attempts.map { it to null } + (com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto to "cpu")
 
-        for ((index, entry) in loadPlan.withIndex()) {
-            val (attempt, forcedDevice) = entry
-            val flashAttn = when (attempt.flashAttention.lowercase()) {
-                "on" -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.ON
-                "off" -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.OFF
-                else -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.AUTO
-            }
-
-            val config = LoadModelSrcRequestLlamacppCompletionModelConfig(
-                ctxSize = resolvedContext.toDouble(),
-                device = forcedDevice,
-                gpuLayers = if (forcedDevice == "cpu") 0.0 else null,
-                loadMode = LoadModelSrcRequestLlamacppCompletionModelConfigLoadMode.MMAP,
-                cacheCheckpoints = kvPolicy.checkpointConfig.cacheCheckpoints.toLong(),
-                cacheCheckpointsMaxBytes = kvPolicy.checkpointConfig.cacheCheckpointsMaxBytes.toLong(),
-                cacheCheckpointStorage = checkpointStorage,
-                cacheCheckpointDir = runtimeManager.checkpointDirectory.absolutePath,
-                cacheRamMib = kvPolicy.checkpointConfig.cacheRamMib.toLong(),
-                cacheTypeK = attempt.cacheTypeK,
-                cacheTypeV = attempt.cacheTypeV,
-                flashAttention = flashAttn,
-                fit = kvPolicy.checkpointConfig.fit,
-                fitCtx = minOf(kvPolicy.checkpointConfig.fitCtx, resolvedContext).toLong(),
-                openclCacheDir = runtimeManager.openclCacheDirectory.absolutePath,
-            )
-
-            val loadRequest = LoadModelRequest.LoadModelSrcRequest(
-                LoadModelSrcRequest.LlamacppCompletion(
-                    LoadModelSrcRequestLlamacppCompletion(
-                        modelSrc = model.src,
-                        modelName = model.qvacConstantName,
-                        sha256Checksum = model.sha256Checksum.ifEmpty { null },
-                        requireSecureTransport = true,
-                        modelFitPolicy = LoadModelSrcRequestLlamacppCompletionModelFitPolicy.LOG,
-                        modelConfig = config,
-                    ),
-                ),
-            )
-
-            try {
-                val response = client.models.load(loadRequest)
-                if (!response.success || response.modelId.isNullOrEmpty()) {
-                    throw SalkRuntimeError.ModelLoadFailed(
-                        modelID = model.id,
-                        reason = response.error ?: "Worker returned empty modelId",
-                    )
+        var totalAttempts = 0
+        for (candidateContext in contextLadder) {
+            var skipQuantizedForThisContext = openclRequiresUnquantizedKV
+            for ((index, entry) in kvLoadPlan.withIndex()) {
+                val (attempt, forcedDevice) = entry
+                val isQuantizedKV = attempt.cacheTypeK != "f16" || attempt.cacheTypeV != "f16"
+                if (forcedDevice == null && skipQuantizedForThisContext && isQuantizedKV) {
+                    continue
                 }
-                val runtimeModelID = response.modelId!!
-                val backendLabel = if (forcedDevice == "cpu") "CPU" else "Auto (OpenCL / CPU)"
-                val result = LLMLoadResult(
-                    modelID = model.id,
-                    resolvedContextSize = resolvedContext,
-                    appliedAttempt = attempt,
-                    backendDevice = backendLabel,
-                    usedFallback = index > 0,
+                // When falling back to uncompressed FP16 KV cache on tight RAM, respect the FP16 RAM ceiling.
+                val effectiveCtx = if (!isQuantizedKV && candidateContext > 8192 && availableMemory > 0L) {
+                    val f16Safe = MemoryBudgetGuard.optimalContextWindow(
+                        physicalMemoryBytes = physicalMemory,
+                        availableMemoryBytes = availableMemory,
+                        model = model,
+                        kvCacheMode = com.binarybears.salk.core.memory.KVCacheCompressionMode.F16,
+                        modelAlreadyLoaded = false,
+                    ).tokenCount
+                    minOf(candidateContext, f16Safe)
+                } else {
+                    candidateContext
+                }
+                totalAttempts += 1
+                val flashAttn = when (attempt.flashAttention.lowercase()) {
+                    "on" -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.ON
+                    "off" -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.OFF
+                    else -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.AUTO
+                }
+
+                val useDiskAssisted = initialDiskAssisted || effectiveCtx < initialContext || forcedDevice == "cpu"
+                val effectiveCheckpointStorage = if (useDiskAssisted) {
+                    LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage.DISK
+                } else {
+                    checkpointStorage
+                }
+                val effectiveFitCtx = if (useDiskAssisted || criticalMemory) {
+                    minOf(2048, effectiveCtx).toLong()
+                } else {
+                    minOf(kvPolicy.checkpointConfig.fitCtx, effectiveCtx).toLong()
+                }
+                val config = LoadModelSrcRequestLlamacppCompletionModelConfig(
+                    ctxSize = effectiveCtx.toDouble(),
+                    device = forcedDevice,
+                    gpuLayers = if (forcedDevice == "cpu") 0.0 else null,
+                    loadMode = LoadModelSrcRequestLlamacppCompletionModelConfigLoadMode.MMAP,
+                    cacheCheckpoints = kvPolicy.checkpointConfig.cacheCheckpoints.toLong(),
+                    cacheCheckpointsMaxBytes = kvPolicy.checkpointConfig.cacheCheckpointsMaxBytes.toLong(),
+                    cacheCheckpointStorage = effectiveCheckpointStorage,
+                    cacheCheckpointDir = runtimeManager.checkpointDirectory.absolutePath,
+                    cacheRamMib = if (useDiskAssisted) 0L else kvPolicy.checkpointConfig.cacheRamMib.toLong(),
+                    cacheTypeK = attempt.cacheTypeK,
+                    cacheTypeV = attempt.cacheTypeV,
+                    flashAttention = flashAttn,
+                    fit = kvPolicy.checkpointConfig.fit,
+                    fitCtx = effectiveFitCtx,
+                    openclCacheDir = runtimeManager.openclCacheDirectory.absolutePath,
                 )
-                mutex.withLock {
-                    loadedCatalogModelID = model.id
-                    loadedRuntimeModelID = runtimeModelID
-                    currentKVFormat = attempt.displayLabel
-                    currentBackendDevice = backendLabel
-                    currentContextSize = resolvedContext
-                    currentKVPolicy = kvPolicy
-                    lastLoadResult = result
+
+                val loadRequest = LoadModelRequest.LoadModelSrcRequest(
+                    LoadModelSrcRequest.LlamacppCompletion(
+                        LoadModelSrcRequestLlamacppCompletion(
+                            modelSrc = model.src,
+                            modelName = model.qvacConstantName,
+                            sha256Checksum = model.sha256Checksum.ifEmpty { null },
+                            requireSecureTransport = true,
+                            modelFitPolicy = LoadModelSrcRequestLlamacppCompletionModelFitPolicy.LOG,
+                            modelConfig = config,
+                        ),
+                    ),
+                )
+
+                try {
+                    Log.i(
+                        TAG,
+                        "Loading LLM model=${model.id} attempt=$totalAttempts " +
+                            "kv=${attempt.cacheTypeK}/${attempt.cacheTypeV} fa=${attempt.flashAttention} " +
+                            "ctx=$effectiveCtx (requested=$contextSize) device=${forcedDevice ?: "auto"}",
+                    )
+                    val response = client.models.load(loadRequest)
+                    if (!response.success || response.modelId.isNullOrEmpty()) {
+                        throw SalkRuntimeError.ModelLoadFailed(
+                            modelID = model.id,
+                            reason = response.error ?: "Worker returned empty modelId",
+                        )
+                    }
+                    val runtimeModelID = response.modelId!!
+                    val backendLabel = if (forcedDevice == "cpu") "CPU" else "Auto (OpenCL / CPU)"
+                    val didFallback = index > 0 || effectiveCtx < contextSize
+                    Log.i(
+                        TAG,
+                        "Loaded LLM model=${model.id} ctx=$effectiveCtx (requested=$contextSize) " +
+                            "kv=${attempt.displayLabel} backend=$backendLabel diskAssisted=$useDiskAssisted " +
+                            "usedFallback=$didFallback",
+                    )
+                    val result = LLMLoadResult(
+                        modelID = model.id,
+                        resolvedContextSize = effectiveCtx,
+                        appliedAttempt = attempt,
+                        backendDevice = backendLabel,
+                        usedFallback = didFallback,
+                        isDiskAssistedMemory = useDiskAssisted,
+                    )
+                    mutex.withLock {
+                        loadedCatalogModelID = model.id
+                        loadedRuntimeModelID = runtimeModelID
+                        currentKVFormat = attempt.displayLabel
+                        currentBackendDevice = backendLabel
+                        requestedContextSize = contextSize
+                        currentContextSize = effectiveCtx
+                        currentDiskAssisted = useDiskAssisted
+                        currentKVPolicy = kvPolicy
+                        lastLoadResult = result
+                    }
+                    runtimeManager.recordError(null)
+                    return result
+                } catch (error: Throwable) {
+                    val msg = error.message.orEmpty()
+                    Log.w(
+                        TAG,
+                        "LLM load attempt $totalAttempts (ctx=$effectiveCtx, ${attempt.displayLabel}, " +
+                            "device=${forcedDevice ?: "auto"}) failed: $msg",
+                    )
+                    if (forcedDevice == null &&
+                        isQuantizedKV &&
+                        msg.contains("not supported on the OpenCL", ignoreCase = true)
+                    ) {
+                        openclRequiresUnquantizedKV = true
+                        skipQuantizedForThisContext = true
+                    }
+                    lastFailure = error
                 }
-                runtimeManager.recordError(null)
-                return result
-            } catch (error: Throwable) {
-                lastFailure = error
             }
         }
 
@@ -297,6 +396,7 @@ class QvacLLMService(
             loadedRuntimeModelID = null
             currentKVFormat = "Not Loaded"
             currentBackendDevice = "Not Loaded"
+            currentDiskAssisted = false
             lastLoadResult = null
             id
         } ?: return
@@ -466,6 +566,12 @@ class QvacLLMService(
                     activeKVFormat = kvFormat,
                 )
                 mutex.withLock { lastStats = generationStats }
+                Log.i(
+                    TAG,
+                    "Completion finished backend=${statsSource?.backendDevice ?: deviceLabel} " +
+                        "kv=$kvFormat tok/s=${"%.1f".format(tokensPerSecond)} " +
+                        "prompt=$promptTokens cached=$cachedTokens gen=$completionTokens ttftMs=${ttftMs.roundToInt()}",
+                )
                 runtimeManager.recordError(null)
                 send(LLMStreamEvent.Completed(generationStats))
             } finally {
@@ -522,6 +628,8 @@ class QvacLLMService(
     }
 
     companion object {
+        private const val TAG = "SalkLLM"
+
         private fun buildQvacHistory(messages: List<ChatTurn>, systemPrompt: String): List<QvacMessage> {
             val result = ArrayList<QvacMessage>(messages.size + 1)
             val trimmedSystem = systemPrompt.trim()

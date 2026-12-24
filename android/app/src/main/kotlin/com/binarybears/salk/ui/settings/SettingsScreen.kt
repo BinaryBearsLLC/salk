@@ -225,9 +225,15 @@ fun SettingsScreen(
                             },
                         )
                         SalkHairline()
+                        val effectivePreset = appViewModel.resolvedContextWindowPreset(prefs, appState.diagnostics)
+                        val contextSubtitle = if (prefs.contextWindowAuto) {
+                            "Auto · ${effectivePreset.displayName} (adapts to available RAM)"
+                        } else {
+                            "${prefs.contextWindow.displayName} · Manual (with RAM fallback)"
+                        }
                         NavigationSettingRow(
                             title = "Context window",
-                            subtitle = "${prefs.contextWindow.displayName} · ${prefs.contextWindow.subtitle}",
+                            subtitle = contextSubtitle,
                             onClick = { showContextPicker = true },
                         )
                         SalkHairline()
@@ -376,14 +382,56 @@ fun SettingsScreen(
 
     if (showContextPicker) {
         val safePresets = ContextWindowPreset.safePresets(appState.diagnostics.memoryProfile.physicalMemoryBytes)
+        val autoPreset = appViewModel.resolvedContextWindowPreset(
+            prefs.copy(contextWindowAuto = true),
+            appState.diagnostics,
+        )
         SalkSheet(onDismissRequest = { showContextPicker = false }, title = "Context window") {
+            // Auto (RAM-aware) option
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        appViewModel.updatePreferences {
+                            it.copy(contextWindowAuto = true, contextWindow = autoPreset)
+                        }
+                        showContextPicker = false
+                    }
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Auto (${autoPreset.displayName} now)",
+                        style = SalkType.bodyMedium,
+                        color = c.inkPrimary,
+                    )
+                    Text(
+                        text = "Measures available RAM automatically and steps down if memory gets tight",
+                        style = SalkType.caption,
+                        color = c.inkSecondary,
+                    )
+                }
+                if (prefs.contextWindowAuto) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = c.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            SalkHairline()
             safePresets.forEachIndexed { idx, preset ->
-                val selected = prefs.contextWindow == preset
+                val selected = !prefs.contextWindowAuto && prefs.contextWindow == preset
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            appViewModel.updatePreferences { it.copy(contextWindow = preset) }
+                            appViewModel.updatePreferences {
+                                it.copy(contextWindowAuto = false, contextWindow = preset)
+                            }
                             showContextPicker = false
                         }
                         .padding(vertical = 12.dp),

@@ -108,6 +108,8 @@ data class AppPreferences(
     val selectedSTTModelID: String = ModelCatalog.defaultSTTModel.id,
     val selectedTTSModelID: String = ModelCatalog.defaultTTSModel.id,
     val contextWindow: ContextWindowPreset = ContextWindowPreset.STANDARD_8K,
+    /** When true, Salk measures available RAM and picks the largest safe context window automatically. */
+    val contextWindowAuto: Boolean = true,
     val kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
     val enableThinking: Boolean = false,
     val reasoningBudget: Int = 1024,
@@ -197,6 +199,9 @@ data class RuntimeDiagnostics(
     val activeTTSModelID: String? = null,
     val llmBackendDevice: String = "Not Loaded",
     val activeKVCacheFormat: String = "Not Loaded",
+    val activeContextTokens: Int? = null,
+    val didContextFallback: Boolean = false,
+    val isDiskAssistedMemory: Boolean = false,
     val sttBackendLabel: String? = null,
     val lastTokensPerSecond: Double? = null,
     val lastPromptTokens: Int? = null,

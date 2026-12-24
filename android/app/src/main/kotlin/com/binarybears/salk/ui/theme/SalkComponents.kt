@@ -186,22 +186,27 @@ fun SalkIconButton(
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
 ) {
-    Box(
+    val resolvedBg = if (enabled) background else background.copy(alpha = background.alpha * 0.4f)
+    val resolvedTint = if (enabled) tint else tint.copy(alpha = tint.alpha * 0.4f)
+    Surface(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(background)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { this.contentDescription = contentDescription }
-            .alpha(if (enabled) 1f else 0.4f),
-        contentAlignment = Alignment.Center,
+            .semantics { this.contentDescription = contentDescription },
+        shape = CircleShape,
+        color = resolvedBg,
+        contentColor = resolvedTint,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(iconSize),
-        )
+        Box(
+            modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = resolvedTint,
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }
 

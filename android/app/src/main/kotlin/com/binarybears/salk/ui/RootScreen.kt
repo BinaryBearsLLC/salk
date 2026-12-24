@@ -27,6 +27,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -136,8 +138,14 @@ fun RootScreen(
                             style = SalkType.sectionTitle.copy(fontWeight = FontWeight.SemiBold),
                             color = c.inkPrimary,
                         )
+                        val subtitle = when {
+                            appState.isOffline && appState.diagnostics.isDiskAssistedMemory -> "Offline · Disk assist"
+                            appState.isOffline -> "Offline · On this phone"
+                            appState.diagnostics.isDiskAssistedMemory -> "On this phone · Disk assist"
+                            else -> "On this phone"
+                        }
                         Text(
-                            text = if (appState.isOffline) "Offline · On this phone" else "On this phone",
+                            text = subtitle,
                             style = SalkType.caption,
                             color = if (appState.isOffline) c.accent else c.inkTertiary,
                         )
@@ -172,27 +180,52 @@ fun RootScreen(
 
         // Full-screen Settings overlay
         if (appState.isSettingsPresented) {
-            SettingsScreen(
-                appViewModel = appViewModel,
-                onClose = { appViewModel.setSettingsPresented(false) },
-                onOpenModels = { appViewModel.setModelManagerPresented(true) },
-            )
+            OverlayTouchBlocker {
+                SettingsScreen(
+                    appViewModel = appViewModel,
+                    onClose = { appViewModel.setSettingsPresented(false) },
+                    onOpenModels = { appViewModel.setModelManagerPresented(true) },
+                )
+            }
         }
 
         // Full-screen Model Manager overlay (renders above Settings when opened from Settings)
         if (appState.isModelManagerPresented) {
-            ModelManagerScreen(
-                appViewModel = appViewModel,
-                onClose = { appViewModel.setModelManagerPresented(false) },
-            )
+            OverlayTouchBlocker {
+                ModelManagerScreen(
+                    appViewModel = appViewModel,
+                    onClose = { appViewModel.setModelManagerPresented(false) },
+                )
+            }
         }
 
         // Full-screen Voice Loop overlay
         if (appState.isVoiceSheetPresented) {
-            VoiceLoopScreen(
-                appViewModel = appViewModel,
-                onClose = { appViewModel.setVoiceSheetPresented(false) },
-            )
+            OverlayTouchBlocker {
+                VoiceLoopScreen(
+                    appViewModel = appViewModel,
+                    onClose = { appViewModel.setVoiceSheetPresented(false) },
+                )
+            }
         }
+    }
+}
+
+/** Consumes unhandled pointer events so full-screen overlays never leak taps to screens behind them. */
+@Composable
+private fun OverlayTouchBlocker(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            },
+    ) {
+        content()
     }
 }

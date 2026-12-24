@@ -144,4 +144,48 @@ class LongChatTest {
             ).size == 1,
         )
     }
+
+    @Test
+    fun autoCompactionTracksDynamicFallbackContextSize() = runBlocking {
+        // Runtime simulates a device whose active context size stepped down to 4K
+        val runtime = MockSalkRuntime(
+            preinstalledModels = ModelCatalog.fullPack,
+            scriptedReplyTokens = listOf("Concise summary of the earlier discussion."),
+            tokenDelayMs = 0L,
+            simulatedPhysicalMemoryBytes = 8_500_000_000L,
+            simulatedAvailableMemoryBytes = 2_000_000_000L,
+        )
+        val store = InMemoryConversationStore()
+        // User selected 16K manually, but resolved/loaded context stepped down to 4K
+        val prefs = AppPreferences(
+            contextWindow = ContextWindowPreset.EXTENDED_16K,
+            contextWindowAuto = false,
+            maxResponseTokens = 1024,
+            autoTrimContext = true,
+        )
+        val vm = ChatViewModel(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            llmRuntime = runtime,
+            ttsRuntime = runtime,
+            downloadRuntime = runtime,
+            audioPipeline = runtime,
+            store = store,
+            preferencesProvider = { prefs },
+            resolvedContextTokensProvider = { ContextWindowPreset.COMPACT_4K.tokenCount },
+        )
+
+        val convo = vm.createNewConversation()!!
+        val longChunk = "Auto compaction should respect the real active context window. ".repeat(55)
+        repeat(6) { idx ->
+            store.appendMessage(convo.id, role = MessageRole.USER, content = "Msg $idx: $longChunk")
+            store.appendMessage(convo.id, role = MessageRole.ASSISTANT, content = "Ans $idx: $longChunk")
+        }
+        vm.reloadConversations()
+        vm.refreshContextBudget()
+
+        assertEquals(ContextWindowPreset.COMPACT_4K.tokenCount, vm.uiState.value.contextBudget.maxTokens)
+        assertTrue(vm.uiState.value.canMakeRoom)
+        assertTrue(vm.makeRoom())
+        assertEquals(1, vm.uiState.value.memory.compactionCount)
+    }
 }

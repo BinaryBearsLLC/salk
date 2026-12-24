@@ -65,6 +65,7 @@ class VoiceLoopViewModel(
     private val downloadRuntime: ModelDownloadRuntime,
     private val audioPipeline: AudioPipeline,
     private val preferencesProvider: () -> AppPreferences,
+    private val resolvedContextTokensProvider: () -> Int = { preferencesProvider().contextWindow.tokenCount },
     private val conversationContextProvider: suspend () -> VoiceConversationContext,
     private val onVoiceTurnCompleted: ((String, String, String?, GenerationStats?) -> Unit)? = null,
     private val onDictationCompleted: ((String) -> Unit)? = null,
@@ -224,7 +225,7 @@ class VoiceLoopViewModel(
                 sttRuntime.loadSTTModel(sttModel)
             }
             if (llmRuntime.loadedChatModelID() != chatModel.id) {
-                llmRuntime.loadChatModel(chatModel, prefs.contextWindow.tokenCount, prefs.kvCachePolicy)
+                llmRuntime.loadChatModel(chatModel, resolvedContextTokensProvider(), prefs.kvCachePolicy)
             }
             if (!_uiState.value.isSpeakerMuted &&
                 downloadRuntime.isInstalled(ttsModel.id) &&
@@ -370,7 +371,7 @@ class VoiceLoopViewModel(
                 sttRuntime.loadSTTModel(sttModel)
             }
 
-            val session = sttRuntime.startStreamingSession(language = "en", endOfTurnSilenceMs = 1200)
+            val session = sttRuntime.startStreamingSession(language = "en", endOfTurnSilenceMs = 2_000)
             activeSTTSession = session
 
             sttEventsJob = scope.launch {
@@ -451,7 +452,7 @@ class VoiceLoopViewModel(
                     topP = prefs.topP,
                     captureThinking = false,
                     reasoningBudget = null,
-                    contextSize = prefs.contextWindow.tokenCount,
+                    contextSize = llmRuntime.activeContextSize() ?: resolvedContextTokensProvider(),
                 )
 
                 var ttsSession: TTSStreamingSession? = null
@@ -499,7 +500,8 @@ class VoiceLoopViewModel(
                                 }
                             }
                         }
-                    } catch (_: Throwable) {
+                    } catch (error: Throwable) {
+                        android.util.Log.w("SalkVoice", "TTS streaming session failed to start: ${error.message}")
                         ttsSession = null
                     }
                 }

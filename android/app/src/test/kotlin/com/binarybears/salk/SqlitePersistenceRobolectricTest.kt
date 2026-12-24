@@ -2,7 +2,9 @@ package com.binarybears.salk
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.net.NetworkCapabilities
 import androidx.test.core.app.ApplicationProvider
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.GenerationStats
@@ -207,5 +209,37 @@ class SqlitePersistenceRobolectricTest {
         assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
         assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
         assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun connectivityEvaluatorDetectsOfflineThroughKillSwitchVpn() {
+        // Null capabilities -> offline
+        assertEquals(true to false, SalkApplication.evaluateConnectivity(null))
+
+        // Kill-switch VPN in Airplane Mode: TRANSPORT_VPN only, INTERNET + VALIDATED, zero physical transports
+        val vpnOnlyCaps = ShadowNetworkCapabilities.newInstance()
+        val vpnOnlyShadow = org.robolectric.Shadows.shadowOf(vpnOnlyCaps)
+        vpnOnlyShadow.addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        vpnOnlyShadow.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        vpnOnlyShadow.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        assertEquals(true to false, SalkApplication.evaluateConnectivity(vpnOnlyCaps))
+
+        // VPN backed by Wi-Fi -> online, not mobile data
+        val vpnWifiCaps = ShadowNetworkCapabilities.newInstance()
+        val vpnWifiShadow = org.robolectric.Shadows.shadowOf(vpnWifiCaps)
+        vpnWifiShadow.addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        vpnWifiShadow.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        vpnWifiShadow.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        vpnWifiShadow.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        assertEquals(false to false, SalkApplication.evaluateConnectivity(vpnWifiCaps))
+
+        // VPN backed by Cellular -> online, mobile data
+        val vpnCellCaps = ShadowNetworkCapabilities.newInstance()
+        val vpnCellShadow = org.robolectric.Shadows.shadowOf(vpnCellCaps)
+        vpnCellShadow.addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        vpnCellShadow.addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+        vpnCellShadow.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        vpnCellShadow.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        assertEquals(false to true, SalkApplication.evaluateConnectivity(vpnCellCaps))
     }
 }

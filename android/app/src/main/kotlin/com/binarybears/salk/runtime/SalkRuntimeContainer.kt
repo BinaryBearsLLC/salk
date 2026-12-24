@@ -111,6 +111,9 @@ class SalkRuntimeContainer(
         val activeTTS = ttsService.loadedTTSModelID()
         val backendDevice = llmService.backendDevice()
         val activeKV = llmService.activeKVCacheFormat()
+        val activeCtx = llmService.activeContextSize()
+        val didCtxFallback = llmService.didContextFallback()
+        val diskAssisted = llmService.isDiskAssistedMemory()
         val lastStats = llmService.lastGenerationStats()
         val sttBackend = sttService.lastBackendLabel()
 
@@ -129,6 +132,9 @@ class SalkRuntimeContainer(
             activeTTSModelID = activeTTS,
             llmBackendDevice = backendDevice,
             activeKVCacheFormat = activeKV,
+            activeContextTokens = activeCtx,
+            didContextFallback = didCtxFallback,
+            isDiskAssistedMemory = diskAssisted,
             sttBackendLabel = sttBackend,
             lastTokensPerSecond = lastStats?.tokensPerSecond,
             lastPromptTokens = lastStats?.promptTokens,

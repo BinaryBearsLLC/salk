@@ -82,6 +82,7 @@ class AppViewModel(
         audioPipeline = audioPipeline,
         store = conversationStore,
         preferencesProvider = { _uiState.value.preferences },
+        resolvedContextTokensProvider = { resolvedContextWindowPreset().tokenCount },
         clipboardCopy = clipboardCopy,
         onStatsUpdated = { refreshDiagnostics() },
     )
@@ -120,6 +121,7 @@ class AppViewModel(
         downloadRuntime = downloadRuntime,
         audioPipeline = audioPipeline,
         preferencesProvider = { _uiState.value.preferences },
+        resolvedContextTokensProvider = { resolvedContextWindowPreset().tokenCount },
         conversationContextProvider = { chatViewModel.prepareVoiceTurn() },
         onVoiceTurnCompleted = { userText, assistantText, thinking, stats ->
             chatViewModel.recordVoiceTurn(userText, assistantText, thinking, stats)
@@ -149,6 +151,7 @@ class AppViewModel(
         )
 
         val needsReload = newValue.contextWindow != oldValue.contextWindow ||
+            newValue.contextWindowAuto != oldValue.contextWindowAuto ||
             newValue.kvCacheMode != oldValue.kvCacheMode
         scope.launch {
             if (needsReload && llmRuntime.loadedChatModelID() != null) {
@@ -156,6 +159,29 @@ class AppViewModel(
                 llmRuntime.unloadChatModel()
             }
             chatViewModel.refreshContextBudget()
+        }
+    }
+
+    /**
+     * Resolves the target context window preset: when `contextWindowAuto` is enabled,
+     * dynamically measures physical + live available RAM for the selected model & KV cache;
+     * otherwise honors the user's manual preset clamped to the device's physical RAM ceiling.
+     */
+    fun resolvedContextWindowPreset(
+        prefs: AppPreferences = _uiState.value.preferences,
+        diag: RuntimeDiagnostics = _uiState.value.diagnostics,
+    ): com.binarybears.salk.core.memory.ContextWindowPreset {
+        val profile = diag.memoryProfile
+        return if (prefs.contextWindowAuto) {
+            MemoryBudgetGuard.optimalContextWindow(
+                physicalMemoryBytes = profile.physicalMemoryBytes,
+                availableMemoryBytes = profile.availableMemoryBytes,
+                model = prefs.resolvedChatModel,
+                kvCacheMode = prefs.kvCacheMode,
+                modelAlreadyLoaded = diag.activeChatModelID != null,
+            )
+        } else {
+            prefs.contextWindow.clamped(profile.physicalMemoryBytes)
         }
     }
 
@@ -256,7 +282,7 @@ class AppViewModel(
         if (actions.contains(MemoryRecoveryAction.UNLOAD_LLM)) {
             _uiState.update {
                 it.copy(
-                    memoryWarningBanner = "Your phone needed memory, so Salk is resting. It wakes up when you send a message.",
+                    memoryWarningBanner = "Your phone needed memory, so Salk is resting. It wakes up automatically with a safe context size when you send a message.",
                 )
             }
         }

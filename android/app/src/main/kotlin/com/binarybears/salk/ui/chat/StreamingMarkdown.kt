@@ -216,6 +216,24 @@ private fun MarkdownTableView(
     colors: SalkColors,
 ) {
     val shape = RoundedCornerShape(SalkRadius.card)
+    val columnCount = maxOf(
+        table.headers.size,
+        table.rows.maxOfOrNull { it.size } ?: 0,
+    )
+    if (columnCount == 0) return
+
+    // Compute consistent column widths across header and all data rows so columns align cleanly.
+    val columnWidths = remember(table) {
+        List(columnCount) { colIdx ->
+            var maxChars = plainTextLength(table.headers.getOrNull(colIdx).orEmpty())
+            for (row in table.rows) {
+                maxChars = maxOf(maxChars, plainTextLength(row.getOrNull(colIdx).orEmpty()))
+            }
+            val estimatedDp = (maxChars * 8.2f + 28f).coerceIn(104f, 220f)
+            estimatedDp.dp
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -223,16 +241,22 @@ private fun MarkdownTableView(
             .border(1.dp, colors.hairline, shape)
             .horizontalScroll(rememberScrollState()),
     ) {
-        Column {
+        Column(modifier = Modifier.width(IntrinsicSize.Max)) {
             // Header row
-            Row(modifier = Modifier.background(colors.surface)) {
-                table.headers.forEachIndexed { colIdx, cell ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface),
+            ) {
+                for (colIdx in 0 until columnCount) {
+                    val cell = table.headers.getOrNull(colIdx).orEmpty()
                     val align = table.alignments.getOrNull(colIdx).toTextAlign()
                     TableCell(
                         inlines = cell,
                         colors = colors,
                         style = SalkType.subbody.copy(fontWeight = FontWeight.SemiBold),
                         textAlign = align,
+                        modifier = Modifier.width(columnWidths[colIdx]),
                     )
                 }
             }
@@ -240,17 +264,21 @@ private fun MarkdownTableView(
             // Data rows
             table.rows.forEachIndexed { rowIdx, row ->
                 Row(
-                    modifier = Modifier.background(
-                        if (rowIdx % 2 == 1) colors.surface.copy(alpha = 0.45f) else colors.canvas,
-                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (rowIdx % 2 == 1) colors.surface.copy(alpha = 0.45f) else colors.canvas,
+                        ),
                 ) {
-                    row.forEachIndexed { colIdx, cell ->
+                    for (colIdx in 0 until columnCount) {
+                        val cell = row.getOrNull(colIdx).orEmpty()
                         val align = table.alignments.getOrNull(colIdx).toTextAlign()
                         TableCell(
                             inlines = cell,
                             colors = colors,
                             style = SalkType.subbody,
                             textAlign = align,
+                            modifier = Modifier.width(columnWidths[colIdx]),
                         )
                     }
                 }
@@ -268,15 +296,30 @@ private fun TableCell(
     colors: SalkColors,
     style: TextStyle,
     textAlign: TextAlign,
+    modifier: Modifier = Modifier,
 ) {
     Text(
         text = buildInlineAnnotatedString(inlines, colors),
         style = style.copy(textAlign = textAlign),
         color = colors.inkPrimary,
-        modifier = Modifier
-            .widthIn(min = 96.dp, max = 220.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 8.dp),
     )
+}
+
+private fun plainTextLength(inlines: List<MarkdownInline>): Int {
+    var total = 0
+    for (node in inlines) {
+        total += when (node) {
+            is MarkdownInline.Text -> node.value.length
+            is MarkdownInline.Bold -> plainTextLength(node.children)
+            is MarkdownInline.Italic -> plainTextLength(node.children)
+            is MarkdownInline.BoldItalic -> plainTextLength(node.children)
+            is MarkdownInline.Strikethrough -> plainTextLength(node.children)
+            is MarkdownInline.InlineCode -> node.code.length + 2
+            is MarkdownInline.Link -> node.text.length
+        }
+    }
+    return total
 }
 
 private fun MarkdownTableAlignment?.toTextAlign(): TextAlign = when (this) {

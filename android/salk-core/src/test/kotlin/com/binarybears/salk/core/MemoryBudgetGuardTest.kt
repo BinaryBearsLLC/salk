@@ -4,6 +4,8 @@ import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.MessageRole
 import com.binarybears.salk.core.memory.ContextUsageLevel
+import com.binarybears.salk.core.memory.ContextWindowPreset
+import com.binarybears.salk.core.memory.KVCacheCompressionMode
 import com.binarybears.salk.core.memory.MemoryBudgetGuard
 import com.binarybears.salk.core.memory.MemoryPressureLevel
 import com.binarybears.salk.core.memory.MemoryRecoveryAction
@@ -92,6 +94,114 @@ class MemoryBudgetGuardTest {
         assertEquals(
             listOf(MemoryRecoveryAction.CLEAR_AUTO_CACHES, MemoryRecoveryAction.UNLOAD_LLM),
             critical,
+        )
+    }
+
+    @Test
+    fun optimalContextWindowAdaptsToPhysicalAndLiveAvailableRam() {
+        // 12 GB device with abundant free RAM (6 GB+) -> 32K for 4B
+        assertEquals(
+            ContextWindowPreset.LARGE_32K,
+            MemoryBudgetGuard.optimalContextWindow(
+                physicalMemoryBytes = 12_000_000_000L,
+                availableMemoryBytes = 6_000_000_000L,
+                model = ModelCatalog.qwen35_4B,
+                kvCacheMode = KVCacheCompressionMode.AUTO,
+            ),
+        )
+
+        // 12 GB device with strong free RAM (~4.6 GB) -> 16K
+        assertEquals(
+            ContextWindowPreset.EXTENDED_16K,
+            MemoryBudgetGuard.optimalContextWindow(
+                physicalMemoryBytes = 12_000_000_000L,
+                availableMemoryBytes = 4_600_000_000L,
+                model = ModelCatalog.qwen35_4B,
+                kvCacheMode = KVCacheCompressionMode.AUTO,
+            ),
+        )
+
+        // 12 GB device with moderate free RAM (~3.9 GB) -> 8K (avoids ZRAM swap)
+        assertEquals(
+            ContextWindowPreset.STANDARD_8K,
+            MemoryBudgetGuard.optimalContextWindow(
+                physicalMemoryBytes = 12_000_000_000L,
+                availableMemoryBytes = 3_900_000_000L,
+                model = ModelCatalog.qwen35_4B,
+                kvCacheMode = KVCacheCompressionMode.AUTO,
+            ),
+        )
+
+        // Saturated RAM (< 2.5 GB free) -> drops safely to 4K
+        assertEquals(
+            ContextWindowPreset.COMPACT_4K,
+            MemoryBudgetGuard.optimalContextWindow(
+                physicalMemoryBytes = 12_000_000_000L,
+                availableMemoryBytes = 2_000_000_000L,
+                model = ModelCatalog.qwen35_4B,
+                kvCacheMode = KVCacheCompressionMode.AUTO,
+            ),
+        )
+
+        // 8 GB device never exceeds 16K physical ceiling even with high free RAM
+        assertEquals(
+            ContextWindowPreset.EXTENDED_16K,
+            MemoryBudgetGuard.optimalContextWindow(
+                physicalMemoryBytes = 8_500_000_000L,
+                availableMemoryBytes = 6_000_000_000L,
+                model = ModelCatalog.qwen35_2B,
+                kvCacheMode = KVCacheCompressionMode.AUTO,
+            ),
+        )
+    }
+
+    @Test
+    fun contextFallbackLadderStepsDownAndClampsOnCriticalRam() {
+        val normalLadder = MemoryBudgetGuard.contextFallbackLadder(
+            requestedTokens = 32768,
+            physicalMemoryBytes = 12_000_000_000L,
+            availableMemoryBytes = 5_000_000_000L,
+            model = ModelCatalog.qwen35_4B,
+        )
+        assertEquals(listOf(32768, 16384, 8192, 4096, 2048), normalLadder)
+
+        // Under critical available RAM (< 1.6 GB), manual 32K clamps immediately to 4K -> 2K
+        val criticalLadder = MemoryBudgetGuard.contextFallbackLadder(
+            requestedTokens = 32768,
+            physicalMemoryBytes = 12_000_000_000L,
+            availableMemoryBytes = 1_100_000_000L,
+            model = ModelCatalog.qwen35_4B,
+        )
+        assertEquals(listOf(4096, 2048), criticalLadder)
+    }
+
+    @Test
+    fun diskAssistedMemoryActivatesOnConstrainedOrOccupiedRam() {
+        // 6 GB device always enables disk-assisted lazy tensor streaming
+        assertTrue(
+            MemoryBudgetGuard.shouldUseDiskAssistedMemory(
+                physicalMemoryBytes = 6_000_000_000L,
+                availableMemoryBytes = 3_800_000_000L,
+                model = ModelCatalog.qwen35_2B,
+            ),
+        )
+
+        // 12 GB device with plenty of free RAM (> model active footprint) stays RAM-resident
+        assertFalse(
+            MemoryBudgetGuard.shouldUseDiskAssistedMemory(
+                physicalMemoryBytes = 12_000_000_000L,
+                availableMemoryBytes = 5_000_000_000L,
+                model = ModelCatalog.qwen35_4B,
+            ),
+        )
+
+        // 12 GB device with occupied RAM (< 4B active footprint) activates disk-assisted mode
+        assertTrue(
+            MemoryBudgetGuard.shouldUseDiskAssistedMemory(
+                physicalMemoryBytes = 12_000_000_000L,
+                availableMemoryBytes = 2_400_000_000L,
+                model = ModelCatalog.qwen35_4B,
+            ),
         )
     }
 }

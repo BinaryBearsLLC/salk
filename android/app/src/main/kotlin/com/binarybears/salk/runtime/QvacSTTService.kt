@@ -1,5 +1,6 @@
 package com.binarybears.salk.runtime
 
+import android.util.Log
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.protocols.STTStreamEvent
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -257,30 +259,55 @@ private class QvacSTTStreamingSession(
     private val audioInput = Channel<ByteArray>(capacity = 32)
     private val eventOutput = Channel<STTStreamEvent>(capacity = Channel.UNLIMITED)
     private val pumpJob: Job
+    private var silenceDebounceJob: Job? = null
 
     override val events: Flow<STTStreamEvent> = eventOutput.receiveAsFlow()
 
     init {
         val startNano = System.nanoTime()
+        val endOfTurnDelayMs = maxOf(1_200L, request.endOfTurnSilenceMs ?: 2_000L)
         pumpJob = scope.launch {
             var accumulatedText = ""
             var isSpeaking = false
+            var speechEndedEmitted = false
+
+            fun scheduleSilenceEndOfTurn() {
+                if (speechEndedEmitted || accumulatedText.isBlank()) return
+                silenceDebounceJob?.cancel()
+                silenceDebounceJob = scope.launch {
+                    delay(endOfTurnDelayMs)
+                    if (!isSpeaking && !speechEndedEmitted && accumulatedText.isNotBlank()) {
+                        speechEndedEmitted = true
+                        eventOutput.trySend(STTStreamEvent.SpeechEnded)
+                    }
+                }
+            }
+
             try {
                 client.speech.transcribeStream(request, audioInput.consumeAsFlow()).collect { frame ->
                     frame.error?.let { throw SalkRuntimeError.TranscriptionFailed(it) }
 
                     frame.vad?.let { vad ->
-                        if (vad.speaking && !isSpeaking) {
-                            isSpeaking = true
-                            eventOutput.trySend(STTStreamEvent.SpeechStarted)
-                        } else if (!vad.speaking && isSpeaking) {
+                        if (vad.speaking) {
+                            silenceDebounceJob?.cancel()
+                            silenceDebounceJob = null
+                            if (!isSpeaking) {
+                                isSpeaking = true
+                                eventOutput.trySend(STTStreamEvent.SpeechStarted)
+                            }
+                        } else if (isSpeaking) {
+                            // Do NOT end the turn on a brief breath/pause: wait for QVAC's
+                            // endOfTurn signal (or a full sustained silence window).
                             isSpeaking = false
-                            eventOutput.trySend(STTStreamEvent.SpeechEnded)
+                            scheduleSilenceEndOfTurn()
                         }
                     }
 
-                    if (frame.endOfTurn != null) {
+                    if (frame.endOfTurn != null && !speechEndedEmitted && accumulatedText.isNotBlank()) {
+                        silenceDebounceJob?.cancel()
+                        silenceDebounceJob = null
                         isSpeaking = false
+                        speechEndedEmitted = true
                         eventOutput.trySend(STTStreamEvent.SpeechEnded)
                     }
 
@@ -288,26 +315,33 @@ private class QvacSTTStreamingSession(
                     if (seg != null) {
                         val trimmed = seg.text.trim()
                         if (trimmed.isNotEmpty()) {
+                            silenceDebounceJob?.cancel()
+                            silenceDebounceJob = null
                             accumulatedText = if (seg.append && accumulatedText.isNotEmpty()) {
                                 "$accumulatedText $trimmed"
                             } else {
                                 trimmed
                             }
                             eventOutput.trySend(STTStreamEvent.Partial(accumulatedText))
+                            if (!isSpeaking) scheduleSilenceEndOfTurn()
                         }
                     } else {
                         val text = frame.text?.trim().orEmpty()
                         if (text.isNotEmpty()) {
+                            silenceDebounceJob?.cancel()
+                            silenceDebounceJob = null
                             accumulatedText = when {
                                 accumulatedText.isEmpty() -> text
                                 text.startsWith(accumulatedText) -> text
                                 else -> "$accumulatedText $text"
                             }
                             eventOutput.trySend(STTStreamEvent.Partial(accumulatedText))
+                            if (!isSpeaking) scheduleSilenceEndOfTurn()
                         }
                     }
                 }
 
+                silenceDebounceJob?.cancel()
                 val durationMs = (System.nanoTime() - startNano) / 1_000_000.0
                 eventOutput.trySend(
                     STTStreamEvent.Final(
@@ -321,8 +355,11 @@ private class QvacSTTStreamingSession(
                 )
                 eventOutput.close()
             } catch (_: CancellationException) {
+                silenceDebounceJob?.cancel()
                 eventOutput.close()
             } catch (error: Throwable) {
+                silenceDebounceJob?.cancel()
+                Log.w("SalkSTT", "Streaming transcription failed: ${error.message}")
                 val mapped = QvacErrorMapper.map(error, QvacOperationContext.Transcription)
                 if (mapped is SalkRuntimeError.Cancelled) {
                     eventOutput.close()
@@ -339,10 +376,12 @@ private class QvacSTTStreamingSession(
     }
 
     override suspend fun finishAudio() {
+        silenceDebounceJob?.cancel()
         audioInput.close()
     }
 
     override suspend fun cancel() {
+        silenceDebounceJob?.cancel()
         audioInput.close()
         pumpJob.cancel()
         eventOutput.close()

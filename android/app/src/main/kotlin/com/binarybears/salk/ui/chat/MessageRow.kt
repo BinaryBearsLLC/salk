@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -71,6 +73,7 @@ fun UserMessageRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AssistantMessageRow(
     turn: ChatTurn,
@@ -168,9 +171,10 @@ fun AssistantMessageRow(
 
             if (!turn.isStreaming && turn.errorMessage == null && hasAnswerText) {
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (isSpeaking) {
                         Row(
@@ -192,6 +196,8 @@ fun AssistantMessageRow(
                                 text = "Stop reading",
                                 style = SalkType.captionMedium,
                                 color = c.accent,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     } else {
@@ -220,6 +226,8 @@ fun AssistantMessageRow(
                             text = turn.stats!!.formattedSpeed,
                             style = SalkType.caption,
                             color = c.inkTertiary,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -254,6 +262,8 @@ private fun MessageActionButton(
             text = label,
             style = SalkType.caption,
             color = if (highlighted) c.accent else c.inkTertiary,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

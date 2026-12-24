@@ -116,6 +116,7 @@ data class LLMLoadResult(
     val appliedAttempt: KVCacheLoadAttempt,
     val backendDevice: String,
     val usedFallback: Boolean,
+    val isDiskAssistedMemory: Boolean = false,
 )
 
 data class LLMGenerationRequest(
@@ -141,6 +142,8 @@ interface LLMRuntime {
     suspend fun loadedChatModelID(): String?
     suspend fun activeKVCacheFormat(): String
     suspend fun backendDevice(): String
+    suspend fun activeContextSize(): Int? = null
+    suspend fun isDiskAssistedMemory(): Boolean = false
     suspend fun assessModelFit(model: ModelDescriptor, contextSize: Int): LLMModelFitAssessment
     suspend fun loadChatModel(model: ModelDescriptor, contextSize: Int, kvPolicy: KVCachePolicy): LLMLoadResult
     suspend fun unloadChatModel()
@@ -468,6 +471,8 @@ class MockSalkRuntime(
         private set
     var currentBackendDevice: String = "OpenCL / CPU (Mock)"
         private set
+    var currentContextSize: Int? = null
+        private set
     var speakerMuted: Boolean = false
         private set
     var generationCancelledCount: Int = 0
@@ -600,6 +605,7 @@ class MockSalkRuntime(
     override suspend fun backendDevice(): String = mutex.withLock {
         if (currentChatModelID == null) "Not Loaded" else currentBackendDevice
     }
+    override suspend fun activeContextSize(): Int? = mutex.withLock { currentContextSize }
 
     override suspend fun assessModelFit(model: ModelDescriptor, contextSize: Int): LLMModelFitAssessment =
         mutex.withLock {
@@ -638,6 +644,7 @@ class MockSalkRuntime(
         val resolvedCtx = minOf(contextSize, maxSafe)
         currentChatModelID = model.id
         currentKVFormat = chosen.displayLabel
+        currentContextSize = resolvedCtx
         LLMLoadResult(
             modelID = model.id,
             resolvedContextSize = resolvedCtx,
@@ -650,6 +657,7 @@ class MockSalkRuntime(
     override suspend fun unloadChatModel() = mutex.withLock {
         currentChatModelID = null
         currentKVFormat = "Not Loaded"
+        currentContextSize = null
     }
 
     override suspend fun countTokens(modelID: String, messages: List<ChatTurn>, systemPrompt: String): Int {

@@ -95,16 +95,16 @@ fun ChatScreen(
         messages.indexOfLast { it.role == MessageRole.ASSISTANT }
     }
 
-    // Smart auto-scroll while streaming when the user is near the bottom.
+    // Smart auto-scroll while streaming and upon completion when the user is near the bottom.
     val lastContentLen = messages.lastOrNull()?.content?.length ?: 0
     val lastThinkingLen = messages.lastOrNull()?.thinkingContent?.length ?: 0
-    LaunchedEffect(messages.size, lastContentLen, lastThinkingLen) {
+    LaunchedEffect(messages.size, lastContentLen, lastThinkingLen, chatState.isGenerating) {
         if (messages.isEmpty()) return@LaunchedEffect
         val total = listState.layoutInfo.totalItemsCount
         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
         val nearBottom = total <= 1 || lastVisible >= total - 3
         if (nearBottom) {
-            listState.scrollToItem(maxOf(0, total - 1))
+            listState.scrollToItem(index = maxOf(0, total - 1), scrollOffset = Int.MAX_VALUE / 2)
         }
     }
 

@@ -101,6 +101,12 @@ object MemoryBudgetGuard {
     /** Available memory threshold below which idle voice models should be proactively unloaded (1.2 GB). */
     const val lowAvailableRAMUnloadThresholdBytes: Long = 1_200_000_000L
 
+    /** Available memory threshold below which loading clamps immediately to the RAM-safe context ceiling (1.6 GB). */
+    const val criticalAvailableRAMThresholdBytes: Long = 1_600_000_000L
+
+    /** Reserved OS memory headroom kept free to avoid Android LMKD kills and ZRAM swap thrashing (900 MB). */
+    const val osSafetyHeadroomBytes: Long = 900_000_000L
+
     fun isBelowRecommendedRAM(physicalMemoryBytes: Long): Boolean =
         physicalMemoryBytes < recommendedMinimumPhysicalRAMBytes
 
@@ -113,6 +119,129 @@ object MemoryBudgetGuard {
     fun isTightMemory(availableMemoryBytes: Long): Boolean =
         availableMemoryBytes > 0L && availableMemoryBytes < tightAvailableRAMThresholdBytes
 
+    fun isCriticalAvailableMemory(availableMemoryBytes: Long): Boolean =
+        availableMemoryBytes > 0L && availableMemoryBytes < criticalAvailableRAMThresholdBytes
+
+    /**
+     * Returns true when the phone has constrained physical RAM or tight live available RAM
+     * relative to [model], signaling the runtime to enable disk-assisted lazy tensor streaming
+     * (`mmap` + `tensorReadLazy = on` + `prefetchWeights = false` + disk checkpoints) so chats
+     * continue reliably at a slight speed trade-off instead of hitting Android LMKD kills.
+     */
+    fun shouldUseDiskAssistedMemory(
+        physicalMemoryBytes: Long,
+        availableMemoryBytes: Long,
+        model: ModelDescriptor,
+    ): Boolean {
+        if (isBelowRecommendedRAM(physicalMemoryBytes)) return true
+        if (availableMemoryBytes <= 0L) return false
+        if (isTightMemory(availableMemoryBytes)) return true
+        return availableMemoryBytes < model.estimatedActiveRAMBytes
+    }
+
+    /**
+     * Estimates the working-set RAM required for [model] at [preset] context and [kvCacheMode],
+     * calibrated against on-device Android RSS/PSS measurements so auto-sizing avoids ZRAM swap
+     * thrashing and Android LMKD kills.
+     */
+    fun estimatedContextMemoryBytes(
+        model: ModelDescriptor,
+        preset: ContextWindowPreset,
+        kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
+    ): Long {
+        val modelWorkingSet = (model.estimatedActiveRAMBytes * 0.65).toLong()
+        val scaleFactor = when {
+            model.estimatedActiveRAMBytes >= 3_000_000_000L -> 1.0
+            model.estimatedActiveRAMBytes >= 1_500_000_000L -> 0.55
+            else -> 0.30
+        }
+        // Conservative KV-per-4K estimate: AUTO assumes FP16 fallback possibility on OpenCL devices.
+        val kvPer4K = when (kvCacheMode) {
+            KVCacheCompressionMode.F16 -> 360_000_000L
+            KVCacheCompressionMode.AUTO -> 300_000_000L
+            else -> 200_000_000L
+        }
+        val chunksOf4K = maxOf(1.0, preset.tokenCount.toDouble() / 4096.0)
+        val kvBytes = (kvPer4K.toDouble() * scaleFactor * chunksOf4K).toLong()
+        return modelWorkingSet + kvBytes + osSafetyHeadroomBytes
+    }
+
+    /**
+     * Selects the largest safe [ContextWindowPreset] that fits BOTH the device's physical RAM
+     * ceiling AND its live available RAM for [model] and [kvCacheMode].
+     *
+     * When [modelAlreadyLoaded] is true, credits back half of [model]'s active RAM estimate so
+     * an already-loaded model is not double-counted against the OS's reduced `availMem`.
+     */
+    fun optimalContextWindow(
+        physicalMemoryBytes: Long,
+        availableMemoryBytes: Long,
+        model: ModelDescriptor = ModelCatalog.recommendedChatModel(physicalMemoryBytes),
+        kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
+        modelAlreadyLoaded: Boolean = false,
+    ): ContextWindowPreset {
+        val physicalCeiling = ContextWindowPreset.maximumSafe(physicalMemoryBytes)
+        if (availableMemoryBytes <= 0L) {
+            return ContextWindowPreset.recommended(physicalMemoryBytes).clamped(physicalMemoryBytes)
+        }
+
+        val effectiveAvailable = if (modelAlreadyLoaded) {
+            availableMemoryBytes + (model.estimatedActiveRAMBytes / 2L)
+        } else {
+            availableMemoryBytes
+        }
+
+        val candidates = ContextWindowPreset.safePresets(physicalMemoryBytes)
+            .filter { it.tokenCount <= physicalCeiling.tokenCount }
+            .sortedByDescending { it.tokenCount }
+
+        for (preset in candidates) {
+            if (estimatedContextMemoryBytes(model, preset, kvCacheMode) <= effectiveAvailable) {
+                return preset
+            }
+        }
+        return ContextWindowPreset.COMPACT_4K
+    }
+
+    /**
+     * Produces an ordered descending list of context token counts to attempt when loading [model].
+     *
+     * Respects [requestedTokens] up to the physical ceiling, clamps immediately under critical
+     * available RAM to prevent LMKD kills, and always provides step-down fallbacks down to 4K / 2K.
+     */
+    fun contextFallbackLadder(
+        requestedTokens: Int,
+        physicalMemoryBytes: Long,
+        availableMemoryBytes: Long,
+        model: ModelDescriptor,
+        kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
+    ): List<Int> {
+        val maxSafe = ContextWindowPreset.maximumSafe(physicalMemoryBytes).tokenCount
+        var startTokens = maxOf(2048, minOf(requestedTokens, maxSafe))
+        if (isCriticalAvailableMemory(availableMemoryBytes)) {
+            val safeLive = optimalContextWindow(
+                physicalMemoryBytes = physicalMemoryBytes,
+                availableMemoryBytes = availableMemoryBytes,
+                model = model,
+                kvCacheMode = kvCacheMode,
+                modelAlreadyLoaded = false,
+            ).tokenCount
+            startTokens = minOf(startTokens, safeLive)
+        }
+
+        val ladder = LinkedHashSet<Int>()
+        ladder.add(startTokens)
+        for (preset in ContextWindowPreset.entries.sortedByDescending { it.tokenCount }) {
+            if (preset.tokenCount < startTokens) {
+                ladder.add(preset.tokenCount)
+            }
+        }
+        if (startTokens > 2048) {
+            ladder.add(2048)
+        }
+        return ladder.toList()
+    }
+
     fun evaluateDeviceMemory(
         physicalMemoryBytes: Long,
         availableMemoryBytes: Long,
@@ -120,8 +249,12 @@ object MemoryBudgetGuard {
     ): DeviceMemoryProfile {
         val tier = memoryTier(physicalMemoryBytes)
         val belowMin = isBelowRecommendedRAM(physicalMemoryBytes)
-        val maxCtx = ContextWindowPreset.maximumSafe(physicalMemoryBytes)
         val recommendedModel = ModelCatalog.recommendedChatModel(physicalMemoryBytes)
+        val maxCtx = optimalContextWindow(
+            physicalMemoryBytes = physicalMemoryBytes,
+            availableMemoryBytes = availableMemoryBytes,
+            model = recommendedModel,
+        )
         return DeviceMemoryProfile(
             physicalMemoryBytes = maxOf(0L, physicalMemoryBytes),
             availableMemoryBytes = maxOf(0L, availableMemoryBytes),

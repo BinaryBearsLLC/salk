@@ -1,6 +1,7 @@
 package com.binarybears.salk.runtime
 
 import android.util.Base64
+import android.util.Log
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.SupertonicVoice
@@ -16,7 +17,6 @@ import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestTtsGgmlModelConfig
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestTtsGgmlModelConfigSupertonicLanguage
 import io.tether.qvac.sdk.generated.schema.LoadModelSrcRequestTtsGgmlModelFitPolicy
 import io.tether.qvac.sdk.generated.schema.TextToSpeechRequest
-import io.tether.qvac.sdk.generated.schema.TextToSpeechRequestPace
 import io.tether.qvac.sdk.generated.schema.TextToSpeechResponseStopReason
 import io.tether.qvac.sdk.generated.schema.TextToSpeechStreamRequest
 import io.tether.qvac.sdk.generated.schema.TextToSpeechStreamRequestSentenceDelimiterPreset
@@ -36,12 +36,16 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.math.abs
 
 /**
  * On-device Text-to-Speech service backed by QVAC `tts-ggml` (Supertonic 3).
  *
  * Uses `client.textToSpeech(...)` and `client.speech.synthesizeStream(...)` directly so dynamic
  * model sample rates (e.g. 24 kHz / 44.1 kHz) are preserved accurately for playback.
+ *
+ * In QVAC SDK `0.28.0`, Supertonic 3 configures `voice` and `ttsSpeed` in `modelConfig` at load
+ * time and rejects per-request `voice` / `pace` fields on `textToSpeech` / `textToSpeechStream`.
  */
 class QvacTTSService(
     private val runtimeManager: QvacRuntimeManager,
@@ -52,6 +56,7 @@ class QvacTTSService(
     private var loadedCatalogModelID: String? = null
     private var loadedRuntimeModelID: String? = null
     private var loadedVoice: SupertonicVoice = SupertonicVoice.F1
+    private var loadedSpeed: Double = 1.0
 
     suspend fun resetLoadedState() = mutex.withLock {
         loadedCatalogModelID = null
@@ -61,12 +66,25 @@ class QvacTTSService(
     override suspend fun loadedTTSModelID(): String? = mutex.withLock { loadedCatalogModelID }
 
     override suspend fun loadTTSModel(model: ModelDescriptor, voice: SupertonicVoice) {
+        val currentSpeed = mutex.withLock { loadedSpeed }
+        loadTTSModelWithSpeed(model = model, voice = voice, speed = currentSpeed)
+    }
+
+    private suspend fun loadTTSModelWithSpeed(
+        model: ModelDescriptor,
+        voice: SupertonicVoice,
+        speed: Double,
+    ) {
+        val clampedSpeed = speed.coerceIn(0.75, 1.40)
         if (!modelStore.isInstalled(model.id)) {
             throw SalkRuntimeError.ModelNotInstalled(model.id)
         }
         mutex.withLock {
-            if (loadedCatalogModelID == model.id && loadedRuntimeModelID != null) {
-                loadedVoice = voice
+            if (loadedCatalogModelID == model.id &&
+                loadedRuntimeModelID != null &&
+                loadedVoice == voice &&
+                abs(loadedSpeed - clampedSpeed) < 0.01
+            ) {
                 return
             }
         }
@@ -81,6 +99,7 @@ class QvacTTSService(
             ttsEngine = model.ttsEngine ?: "supertonic",
             language = LoadModelSrcRequestTtsGgmlModelConfigSupertonicLanguage.EN,
             voice = voice.voiceCode,
+            ttsSpeed = clampedSpeed,
             ttsNumInferenceSteps = 5L,
             useGpu = false,
             vulkanCacheDir = runtimeManager.vulkanCacheDirectory.absolutePath,
@@ -110,9 +129,12 @@ class QvacTTSService(
                 loadedCatalogModelID = model.id
                 loadedRuntimeModelID = response.modelId
                 loadedVoice = voice
+                loadedSpeed = clampedSpeed
             }
+            Log.i(TAG, "Loaded TTS model=${model.id} voice=${voice.voiceCode} speed=$clampedSpeed")
             runtimeManager.recordError(null)
         } catch (error: Throwable) {
+            Log.w(TAG, "Failed to load TTS model=${model.id}: ${error.message}")
             val mapped = QvacErrorMapper.map(error, QvacOperationContext.ModelLoad(model.id))
             runtimeManager.recordError(mapped.message)
             throw mapped
@@ -143,18 +165,17 @@ class QvacTTSService(
             return TTSAudioChunk(FloatArray(0), sampleRate = DEFAULT_SAMPLE_RATE, channels = 1, isFinal = true)
         }
 
-        val runtimeModelID = ensureLoadedRuntimeModelID(voice)
+        val runtimeModelID = ensureLoadedRuntimeModelID(voice, speed)
         val client = runtimeManager.ensureClient()
 
         return try {
             val allSamples = ArrayList<Float>(16_384)
             var resolvedSampleRate = DEFAULT_SAMPLE_RATE
 
+            // Supertonic 3 configures voice & ttsSpeed in modelConfig; per-request voice/pace are rejected.
             val request = TextToSpeechRequest(
                 modelId = runtimeModelID,
                 text = trimmed,
-                voice = voice.voiceCode,
-                pace = paceForSpeed(speed),
                 stream = true,
             )
 
@@ -184,6 +205,7 @@ class QvacTTSService(
                 isFinal = true,
             )
         } catch (error: Throwable) {
+            Log.w(TAG, "TTS synthesize failed: ${error.message}")
             val mapped = QvacErrorMapper.map(error, QvacOperationContext.Synthesis)
             runtimeManager.recordError(mapped.message)
             throw mapped
@@ -195,17 +217,16 @@ class QvacTTSService(
         speed: Double,
         accumulateSentences: Boolean,
     ): TTSStreamingSession {
-        val runtimeModelID = ensureLoadedRuntimeModelID(voice)
+        val runtimeModelID = ensureLoadedRuntimeModelID(voice, speed)
         val client = runtimeManager.ensureClient()
         val requestId = qvacRequestId()
 
+        // Supertonic 3 configures voice & ttsSpeed in modelConfig; per-request voice/pace are rejected.
         val request = TextToSpeechStreamRequest(
             modelId = runtimeModelID,
             requestId = requestId,
             accumulateSentences = accumulateSentences,
             sentenceDelimiterPreset = TextToSpeechStreamRequestSentenceDelimiterPreset.LATIN,
-            voice = voice.voiceCode,
-            pace = paceForSpeed(speed),
         )
 
         return QvacTTSStreamingSession(
@@ -216,22 +237,29 @@ class QvacTTSService(
         )
     }
 
-    private suspend fun ensureLoadedRuntimeModelID(preferredVoice: SupertonicVoice): String {
-        mutex.withLock { loadedRuntimeModelID }?.let { return it }
-        val defaultModel = ModelCatalog.defaultTTSModel
-        loadTTSModel(defaultModel, preferredVoice)
+    private suspend fun ensureLoadedRuntimeModelID(
+        preferredVoice: SupertonicVoice,
+        preferredSpeed: Double,
+    ): String {
+        val clampedSpeed = preferredSpeed.coerceIn(0.75, 1.40)
+        val (existingId, existingCatalogId, matchesConfig) = mutex.withLock {
+            Triple(
+                loadedRuntimeModelID,
+                loadedCatalogModelID,
+                loadedVoice == preferredVoice && abs(loadedSpeed - clampedSpeed) < 0.01,
+            )
+        }
+        if (existingId != null && matchesConfig) return existingId
+
+        val targetModel = existingCatalogId?.let { ModelCatalog.model(it) } ?: ModelCatalog.defaultTTSModel
+        loadTTSModelWithSpeed(targetModel, preferredVoice, clampedSpeed)
         return mutex.withLock { loadedRuntimeModelID }
-            ?: throw SalkRuntimeError.ModelNotInstalled(defaultModel.id)
+            ?: throw SalkRuntimeError.ModelNotInstalled(targetModel.id)
     }
 
     companion object {
+        private const val TAG = "SalkTTS"
         internal const val DEFAULT_SAMPLE_RATE = 44_100
-
-        internal fun paceForSpeed(speed: Double): TextToSpeechRequestPace = when {
-            speed < 0.9 -> TextToSpeechRequestPace.SLOW
-            speed > 1.15 -> TextToSpeechRequestPace.FAST
-            else -> TextToSpeechRequestPace.MODERATE
-        }
 
         /** Converts signed 16-bit integer PCM values stored as Double (`-32768..32767`) into Float32 `[-1, 1]`. */
         internal fun normalizeSignedInt16Doubles(samples: List<Double>): FloatArray {

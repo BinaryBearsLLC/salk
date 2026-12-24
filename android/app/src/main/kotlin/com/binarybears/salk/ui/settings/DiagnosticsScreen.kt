@@ -158,6 +158,30 @@ fun DiagnosticsScreen(
                     SalkHairline()
                     DiagnosticRow("KV cache format", diag.activeKVCacheFormat)
                     SalkHairline()
+                    val effectivePreset = appViewModel.resolvedContextWindowPreset(appState.preferences, diag)
+                    val ctxLabel = when {
+                        diag.activeContextTokens != null && diag.didContextFallback ->
+                            "${diag.activeContextTokens} tok (RAM fallback)"
+                        diag.activeContextTokens != null && appState.preferences.contextWindowAuto ->
+                            "${diag.activeContextTokens} tok (Auto)"
+                        diag.activeContextTokens != null ->
+                            "${diag.activeContextTokens} tok (Manual)"
+                        appState.preferences.contextWindowAuto ->
+                            "Auto (${effectivePreset.displayName})"
+                        else ->
+                            "${effectivePreset.displayName} (Manual)"
+                    }
+                    DiagnosticRow("Context window", ctxLabel)
+                    SalkHairline()
+                    DiagnosticRow(
+                        "Memory mode",
+                        when {
+                            diag.isDiskAssistedMemory -> "Disk-assisted (mmap + disk cache)"
+                            diag.activeChatModelID != null -> "RAM-resident (mmap)"
+                            else -> "Auto (disk assist ready)"
+                        },
+                    )
+                    SalkHairline()
                     DiagnosticRow(
                         "Loaded STT model",
                         diag.activeSTTModelID?.let { ModelCatalog.model(it)?.displayName ?: it } ?: "Not loaded",

@@ -112,11 +112,12 @@ class ChatViewModel(
     private val audioPipeline: AudioPipeline,
     private val store: ConversationStore,
     private val preferencesProvider: () -> AppPreferences,
+    private val resolvedContextTokensProvider: () -> Int = { preferencesProvider().contextWindow.tokenCount },
     private val clipboardCopy: (String) -> Unit = {},
     private val onStatsUpdated: (suspend () -> Unit)? = null,
 ) {
     private val _uiState = MutableStateFlow(
-        ChatUiState(contextBudget = budget(0, preferencesProvider())),
+        ChatUiState(contextBudget = budget(0, preferencesProvider(), resolvedContextTokensProvider())),
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
@@ -182,7 +183,7 @@ class ChatViewModel(
                     activeConversation = convo,
                     messages = emptyList(),
                     memory = ConversationMemory.full,
-                    contextBudget = budget(0, prefs),
+                    contextBudget = budget(0, prefs, resolvedContextTokensProvider()),
                     needsLongChatChoice = false,
                 )
             }
@@ -418,7 +419,8 @@ class ChatViewModel(
         }
 
         if (_uiState.value.activeConversation?.id != convoId) return
-        val nextBudget = budget(usedTokens, prefs)
+        val effectiveContextTokens = llmRuntime.activeContextSize() ?: resolvedContextTokensProvider()
+        val nextBudget = budget(usedTokens, prefs, effectiveContextTokens)
         val latest = _uiState.value
         val hasPlan = ConversationCompactor.plan(
             turns = ConversationCompactor.rememberedTurns(latest.messages, latest.memory),
@@ -547,7 +549,7 @@ class ChatViewModel(
 
     private suspend fun writeNotes(plan: CompactionPlan, previousSummary: String?): String? {
         val prefs = preferencesProvider()
-        val contextTokens = prefs.contextWindow.tokenCount
+        val contextTokens = llmRuntime.activeContextSize() ?: resolvedContextTokensProvider()
         val requestID = UUID.randomUUID().toString()
         val prompt = ConversationCompactor.summaryPrompt(
             turns = plan.older,
@@ -676,9 +678,10 @@ class ChatViewModel(
     private suspend fun loadChatModelIfNeeded(prefs: AppPreferences) {
         val model = prefs.resolvedChatModel
         if (llmRuntime.loadedChatModelID() == model.id) return
+        val targetContext = resolvedContextTokensProvider()
         _uiState.update { it.copy(preparation = ReplyPreparation.LOADING_MODEL) }
         try {
-            llmRuntime.loadChatModel(model, prefs.contextWindow.tokenCount, prefs.kvCachePolicy)
+            llmRuntime.loadChatModel(model, targetContext, prefs.kvCachePolicy)
         } finally {
             _uiState.update { it.copy(preparation = null) }
         }
@@ -725,7 +728,6 @@ class ChatViewModel(
         isVoiceOrigin: Boolean,
     ): Boolean {
         val model = prefs.resolvedChatModel
-        val contextTokens = prefs.contextWindow.tokenCount
         val content = StringBuilder()
         val thinking = StringBuilder()
         var thinkingStartMs: Long? = null
@@ -736,6 +738,7 @@ class ChatViewModel(
 
         try {
             loadChatModelIfNeeded(prefs)
+            val contextTokens = llmRuntime.activeContextSize() ?: resolvedContextTokensProvider()
             settleCompaction()
             refreshContextBudget()
 
@@ -888,8 +891,11 @@ class ChatViewModel(
         private const val MISSING_MODEL_MESSAGE =
             "Salk needs its model to answer, and it's not downloaded on this phone."
 
-        private fun budget(usedTokens: Int, prefs: AppPreferences): ContextBudgetStatus {
-            val maxTokens = prefs.contextWindow.tokenCount
+        private fun budget(
+            usedTokens: Int,
+            prefs: AppPreferences,
+            maxTokens: Int = prefs.contextWindow.tokenCount,
+        ): ContextBudgetStatus {
             return MemoryBudgetGuard.evaluateContextBudget(
                 usedTokens = usedTokens,
                 maxContextTokens = maxTokens,

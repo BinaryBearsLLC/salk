@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -146,14 +147,7 @@ class SalkApplication : Application() {
         fun pushCurrentState() {
             val active = cm.activeNetwork
             val caps = active?.let { cm.getNetworkCapabilities(it) }
-            val hasInternet = caps != null &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            val isOffline = !hasInternet
-            val isMobile = hasInternet && (
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
-                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                )
+            val (isOffline, isMobile) = evaluateConnectivity(caps)
             applicationScope.launch {
                 appViewModel.updateConnectivity(isOffline = isOffline, isOnMobileData = isMobile)
             }
@@ -164,16 +158,65 @@ class SalkApplication : Application() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = pushCurrentState()
             override fun onLost(network: Network) {
-                applicationScope.launch {
-                    appViewModel.updateConnectivity(isOffline = true, isOnMobileData = false)
+                val active = cm.activeNetwork
+                if (active == null || active == network) {
+                    applicationScope.launch {
+                        appViewModel.updateConnectivity(isOffline = true, isOnMobileData = false)
+                    }
+                } else {
+                    pushCurrentState()
                 }
             }
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
-                pushCurrentState()
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val active = cm.activeNetwork
+                val caps = if (active == null || active == network) {
+                    networkCapabilities
+                } else {
+                    cm.getNetworkCapabilities(active)
+                }
+                val (isOffline, isMobile) = evaluateConnectivity(caps)
+                applicationScope.launch {
+                    appViewModel.updateConnectivity(isOffline = isOffline, isOnMobileData = isMobile)
+                }
+            }
         }
         networkCallback = callback
         runCatching {
             cm.registerDefaultNetworkCallback(callback)
+        }
+    }
+
+    companion object {
+        /**
+         * Evaluates `(isOffline, isOnMobileData)` from Android [NetworkCapabilities].
+         *
+         * Handles Always-On / kill-switch VPNs that keep a dummy `TRANSPORT_VPN` interface
+         * alive with `INTERNET | VALIDATED` even in Airplane Mode with zero underlying
+         * physical transports (`UnderlyingNetworks: []`): a VPN counts as online only when
+         * backed by at least one real physical transport.
+         */
+        internal fun evaluateConnectivity(caps: NetworkCapabilities?): Pair<Boolean, Boolean> {
+            if (caps == null) return true to false
+            val hasValidatedInternet =
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (!hasValidatedInternet) return true to false
+
+            val hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            val hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val hasPhysicalTransport = hasWifi ||
+                hasCellular ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_USB) ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_SATELLITE))
+
+            val isVpnOnly = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && !hasPhysicalTransport
+            if (isVpnOnly) return true to false
+
+            val isMobile = hasCellular && !hasWifi
+            return false to isMobile
         }
     }
 }
