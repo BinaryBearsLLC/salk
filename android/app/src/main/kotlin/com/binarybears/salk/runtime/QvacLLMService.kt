@@ -89,7 +89,7 @@ class QvacLLMService(
     private val runtimeManager: QvacRuntimeManager,
     private val modelStore: QvacModelStore,
     private val memoryObserver: DeviceMemoryObserver,
-) : LLMRuntime {
+) : LLMTelemetryRuntime {
 
     private val mutex = Mutex()
 
@@ -125,8 +125,8 @@ class QvacLLMService(
     @Volatile
     private var lastWorkingBackend: String? = null
 
-    suspend fun lastGenerationStats(): GenerationStats? = mutex.withLock { lastStats }
-    suspend fun didContextFallback(): Boolean = mutex.withLock {
+    override suspend fun lastGenerationStats(): GenerationStats? = mutex.withLock { lastStats }
+    override suspend fun didContextFallback(): Boolean = mutex.withLock {
         loadedRuntimeModelID != null && currentContextSize < requestedContextSize
     }
 

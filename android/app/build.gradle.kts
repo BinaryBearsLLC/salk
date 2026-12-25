@@ -36,6 +36,17 @@ android {
         }
     }
 
+    flavorDimensions += "accelerator"
+    productFlavors {
+        create("standard") {
+            dimension = "accelerator"
+            isDefault = true
+        }
+        create("snapdragonNpu") {
+            dimension = "accelerator"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -58,10 +69,19 @@ android {
     }
 }
 
+androidComponents {
+    // Qualcomm Hexagon FastRPC loads signed HTP skel `.so` libraries from `nativeLibraryDir`,
+    // which requires extracted native libs in the opt-in `snapdragonNpu` flavor only.
+    onVariants(selector().withFlavor("accelerator" to "snapdragonNpu")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+}
+
 dependencies {
     implementation(project(":salk-core"))
     implementation(libs.qvac.sdk.android)
     implementation(libs.pdfbox.android)
+    "snapdragonNpuImplementation"(libs.geniex.android)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -100,13 +120,13 @@ dependencies {
 tasks.register("checkDebugBuild") {
     group = "verification"
     dependsOn(
-        "processDebugMainManifest",
-        "processDebugResources",
-        "mergeDebugAssets",
-        "mergeDebugNativeLibs",
-        "checkDebugDuplicateClasses",
-        "mergeExtDexDebug",
-        "mergeLibDexDebug",
-        "mergeProjectDexDebug",
+        "processStandardDebugMainManifest",
+        "processStandardDebugResources",
+        "mergeStandardDebugAssets",
+        "mergeStandardDebugNativeLibs",
+        "checkStandardDebugDuplicateClasses",
+        "mergeExtDexStandardDebug",
+        "mergeLibDexStandardDebug",
+        "mergeProjectDexStandardDebug",
     )
 }

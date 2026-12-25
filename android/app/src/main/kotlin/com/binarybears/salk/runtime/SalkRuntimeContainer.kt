@@ -34,6 +34,14 @@ class SalkRuntimeContainer(
     val memoryObserver = DeviceMemoryObserver(context.applicationContext, runtimeManager.homeDirectory)
     val modelStore = QvacModelStore(runtimeManager, memoryObserver)
     val llmService = QvacLLMService(runtimeManager, modelStore, memoryObserver)
+    val npuLlmService: LLMTelemetryRuntime? = NpuBackendFactory.createOrNull(
+        context = context.applicationContext,
+        runtimeManager = runtimeManager,
+        modelStore = modelStore,
+        memoryObserver = memoryObserver,
+        fallbackLlm = llmService,
+    )
+    private val activeLlm: LLMTelemetryRuntime get() = npuLlmService ?: llmService
     val sttService = QvacSTTService(
         runtimeManager = runtimeManager,
         modelStore = modelStore,
@@ -49,7 +57,7 @@ class SalkRuntimeContainer(
         documentImporter = documentImporter,
     )
 
-    val llm: LLMRuntime get() = llmService
+    val llm: LLMRuntime get() = activeLlm
     val stt: STTRuntime get() = sttService
     val tts: TTSRuntime get() = ttsService
     val downloads: ModelDownloadRuntime get() = modelStore
@@ -62,7 +70,7 @@ class SalkRuntimeContainer(
         modelStore.setBeforeDeleteHandler { descriptor ->
             when (descriptor.category) {
                 ModelCategory.CHAT -> {
-                    if (llmService.loadedChatModelID() == descriptor.id) llmService.unloadChatModel()
+                    if (activeLlm.loadedChatModelID() == descriptor.id) activeLlm.unloadChatModel()
                 }
                 ModelCategory.STT -> {
                     if (sttService.loadedSTTModelID() == descriptor.id) sttService.unloadSTTModel()
@@ -89,7 +97,7 @@ class SalkRuntimeContainer(
     }
 
     override suspend fun pauseForBackground() {
-        llmService.cancelActiveGeneration()
+        activeLlm.cancelActiveGeneration()
         audioPipeline.stopCapture()
         audioPipeline.stopPlaybackImmediately()
         audioPipeline.deactivateSession()
@@ -106,7 +114,7 @@ class SalkRuntimeContainer(
 
     override suspend fun shutdown() {
         memoryObserver.setPressureHandler(null)
-        llmService.unloadChatModel()
+        activeLlm.unloadChatModel()
         sttService.unloadSTTModel()
         ttsService.unloadTTSModel()
         audioPipeline.deactivateSession()
@@ -119,15 +127,15 @@ class SalkRuntimeContainer(
         val workerPaused = runtimeManager.isPaused()
         val lastError = runtimeManager.recentErrorMessage()
 
-        val activeChat = llmService.loadedChatModelID()
+        val activeChat = activeLlm.loadedChatModelID()
         val activeSTT = sttService.loadedSTTModelID()
         val activeTTS = ttsService.loadedTTSModelID()
-        val backendDevice = llmService.backendDevice()
-        val activeKV = llmService.activeKVCacheFormat()
-        val activeCtx = llmService.activeContextSize()
-        val didCtxFallback = llmService.didContextFallback()
-        val diskAssisted = llmService.isDiskAssistedMemory()
-        val lastStats = llmService.lastGenerationStats()
+        val backendDevice = activeLlm.backendDevice()
+        val activeKV = activeLlm.activeKVCacheFormat()
+        val activeCtx = activeLlm.activeContextSize()
+        val didCtxFallback = activeLlm.didContextFallback()
+        val diskAssisted = activeLlm.isDiskAssistedMemory()
+        val lastStats = activeLlm.lastGenerationStats()
         val sttBackend = sttService.lastBackendLabel()
 
         val storage = modelStore.storageSummary()
@@ -167,7 +175,7 @@ class SalkRuntimeContainer(
         val isSTTLoaded = sttService.loadedSTTModelID() != null
         val isTTSLoaded = ttsService.loadedTTSModelID() != null
         val hasLoadedVoice = isSTTLoaded || isTTSLoaded
-        val hasLoadedLLM = llmService.loadedChatModelID() != null
+        val hasLoadedLLM = activeLlm.loadedChatModelID() != null
         val availableMemory = memoryObserver.currentAvailableMemoryBytes()
 
         val actions = MemoryBudgetGuard.recoveryActions(
@@ -184,10 +192,10 @@ class SalkRuntimeContainer(
                     ttsService.unloadTTSModel()
                 }
                 MemoryRecoveryAction.CLEAR_AUTO_CACHES -> {
-                    llmService.clearAllAutoKVCaches()
+                    activeLlm.clearAllAutoKVCaches()
                 }
                 MemoryRecoveryAction.UNLOAD_LLM -> {
-                    llmService.unloadChatModel()
+                    activeLlm.unloadChatModel()
                 }
             }
         }
