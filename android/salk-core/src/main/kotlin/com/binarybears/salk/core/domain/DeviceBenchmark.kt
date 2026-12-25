@@ -1,0 +1,155 @@
+package com.binarybears.salk.core.domain
+
+import com.binarybears.salk.core.catalog.ModelCatalog
+import com.binarybears.salk.core.memory.MemoryBudgetGuard
+import kotlinx.serialization.Serializable
+
+/** Plain-language hardware acceleration class detected on this phone. */
+@Serializable
+enum class AcceleratorClass(val displayName: String) {
+    AI_CHIP("Dedicated AI chip"),
+    FAST_GPU("Fast graphics processor"),
+    STANDARD_CPU("Standard processor"),
+}
+
+/** Friendly overall speed classification shown during Phone Check. */
+@Serializable
+enum class DeviceSpeedTier(val displayName: String) {
+    FAST("Very fast"),
+    BALANCED("Smooth"),
+    LIGHT("Compact"),
+}
+
+/** Result of Salk's quick local phone check and tailored setup recommendations. */
+@Serializable
+data class DeviceBenchmarkResult(
+    val accelerator: AcceleratorClass,
+    val speedTier: DeviceSpeedTier,
+    val computeScoreMs: Long,
+    val memoryScoreMs: Long,
+    val physicalRamBytes: Long,
+    val availableRamBytes: Long,
+    val freeStorageBytes: Long,
+    val recommendedChatModelID: String,
+    val recommendedFastMode: Boolean,
+    val recommendedPreloadVoice: Boolean,
+    val recommendedPreloadChat: Boolean,
+    val headline: String,
+    val summary: String,
+) {
+    val recommendedModelName: String
+        get() = ModelCatalog.model(recommendedChatModelID)?.friendlyName ?: ModelCatalog.defaultChatModel.friendlyName
+}
+
+/**
+ * Pure, deterministic device recommendation engine mapping local hardware capabilities
+ * and micro-benchmark timings to everyday, jargon-free Salk defaults.
+ */
+object DeviceRecommender {
+    private const val RAM_8GB_FLOOR_BYTES = MemoryBudgetGuard.recommendedMinimumPhysicalRAMBytes // 7.5 GB
+    private const val RAM_6GB_FLOOR_BYTES = 5_500_000_000L
+    private const val FAST_COMPUTE_MAX_MS = 450L
+    private const val FAST_MEMORY_MAX_MS = 250L
+
+    fun evaluate(
+        accelerator: AcceleratorClass,
+        computeScoreMs: Long,
+        memoryScoreMs: Long,
+        physicalRamBytes: Long,
+        availableRamBytes: Long,
+        freeStorageBytes: Long,
+    ): DeviceBenchmarkResult {
+        val safeCompute = maxOf(0L, computeScoreMs)
+        val safeMemory = maxOf(0L, memoryScoreMs)
+        val safePhysicalRam = maxOf(0L, physicalRamBytes)
+        val safeAvailableRam = maxOf(0L, availableRamBytes)
+        val safeFreeStorage = maxOf(0L, freeStorageBytes)
+
+        val has8GBClass = safePhysicalRam >= RAM_8GB_FLOOR_BYTES
+        val has6GBClass = safePhysicalRam >= RAM_6GB_FLOOR_BYTES
+        val isFastCompute = safeCompute <= FAST_COMPUTE_MAX_MS && safeMemory <= FAST_MEMORY_MAX_MS
+
+        // Phones with under 6 GB RAM need the compact model so the OS stays responsive.
+        if (!has6GBClass) {
+            return DeviceBenchmarkResult(
+                accelerator = accelerator,
+                speedTier = DeviceSpeedTier.LIGHT,
+                computeScoreMs = safeCompute,
+                memoryScoreMs = safeMemory,
+                physicalRamBytes = safePhysicalRam,
+                availableRamBytes = safeAvailableRam,
+                freeStorageBytes = safeFreeStorage,
+                recommendedChatModelID = ModelCatalog.qwen35_0_8B.id,
+                recommendedFastMode = true,
+                recommendedPreloadVoice = false,
+                recommendedPreloadChat = false,
+                headline = "Tiny Salk is the best fit for your phone",
+                summary = "This lighter setup keeps chats quick and leaves plenty of room for your other apps.",
+            )
+        }
+
+        // Dedicated AI chip (on 6 GB+ phones) or fast graphics processor on 8 GB+ phones.
+        val qualifiesForFast = accelerator == AcceleratorClass.AI_CHIP ||
+            (accelerator == AcceleratorClass.FAST_GPU && has8GBClass && isFastCompute)
+
+        if (qualifiesForFast) {
+            val summary = when (accelerator) {
+                AcceleratorClass.AI_CHIP ->
+                    "Dedicated AI chip detected — chats and voice will feel quick and natural."
+                AcceleratorClass.FAST_GPU ->
+                    "Fast graphics processor detected — chats and voice will run smoothly on this phone."
+                AcceleratorClass.STANDARD_CPU ->
+                    "Your phone has plenty of room for quick chats and voice."
+            }
+            return DeviceBenchmarkResult(
+                accelerator = accelerator,
+                speedTier = DeviceSpeedTier.FAST,
+                computeScoreMs = safeCompute,
+                memoryScoreMs = safeMemory,
+                physicalRamBytes = safePhysicalRam,
+                availableRamBytes = safeAvailableRam,
+                freeStorageBytes = safeFreeStorage,
+                recommendedChatModelID = ModelCatalog.qwen35_4B.id,
+                recommendedFastMode = true,
+                recommendedPreloadVoice = true,
+                recommendedPreloadChat = has8GBClass,
+                headline = "Your phone is great for Full Salk",
+                summary = summary,
+            )
+        }
+
+        // Balanced tier: 8 GB with slower graphics/standard processor, or 6 GB phones.
+        val useFullModelOn8GB = has8GBClass && accelerator == AcceleratorClass.FAST_GPU
+        val recommendedModelId = if (useFullModelOn8GB) {
+            ModelCatalog.qwen35_4B.id
+        } else {
+            ModelCatalog.qwen35_2B.id
+        }
+        val headline = if (useFullModelOn8GB) {
+            "Full Salk fits smoothly on your phone"
+        } else {
+            "Smaller Salk is a smooth fit for your phone"
+        }
+        val summary = if (useFullModelOn8GB) {
+            "Fast mode keeps replies responsive while keeping voice ready whenever you tap the mic."
+        } else {
+            "Balances thoughtful answers with quick replies and ready-to-go voice chat."
+        }
+
+        return DeviceBenchmarkResult(
+            accelerator = accelerator,
+            speedTier = DeviceSpeedTier.BALANCED,
+            computeScoreMs = safeCompute,
+            memoryScoreMs = safeMemory,
+            physicalRamBytes = safePhysicalRam,
+            availableRamBytes = safeAvailableRam,
+            freeStorageBytes = safeFreeStorage,
+            recommendedChatModelID = recommendedModelId,
+            recommendedFastMode = true,
+            recommendedPreloadVoice = true,
+            recommendedPreloadChat = false,
+            headline = headline,
+            summary = summary,
+        )
+    }
+}

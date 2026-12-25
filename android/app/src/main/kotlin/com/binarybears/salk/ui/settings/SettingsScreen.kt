@@ -1,7 +1,8 @@
 package com.binarybears.salk.ui.settings
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,19 +20,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -45,35 +51,56 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.binarybears.salk.core.catalog.ByteFormatting
+import com.binarybears.salk.core.domain.DeviceBenchmarkResult
 import com.binarybears.salk.core.domain.SupertonicVoice
 import com.binarybears.salk.core.domain.WebSearchPermissionMode
 import com.binarybears.salk.core.memory.ContextWindowPreset
 import com.binarybears.salk.core.memory.KVCacheCompressionMode
+import com.binarybears.salk.core.sun.SunMode
 import com.binarybears.salk.ui.theme.SalkButtonStyle
 import com.binarybears.salk.ui.theme.SalkCardContainer
 import com.binarybears.salk.ui.theme.SalkFilledButton
 import com.binarybears.salk.ui.theme.SalkHairline
 import com.binarybears.salk.ui.theme.SalkIconButton
+import com.binarybears.salk.ui.theme.SalkQuietButton
+import com.binarybears.salk.ui.theme.SalkRadius
 import com.binarybears.salk.ui.theme.SalkSectionHeader
 import com.binarybears.salk.ui.theme.SalkSheet
 import com.binarybears.salk.ui.theme.SalkSpace
 import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
+import com.binarybears.salk.ui.theme.SunView
 import com.binarybears.salk.ui.theme.WhyFreeSheet
 import com.binarybears.salk.ui.theme.rememberSalkHaptics
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private enum class SettingsDestination {
+    HOME,
+    AI_AND_SPEED,
+    VOICE_AND_SPEECH,
+    MEMORY_AND_MANUALS,
+    PRIVACY_AND_CONNECTIONS,
+    ADVANCED,
+    INSPECT_MEMORY,
+    KNOWLEDGE_PACKS,
+    DIAGNOSTICS,
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -91,55 +118,104 @@ fun SettingsScreen(
     val modelState by appViewModel.modelManagerViewModel.uiState.collectAsState()
     val prefs = appState.preferences
 
-    var showDiagnostics by remember { mutableStateOf(false) }
-    var showMemoryInspector by remember { mutableStateOf(false) }
-    var showKnowledgePacks by remember { mutableStateOf(false) }
+    var destination by remember { mutableStateOf(SettingsDestination.HOME) }
+    var showSimpleSpeedPicker by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
     var showWebSearchPicker by remember { mutableStateOf(false) }
     var showPreloadPicker by remember { mutableStateOf(false) }
     var showContextPicker by remember { mutableStateOf(false) }
     var showKVPicker by remember { mutableStateOf(false) }
     var showWhyFree by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(false) }
     var confirmDeleteChats by remember { mutableStateOf(false) }
-    val scrollState = rememberScrollState()
+    var recommendationsApplied by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         appViewModel.refreshKnowledgePacks()
     }
 
-    LaunchedEffect(showAdvanced) {
-        if (showAdvanced) {
-            kotlinx.coroutines.delay(180L)
-            scrollState.animateScrollTo((scrollState.value + 520).coerceAtMost(scrollState.maxValue))
+    fun navigateBack() {
+        haptics.tap()
+        destination = when (destination) {
+            SettingsDestination.HOME -> {
+                onClose()
+                SettingsDestination.HOME
+            }
+            SettingsDestination.INSPECT_MEMORY,
+            SettingsDestination.KNOWLEDGE_PACKS,
+            -> SettingsDestination.MEMORY_AND_MANUALS
+            SettingsDestination.DIAGNOSTICS -> SettingsDestination.ADVANCED
+            SettingsDestination.AI_AND_SPEED,
+            SettingsDestination.VOICE_AND_SPEECH,
+            SettingsDestination.MEMORY_AND_MANUALS,
+            SettingsDestination.PRIVACY_AND_CONNECTIONS,
+            SettingsDestination.ADVANCED,
+            -> SettingsDestination.HOME
         }
     }
 
-    if (showDiagnostics) {
+    BackHandler(enabled = destination != SettingsDestination.HOME) {
+        navigateBack()
+    }
+
+    if (destination == SettingsDestination.DIAGNOSTICS) {
         DiagnosticsScreen(
             appViewModel = appViewModel,
-            onBack = { showDiagnostics = false },
+            onBack = { navigateBack() },
             modifier = modifier,
         )
         return
     }
 
-    if (showMemoryInspector) {
+    if (destination == SettingsDestination.INSPECT_MEMORY) {
         MemoryInspectorScreen(
             appViewModel = appViewModel,
-            onBack = { showMemoryInspector = false },
+            onBack = { navigateBack() },
             modifier = modifier,
         )
         return
     }
 
-    if (showKnowledgePacks) {
+    if (destination == SettingsDestination.KNOWLEDGE_PACKS) {
         KnowledgePacksScreen(
             appViewModel = appViewModel,
-            onBack = { showKnowledgePacks = false },
+            onBack = { navigateBack() },
             modifier = modifier,
         )
         return
+    }
+
+    val sectionCount = appState.memorySections.size
+    val itemCount = appState.memorySections.sumOf { it.items.size }
+    val memorySummary = if (itemCount == 0) {
+        "Nothing remembered yet"
+    } else {
+        "$sectionCount ${if (sectionCount == 1) "section" else "sections"} · $itemCount ${if (itemCount == 1) "memory" else "memories"}"
+    }
+
+    val activePacks = appState.knowledgePacks.filter { it.enabled }
+    val activePassages = activePacks.sumOf { it.chunkCount }
+    val knowledgeSummary = when {
+        appState.knowledgePacks.isEmpty() -> "Add PDF or text guides offline"
+        activePacks.isEmpty() -> "${appState.knowledgePacks.size} saved · None active"
+        else -> "${activePacks.size} active · $activePassages ${if (activePassages == 1) "passage" else "passages"}"
+    }
+
+    val speedModeSummary = when {
+        !prefs.contextWindowAuto -> "Custom (${prefs.contextWindow.displayName})"
+        prefs.diskAssistedContext -> "Extra-long chats"
+        else -> "Fast & responsive"
+    }
+
+    val internetShortLabel = when (prefs.webSearchMode) {
+        WebSearchPermissionMode.ASK -> "Ask"
+        WebSearchPermissionMode.ALWAYS_ALLOW -> "Allowed"
+        WebSearchPermissionMode.OFF -> "Off"
+    }
+
+    val guideCountLabel = when (val total = appState.knowledgePacks.size) {
+        0 -> "No guides"
+        1 -> "1 guide"
+        else -> "$total guides"
     }
 
     Column(
@@ -149,331 +225,561 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = SalkSpace.pageHorizontal, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(text = "Settings", style = SalkType.title, color = c.inkPrimary)
-            SalkIconButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Close settings",
-                onClick = onClose,
-            )
-        }
-        SalkHairline()
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scrollState)
-                .padding(horizontal = SalkSpace.pageHorizontal, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            // Core settings
-            Column {
-                SalkSectionHeader(title = "Salk on this phone")
-                SalkCardContainer {
-                    NavigationSettingRow(
-                        title = "Models",
-                        subtitle = "${prefs.resolvedChatModel.friendlyName} · ${ByteFormatting.formatShort(modelState.storageSummary.modelsBytes)} on phone",
-                        onClick = onOpenModels,
-                    )
-                    SalkHairline()
-                    NavigationSettingRow(
-                        title = "Voice",
-                        subtitle = "${prefs.selectedVoice.firstName} · ${prefs.selectedVoice.toneDescription}",
-                        onClick = { showVoicePicker = true },
-                    )
-                    SalkHairline()
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(text = "Speaking speed", style = SalkType.body, color = c.inkPrimary)
-                            Text(
-                                text = String.format(Locale.US, "%.2fx", prefs.ttsSpeed),
-                                style = SalkType.subbody.copy(fontWeight = FontWeight.Medium),
-                                color = c.inkSecondary,
-                            )
-                        }
-                        Slider(
-                            value = prefs.ttsSpeed.toFloat(),
-                            onValueChange = { v ->
-                                val stepped = ((v * 20f).roundToInt() / 20.0).coerceIn(0.75, 1.40)
-                                appViewModel.updatePreferences { it.copy(ttsSpeed = stepped) }
-                            },
-                            valueRange = 0.75f..1.40f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = c.accent,
-                                activeTrackColor = c.accent,
-                                inactiveTrackColor = c.surfaceSecondary,
-                            ),
-                        )
-                    }
-                    SalkHairline()
-                    ToggleSettingRow(
-                        title = "Sum up long chats automatically",
-                        subtitle = "Keeps older chats nimble without losing what matters",
-                        checked = prefs.autoTrimContext,
-                        onCheckedChange = { checked ->
-                            appViewModel.updatePreferences { it.copy(autoTrimContext = checked) }
-                        },
-                    )
-                    SalkHairline()
-                    ToggleSettingRow(
-                        title = "Personal memory",
-                        subtitle = "Remember lasting details about you across chats on this phone",
-                        checked = prefs.enableUserMemory,
-                        onCheckedChange = { checked ->
-                            appViewModel.updatePreferences { it.copy(enableUserMemory = checked) }
-                        },
-                    )
-                    SalkHairline()
-                    val sectionCount = appState.memorySections.size
-                    val itemCount = appState.memorySections.sumOf { it.items.size }
-                    val memorySummary = if (itemCount == 0) {
-                        "Nothing remembered yet"
-                    } else {
-                        "$sectionCount ${if (sectionCount == 1) "section" else "sections"} · $itemCount ${if (itemCount == 1) "memory" else "memories"}"
-                    }
-                    NavigationSettingRow(
-                        title = "Inspect memory",
-                        subtitle = memorySummary,
-                        onClick = { showMemoryInspector = true },
-                    )
-                    SalkHairline()
-                    val activePacks = appState.knowledgePacks.filter { it.enabled }
-                    val activePassages = activePacks.sumOf { it.chunkCount }
-                    val knowledgeSummary = when {
-                        appState.knowledgePacks.isEmpty() -> "Import PDF/text manuals offline"
-                        activePacks.isEmpty() -> "${appState.knowledgePacks.size} installed · None active"
-                        else -> "${activePacks.size} active · $activePassages ${if (activePassages == 1) "passage" else "passages"}"
-                    }
-                    NavigationSettingRow(
-                        title = "Knowledge packs",
-                        subtitle = knowledgeSummary,
+        when (destination) {
+            SettingsDestination.HOME -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = SalkSpace.pageHorizontal, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(text = "Settings", style = SalkType.title, color = c.inkPrimary)
+                    SalkIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "Close settings",
                         onClick = {
                             haptics.tap()
-                            showKnowledgePacks = true
+                            onClose()
                         },
-                    )
-                    SalkHairline()
-                    val preloadSummary = buildList {
-                        if (prefs.preloadTTSOnLaunch) add("TTS playback")
-                        if (prefs.preloadSTTOnLaunch) add("Speech input")
-                        if (prefs.preloadLLMOnLaunch) add("Chat AI")
-                    }.ifEmpty { listOf("Off") }.joinToString(", ")
-                    NavigationSettingRow(
-                        title = "Startup preload",
-                        subtitle = preloadSummary,
-                        onClick = { showPreloadPicker = true },
-                    )
-                    SalkHairline()
-                    ToggleSettingRow(
-                        title = "Background replies & notifications",
-                        subtitle = "Keep answering when you switch apps and notify locally when ready",
-                        checked = prefs.backgroundRepliesEnabled,
-                        onCheckedChange = { checked ->
-                            appViewModel.updatePreferences { it.copy(backgroundRepliesEnabled = checked) }
-                            if (checked) onRequestNotificationPermission()
-                        },
-                    )
-                    SalkHairline()
-                    NavigationSettingRow(
-                        title = "Live web search",
-                        subtitle = prefs.webSearchMode.displayName,
-                        onClick = { showWebSearchPicker = true },
-                    )
-                    SalkHairline()
-                    NavigationSettingRow(
-                        title = "App tour",
-                        subtitle = "Replay the animated guide to Salk's features",
-                        onClick = {
-                            haptics.tap()
-                            appViewModel.showFeatureTour()
-                        },
-                    )
-                    SalkHairline()
-                    NavigationSettingRow(
-                        title = "Why is Salk free?",
-                        subtitle = "No servers, no subscriptions, no tracking",
-                        onClick = { showWhyFree = true },
                     )
                 }
             }
+            SettingsDestination.AI_AND_SPEED -> SettingsSubHeader("AI & Speed", onBack = { navigateBack() })
+            SettingsDestination.VOICE_AND_SPEECH -> SettingsSubHeader("Voice & Speech", onBack = { navigateBack() })
+            SettingsDestination.MEMORY_AND_MANUALS -> SettingsSubHeader("Memory & Manuals", onBack = { navigateBack() })
+            SettingsDestination.PRIVACY_AND_CONNECTIONS -> SettingsSubHeader("Privacy & Connections", onBack = { navigateBack() })
+            SettingsDestination.ADVANCED -> SettingsSubHeader("Advanced", onBack = { navigateBack() })
+            else -> Unit
+        }
+        SalkHairline()
 
-            // Collapsible Advanced section
-            Column {
+        key(destination) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = SalkSpace.pageHorizontal, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                when (destination) {
+                    SettingsDestination.HOME -> {
+                        Column {
+                            SalkSectionHeader(title = "Salk")
+                            SalkCardContainer {
+                                IconNavigationSettingRow(
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    title = "AI & Speed",
+                                    subtitle = "${prefs.resolvedChatModel.friendlyName} · $speedModeSummary",
+                                    onClick = {
+                                        haptics.tap()
+                                        destination = SettingsDestination.AI_AND_SPEED
+                                    },
+                                )
+                                SalkHairline()
+                                IconNavigationSettingRow(
+                                    icon = Icons.Rounded.RecordVoiceOver,
+                                    title = "Voice & Speech",
+                                    subtitle = "${prefs.selectedVoice.firstName} · ${String.format(Locale.US, "%.2fx", prefs.ttsSpeed)}",
+                                    onClick = {
+                                        haptics.tap()
+                                        destination = SettingsDestination.VOICE_AND_SPEECH
+                                    },
+                                )
+                                SalkHairline()
+                                IconNavigationSettingRow(
+                                    icon = Icons.AutoMirrored.Rounded.MenuBook,
+                                    title = "Memory & Manuals",
+                                    subtitle = "${if (prefs.enableUserMemory) "Personal memory" else "Memory off"} · $guideCountLabel",
+                                    onClick = {
+                                        haptics.tap()
+                                        destination = SettingsDestination.MEMORY_AND_MANUALS
+                                    },
+                                )
+                                SalkHairline()
+                                IconNavigationSettingRow(
+                                    icon = Icons.Rounded.Shield,
+                                    title = "Privacy & Connections",
+                                    subtitle = "Offline first · Internet: $internetShortLabel",
+                                    onClick = {
+                                        haptics.tap()
+                                        destination = SettingsDestination.PRIVACY_AND_CONNECTIONS
+                                    },
+                                )
+                            }
+                        }
+
+                        Column {
+                            SalkSectionHeader(title = "Guide & System")
+                            SalkCardContainer {
+                                IconNavigationSettingRow(
+                                    icon = Icons.Rounded.Explore,
+                                    title = "App tour",
+                                    subtitle = "Replay the interactive guide",
+                                    onClick = {
+                                        haptics.tap()
+                                        appViewModel.showFeatureTour()
+                                    },
+                                )
+                                SalkHairline()
+                                IconNavigationSettingRow(
+                                    icon = Icons.Rounded.Tune,
+                                    title = "Advanced",
+                                    subtitle = "Speed stats, context size & diagnostics",
+                                    onClick = {
+                                        haptics.tap()
+                                        destination = SettingsDestination.ADVANCED
+                                    },
+                                )
+                            }
+                        }
+
+                        SalkFilledButton(
+                            text = "Delete all chats",
+                            style = SalkButtonStyle.OUTLINE,
+                            onClick = {
+                                haptics.warning()
+                                confirmDeleteChats = true
+                            },
+                        )
+                    }
+
+                    SettingsDestination.AI_AND_SPEED -> {
+                        SalkCardContainer {
+                            NavigationSettingRow(
+                                title = "Models",
+                                subtitle = "${prefs.resolvedChatModel.friendlyName} · ${ByteFormatting.formatShort(modelState.storageSummary.modelsBytes)} on phone",
+                                onClick = {
+                                    haptics.tap()
+                                    onOpenModels()
+                                },
+                            )
+                            SalkHairline()
+                            NavigationSettingRow(
+                                title = "Chat speed & length",
+                                subtitle = speedModeSummary,
+                                onClick = {
+                                    haptics.tap()
+                                    showSimpleSpeedPicker = true
+                                },
+                            )
+                            SalkHairline()
+                            val preloadSummary = buildList {
+                                if (prefs.preloadTTSOnLaunch) add("Speaking voice")
+                                if (prefs.preloadSTTOnLaunch) add("Voice listening")
+                                if (prefs.preloadLLMOnLaunch) add("Main AI brain")
+                            }.ifEmpty { listOf("Off") }.joinToString(", ")
+                            NavigationSettingRow(
+                                title = "Ready on launch",
+                                subtitle = preloadSummary,
+                                onClick = {
+                                    haptics.tap()
+                                    showPreloadPicker = true
+                                },
+                            )
+                        }
+
+                        Column {
+                            SalkSectionHeader(title = "Phone check")
+                            PhoneCheckCard(
+                                result = appState.deviceBenchmark,
+                                isRunning = appState.isRunningDeviceCheck,
+                                recommendationsApplied = recommendationsApplied,
+                                onRunCheck = {
+                                    haptics.tap()
+                                    recommendationsApplied = false
+                                    scope.launch { appViewModel.runDeviceCheck(applyRecommendations = false) }
+                                },
+                                onApplyRecommendations = { result ->
+                                    haptics.confirm()
+                                    appViewModel.applyDeviceRecommendations(
+                                        result = result,
+                                        preferLongerChats = prefs.diskAssistedContext,
+                                    )
+                                    recommendationsApplied = true
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsDestination.VOICE_AND_SPEECH -> {
+                        SalkCardContainer {
+                            NavigationSettingRow(
+                                title = "Salk's voice",
+                                subtitle = "${prefs.selectedVoice.firstName} · ${prefs.selectedVoice.toneDescription}",
+                                onClick = {
+                                    haptics.tap()
+                                    showVoicePicker = true
+                                },
+                            )
+                            SalkHairline()
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(text = "Speaking speed", style = SalkType.body, color = c.inkPrimary)
+                                    Text(
+                                        text = String.format(Locale.US, "%.2fx", prefs.ttsSpeed),
+                                        style = SalkType.subbody.copy(fontWeight = FontWeight.Medium),
+                                        color = c.inkSecondary,
+                                    )
+                                }
+                                Slider(
+                                    value = prefs.ttsSpeed.toFloat(),
+                                    onValueChange = { v ->
+                                        val stepped = ((v * 20f).roundToInt() / 20.0).coerceIn(0.75, 1.40)
+                                        appViewModel.updatePreferences { it.copy(ttsSpeed = stepped) }
+                                    },
+                                    valueRange = 0.75f..1.40f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = c.accent,
+                                        activeTrackColor = c.accent,
+                                        inactiveTrackColor = c.surfaceSecondary,
+                                    ),
+                                )
+                            }
+                            SalkHairline()
+                            ToggleSettingRow(
+                                title = "Save memory after talking",
+                                subtitle = "Free up phone memory automatically after each voice chat",
+                                checked = prefs.lowMemoryVoiceMode,
+                                onCheckedChange = { checked ->
+                                    appViewModel.updatePreferences { it.copy(lowMemoryVoiceMode = checked) }
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsDestination.MEMORY_AND_MANUALS -> {
+                        SalkCardContainer {
+                            ToggleSettingRow(
+                                title = "Personal memory",
+                                subtitle = "Remember lasting details about you across chats on this phone",
+                                checked = prefs.enableUserMemory,
+                                onCheckedChange = { checked ->
+                                    appViewModel.updatePreferences { it.copy(enableUserMemory = checked) }
+                                },
+                            )
+                            SalkHairline()
+                            NavigationSettingRow(
+                                title = "What Salk remembers",
+                                subtitle = memorySummary,
+                                onClick = {
+                                    haptics.tap()
+                                    destination = SettingsDestination.INSPECT_MEMORY
+                                },
+                            )
+                            SalkHairline()
+                            NavigationSettingRow(
+                                title = "My manuals & guides",
+                                subtitle = knowledgeSummary,
+                                onClick = {
+                                    haptics.tap()
+                                    destination = SettingsDestination.KNOWLEDGE_PACKS
+                                },
+                            )
+                            SalkHairline()
+                            ToggleSettingRow(
+                                title = "Sum up long chats automatically",
+                                subtitle = "Keeps older chats nimble without losing what matters",
+                                checked = prefs.autoTrimContext,
+                                onCheckedChange = { checked ->
+                                    appViewModel.updatePreferences { it.copy(autoTrimContext = checked) }
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsDestination.PRIVACY_AND_CONNECTIONS -> {
+                        SalkCardContainer {
+                            NavigationSettingRow(
+                                title = "Internet lookup",
+                                subtitle = prefs.webSearchMode.displayName,
+                                onClick = {
+                                    haptics.tap()
+                                    showWebSearchPicker = true
+                                },
+                            )
+                            SalkHairline()
+                            ToggleSettingRow(
+                                title = "Finish replies in background",
+                                subtitle = "Keep answering when you switch apps and notify locally when ready",
+                                checked = prefs.backgroundRepliesEnabled,
+                                onCheckedChange = { checked ->
+                                    appViewModel.updatePreferences { it.copy(backgroundRepliesEnabled = checked) }
+                                    if (checked) onRequestNotificationPermission()
+                                },
+                            )
+                            SalkHairline()
+                            NavigationSettingRow(
+                                title = "Why is Salk free?",
+                                subtitle = "No servers, no subscriptions, no tracking",
+                                onClick = {
+                                    haptics.tap()
+                                    showWhyFree = true
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsDestination.ADVANCED -> {
+                        SalkCardContainer {
+                            NavigationSettingRow(
+                                title = "Diagnostics",
+                                subtitle = "Runtime health, RAM, GPU/NPU/CPU backend, privacy audit",
+                                onClick = {
+                                    haptics.tap()
+                                    destination = SettingsDestination.DIAGNOSTICS
+                                },
+                            )
+                            SalkHairline()
+                            ToggleSettingRow(
+                                title = "Show answer speed (tok/s)",
+                                subtitle = "Display tokens per second under replies",
+                                checked = prefs.showsSpeed,
+                                onCheckedChange = { checked ->
+                                    appViewModel.updatePreferences { it.copy(showsSpeed = checked) }
+                                },
+                            )
+                            SalkHairline()
+                            val effectivePreset = appViewModel.resolvedContextWindowPreset(prefs, appState.diagnostics)
+                            val contextSubtitle = when {
+                                prefs.contextWindowAuto && !prefs.diskAssistedContext ->
+                                    "Auto Fast · ${effectivePreset.displayName} (RAM · max speed)"
+                                prefs.contextWindowAuto && prefs.diskAssistedContext ->
+                                    "Auto Extended · ${effectivePreset.displayName} (SSD · slower tok/s)"
+                                prefs.diskAssistedContext ->
+                                    "${prefs.contextWindow.displayName} · Manual (SSD · slower)"
+                                else ->
+                                    "${prefs.contextWindow.displayName} · Manual (RAM)"
+                            }
+                            NavigationSettingRow(
+                                title = "Context window",
+                                subtitle = contextSubtitle,
+                                onClick = {
+                                    haptics.tap()
+                                    showContextPicker = true
+                                },
+                            )
+                            SalkHairline()
+                            val freeDiskLabel = appState.diagnostics.memoryProfile.formattedFreeDisk
+                            ToggleSettingRow(
+                                title = "Disk-assisted context (SSD)",
+                                subtitle = "Uses mmap & flash storage ($freeDiskLabel free) to unlock 16K–64K contexts. Trades some tok/s speed for longer chats.",
+                                checked = prefs.diskAssistedContext,
+                                onCheckedChange = { checked ->
+                                    appViewModel.updatePreferences { it.copy(diskAssistedContext = checked) }
+                                },
+                            )
+                            SalkHairline()
+                            NavigationSettingRow(
+                                title = "KV cache compression",
+                                subtitle = prefs.kvCacheMode.displayName,
+                                onClick = {
+                                    haptics.tap()
+                                    showKVPicker = true
+                                },
+                            )
+                            SalkHairline()
+                            StepperSettingRow(
+                                title = "Max answer length",
+                                valueText = "${prefs.maxResponseTokens} tokens",
+                                canDecrement = prefs.maxResponseTokens > 512,
+                                canIncrement = prefs.maxResponseTokens < 4096,
+                                onDecrement = {
+                                    appViewModel.updatePreferences {
+                                        it.copy(maxResponseTokens = maxOf(512, it.maxResponseTokens - 256))
+                                    }
+                                },
+                                onIncrement = {
+                                    appViewModel.updatePreferences {
+                                        it.copy(maxResponseTokens = minOf(4096, it.maxResponseTokens + 256))
+                                    }
+                                },
+                            )
+                            SalkHairline()
+                            StepperSettingRow(
+                                title = "Reasoning budget",
+                                valueText = "${prefs.reasoningBudget} tokens",
+                                canDecrement = prefs.reasoningBudget > 256,
+                                canIncrement = prefs.reasoningBudget < 4096,
+                                onDecrement = {
+                                    appViewModel.updatePreferences {
+                                        it.copy(reasoningBudget = maxOf(256, it.reasoningBudget - 256))
+                                    }
+                                },
+                                onIncrement = {
+                                    appViewModel.updatePreferences {
+                                        it.copy(reasoningBudget = minOf(4096, it.reasoningBudget + 256))
+                                    }
+                                },
+                            )
+                            SalkHairline()
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(text = "Creativity (temperature)", style = SalkType.body, color = c.inkPrimary)
+                                    Text(
+                                        text = String.format(Locale.US, "%.2f", prefs.temperature),
+                                        style = SalkType.subbody.copy(fontWeight = FontWeight.Medium),
+                                        color = c.inkSecondary,
+                                    )
+                                }
+                                Slider(
+                                    value = prefs.temperature.toFloat(),
+                                    onValueChange = { v ->
+                                        val stepped = ((v * 20f).roundToInt() / 20.0).coerceIn(0.0, 1.2)
+                                        appViewModel.updatePreferences { it.copy(temperature = stepped) }
+                                    },
+                                    valueRange = 0.0f..1.2f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = c.accent,
+                                        activeTrackColor = c.accent,
+                                        inactiveTrackColor = c.surfaceSecondary,
+                                    ),
+                                )
+                            }
+                            SalkHairline()
+                            NavigationSettingRow(
+                                title = if (modelState.isClearingCaches) "Clearing temporary files…" else "Clear temporary files",
+                                subtitle = "${ByteFormatting.formatBytes(modelState.storageSummary.kvCacheBytes)} of conversation cache",
+                                onClick = {
+                                    if (!modelState.isClearingCaches) {
+                                        haptics.tap()
+                                        scope.launch { appViewModel.modelManagerViewModel.clearCaches() }
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    else -> Unit
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showSimpleSpeedPicker) {
+        val autoFastPreset = appViewModel.resolvedContextWindowPreset(
+            prefs.copy(contextWindowAuto = true, diskAssistedContext = false),
+            appState.diagnostics,
+        )
+        val autoExtendedPreset = appViewModel.resolvedContextWindowPreset(
+            prefs.copy(contextWindowAuto = true, diskAssistedContext = true),
+            appState.diagnostics,
+        )
+        SalkSheet(onDismissRequest = { showSimpleSpeedPicker = false }, title = "Chat speed & length") {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                        haptics.tick()
-                        showAdvanced = !showAdvanced
-                    }
-                        .padding(vertical = 6.dp),
+                            haptics.tick()
+                            appViewModel.updatePreferences {
+                                it.copy(
+                                    contextWindowAuto = true,
+                                    diskAssistedContext = false,
+                                    contextWindow = autoFastPreset,
+                                )
+                            }
+                            showSimpleSpeedPicker = false
+                        }
+                        .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "ADVANCED",
-                        style = SalkType.overline,
-                        color = c.inkTertiary,
-                    )
-                    Icon(
-                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = c.inkTertiary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                AnimatedVisibility(visible = showAdvanced) {
-                    SalkCardContainer {
-                        NavigationSettingRow(
-                            title = "Diagnostics",
-                            subtitle = "Runtime health, RAM, GPU/CPU backend, privacy audit",
-                            onClick = { showDiagnostics = true },
-                        )
-                        SalkHairline()
-                        ToggleSettingRow(
-                            title = "Show answer speed",
-                            subtitle = "Display tokens per second under replies",
-                            checked = prefs.showsSpeed,
-                            onCheckedChange = { checked ->
-                                appViewModel.updatePreferences { it.copy(showsSpeed = checked) }
-                            },
-                        )
-                        SalkHairline()
-                        val effectivePreset = appViewModel.resolvedContextWindowPreset(prefs, appState.diagnostics)
-                        val contextSubtitle = when {
-                            prefs.contextWindowAuto && !prefs.diskAssistedContext ->
-                                "Auto Fast · ${effectivePreset.displayName} (RAM · max speed)"
-                            prefs.contextWindowAuto && prefs.diskAssistedContext ->
-                                "Auto Extended · ${effectivePreset.displayName} (SSD · slower tok/s)"
-                            prefs.diskAssistedContext ->
-                                "${prefs.contextWindow.displayName} · Manual (SSD · slower)"
-                            else ->
-                                "${prefs.contextWindow.displayName} · Manual (RAM)"
-                        }
-                        NavigationSettingRow(
-                            title = "Context window",
-                            subtitle = contextSubtitle,
-                            onClick = { showContextPicker = true },
-                        )
-                        SalkHairline()
-                        val freeDiskLabel = appState.diagnostics.memoryProfile.formattedFreeDisk
-                        ToggleSettingRow(
-                            title = "Disk-assisted context (SSD)",
-                            subtitle = "Uses mmap & flash storage ($freeDiskLabel free) to unlock 16K–64K contexts. Trades some tok/s speed for longer chats.",
-                            checked = prefs.diskAssistedContext,
-                            onCheckedChange = { checked ->
-                                appViewModel.updatePreferences { it.copy(diskAssistedContext = checked) }
-                            },
-                        )
-                        SalkHairline()
-                        NavigationSettingRow(
-                            title = "KV cache compression",
-                            subtitle = prefs.kvCacheMode.displayName,
-                            onClick = { showKVPicker = true },
-                        )
-                        SalkHairline()
-                        StepperSettingRow(
-                            title = "Max answer length",
-                            valueText = "${prefs.maxResponseTokens} tokens",
-                            canDecrement = prefs.maxResponseTokens > 512,
-                            canIncrement = prefs.maxResponseTokens < 4096,
-                            onDecrement = {
-                                appViewModel.updatePreferences {
-                                    it.copy(maxResponseTokens = maxOf(512, it.maxResponseTokens - 256))
-                                }
-                            },
-                            onIncrement = {
-                                appViewModel.updatePreferences {
-                                    it.copy(maxResponseTokens = minOf(4096, it.maxResponseTokens + 256))
-                                }
-                            },
-                        )
-                        SalkHairline()
-                        StepperSettingRow(
-                            title = "Reasoning budget",
-                            valueText = "${prefs.reasoningBudget} tokens",
-                            canDecrement = prefs.reasoningBudget > 256,
-                            canIncrement = prefs.reasoningBudget < 4096,
-                            onDecrement = {
-                                appViewModel.updatePreferences {
-                                    it.copy(reasoningBudget = maxOf(256, it.reasoningBudget - 256))
-                                }
-                            },
-                            onIncrement = {
-                                appViewModel.updatePreferences {
-                                    it.copy(reasoningBudget = minOf(4096, it.reasoningBudget + 256))
-                                }
-                            },
-                        )
-                        SalkHairline()
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(text = "Creativity (temperature)", style = SalkType.body, color = c.inkPrimary)
-                                Text(
-                                    text = String.format(Locale.US, "%.2f", prefs.temperature),
-                                    style = SalkType.subbody.copy(fontWeight = FontWeight.Medium),
-                                    color = c.inkSecondary,
-                                )
-                            }
-                            Slider(
-                                value = prefs.temperature.toFloat(),
-                                onValueChange = { v ->
-                                    val stepped = ((v * 20f).roundToInt() / 20.0).coerceIn(0.0, 1.2)
-                                    appViewModel.updatePreferences { it.copy(temperature = stepped) }
-                                },
-                                valueRange = 0.0f..1.2f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = c.accent,
-                                    activeTrackColor = c.accent,
-                                    inactiveTrackColor = c.surfaceSecondary,
-                                ),
+                    Column(modifier = Modifier.weight(1f)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Fast & responsive",
+                                style = SalkType.bodyMedium,
+                                color = c.inkPrimary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
+                            SettingsBadge(text = "Recommended", emphasized = true)
                         }
-                        SalkHairline()
-                        ToggleSettingRow(
-                            title = "Low-memory voice mode",
-                            subtitle = "Unload voice models immediately after each voice session",
-                            checked = prefs.lowMemoryVoiceMode,
-                            onCheckedChange = { checked ->
-                                appViewModel.updatePreferences { it.copy(lowMemoryVoiceMode = checked) }
-                            },
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Best everyday speed. Keeps replies quick and fluid automatically.",
+                            style = SalkType.caption,
+                            color = c.inkSecondary,
                         )
-                        SalkHairline()
-                        NavigationSettingRow(
-                            title = if (modelState.isClearingCaches) "Clearing temporary files…" else "Clear temporary files",
-                            subtitle = "${ByteFormatting.formatBytes(modelState.storageSummary.kvCacheBytes)} of conversation cache",
-                            onClick = {
-                                if (!modelState.isClearingCaches) {
-                                    scope.launch { appViewModel.modelManagerViewModel.clearCaches() }
-                                }
-                            },
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (prefs.contextWindowAuto && !prefs.diskAssistedContext) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
+                SalkHairline()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.tick()
+                            appViewModel.updatePreferences {
+                                it.copy(
+                                    contextWindowAuto = true,
+                                    diskAssistedContext = true,
+                                    contextWindow = autoExtendedPreset,
+                                )
+                            }
+                            showSimpleSpeedPicker = false
+                        }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Extra-long chats",
+                            style = SalkType.bodyMedium,
+                            color = c.inkPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Uses phone storage for much longer conversations. Slightly slower replies.",
+                            style = SalkType.caption,
+                            color = c.inkSecondary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (prefs.contextWindowAuto && prefs.diskAssistedContext) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                SalkHairline()
+                Spacer(modifier = Modifier.height(6.dp))
+                SalkQuietButton(
+                    text = "Need exact token limits? See Advanced",
+                    color = c.accent,
+                    onClick = {
+                        haptics.tap()
+                        showSimpleSpeedPicker = false
+                        destination = SettingsDestination.ADVANCED
+                    },
+                )
             }
-
-            // Danger action: delete all chats
-            SalkFilledButton(
-                text = "Delete all chats",
-                style = SalkButtonStyle.OUTLINE,
-                onClick = { confirmDeleteChats = true },
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 
@@ -502,6 +808,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
+                                haptics.tick()
                                 appViewModel.updatePreferences { it.copy(selectedVoice = voice) }
                                 appViewModel.stopVoicePreview()
                                 showVoicePicker = false
@@ -520,7 +827,7 @@ fun SettingsScreen(
                         ) {
                             if (modelState.hasInstalledTTSModel) {
                                 if (isLoadingPreview) {
-                                    androidx.compose.foundation.layout.Box(
+                                    Box(
                                         modifier = Modifier
                                             .size(36.dp)
                                             .clickable { appViewModel.stopVoicePreview() },
@@ -564,7 +871,7 @@ fun SettingsScreen(
     }
 
     if (showPreloadPicker) {
-        SalkSheet(onDismissRequest = { showPreloadPicker = false }, title = "Startup preload") {
+        SalkSheet(onDismissRequest = { showPreloadPicker = false }, title = "Ready on launch") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -572,15 +879,15 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Choose which local engines warm up automatically when Salk opens. Heavy models are skipped automatically when free RAM is low.",
+                    text = "Choose which parts of Salk warm up automatically when you open the app. Heavy pieces pause automatically if your phone is low on memory.",
                     style = SalkType.subbody,
                     color = c.inkSecondary,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 SalkCardContainer {
                     ToggleSettingRow(
-                        title = "Voice playback (TTS)",
-                        subtitle = "Preload Supertonic (~130 MB RAM) so Read aloud and Voice chat start immediately",
+                        title = "Salk's speaking voice",
+                        subtitle = "Warm up Salk's voice so Read aloud and Voice chat start right away",
                         checked = prefs.preloadTTSOnLaunch,
                         onCheckedChange = { checked ->
                             appViewModel.updatePreferences {
@@ -590,8 +897,8 @@ fun SettingsScreen(
                     )
                     SalkHairline()
                     ToggleSettingRow(
-                        title = "Speech recognition (STT)",
-                        subtitle = "Preload Parakeet (~310 MB RAM) for instant dictation & Voice chat",
+                        title = "Voice listening",
+                        subtitle = "Warm up speech listening for instant dictation and hands-free talk",
                         checked = prefs.preloadSTTOnLaunch,
                         onCheckedChange = { checked ->
                             appViewModel.updatePreferences {
@@ -601,8 +908,8 @@ fun SettingsScreen(
                     )
                     SalkHairline()
                     ToggleSettingRow(
-                        title = "Chat AI model (LLM)",
-                        subtitle = "Preload ${prefs.resolvedChatModel.friendlyName} on 8 GB+ phones for instant first replies",
+                        title = "Main AI brain",
+                        subtitle = "Warm up ${prefs.resolvedChatModel.friendlyName} on launch for instant first replies",
                         checked = prefs.preloadLLMOnLaunch,
                         onCheckedChange = { checked ->
                             appViewModel.updatePreferences {
@@ -617,13 +924,14 @@ fun SettingsScreen(
     }
 
     if (showWebSearchPicker) {
-        SalkSheet(onDismissRequest = { showWebSearchPicker = false }, title = "Live web search") {
+        SalkSheet(onDismissRequest = { showWebSearchPicker = false }, title = "Internet lookup") {
             WebSearchPermissionMode.entries.forEachIndexed { idx, mode ->
                 val selected = prefs.webSearchMode == mode
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
+                            haptics.tick()
                             appViewModel.updatePreferences { it.copy(webSearchMode = mode) }
                             showWebSearchPicker = false
                         }
@@ -672,7 +980,6 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-                // 1. Auto Fast (RAM) — Recommended
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -704,20 +1011,7 @@ fun SettingsScreen(
                                 maxLines = 1,
                                 softWrap = false,
                             )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(c.accent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = "Recommended",
-                                    style = SalkType.caption.copy(fontWeight = FontWeight.SemiBold),
-                                    color = c.accent,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
+                            SettingsBadge(text = "Recommended", emphasized = true)
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
@@ -738,7 +1032,6 @@ fun SettingsScreen(
                 }
                 SalkHairline()
 
-                // 2. Auto Extended (SSD)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -782,7 +1075,6 @@ fun SettingsScreen(
                 }
                 SalkHairline()
 
-                // 3. Manual Presets
                 Text(
                     text = "MANUAL PRESETS",
                     style = SalkType.overline,
@@ -824,20 +1116,7 @@ fun SettingsScreen(
                                     softWrap = false,
                                 )
                                 if (usesSsdExtension) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(c.surfaceSecondary)
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                                    ) {
-                                        Text(
-                                            text = "SSD · slower",
-                                            style = SalkType.caption.copy(fontWeight = FontWeight.Medium),
-                                            color = c.inkSecondary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
+                                    SettingsBadge(text = "SSD · slower", emphasized = false)
                                 }
                             }
                             Spacer(modifier = Modifier.height(2.dp))
@@ -875,6 +1154,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
+                            haptics.tick()
                             appViewModel.updatePreferences { it.copy(kvCacheMode = mode) }
                             showKVPicker = false
                         }
@@ -912,6 +1192,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        haptics.warning()
                         confirmDeleteChats = false
                         scope.launch { appViewModel.chatViewModel.deleteAllConversations() }
                     },
@@ -920,10 +1201,238 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDeleteChats = false }) {
+                TextButton(
+                    onClick = {
+                        haptics.tap()
+                        confirmDeleteChats = false
+                    },
+                ) {
                     Text("Cancel", color = c.inkSecondary)
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSubHeader(
+    title: String,
+    onBack: () -> Unit,
+) {
+    val c = SalkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SalkIconButton(
+            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDescription = "Back",
+            onClick = onBack,
+        )
+        Text(text = title, style = SalkType.title, color = c.inkPrimary)
+    }
+}
+
+@Composable
+private fun IconNavigationSettingRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val c = SalkTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(c.surfaceSecondary),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = c.inkPrimary,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = SalkType.bodyMedium, color = c.inkPrimary)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(text = subtitle, style = SalkType.caption, color = c.inkSecondary)
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = c.inkTertiary,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PhoneCheckCard(
+    result: DeviceBenchmarkResult?,
+    isRunning: Boolean,
+    recommendationsApplied: Boolean,
+    onRunCheck: () -> Unit,
+    onApplyRecommendations: (DeviceBenchmarkResult) -> Unit,
+) {
+    val c = SalkTheme.colors
+    SalkCardContainer {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (isRunning) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    SunView(
+                        mode = SunMode.THINKING,
+                        modifier = Modifier.size(56.dp),
+                        accessibilityLabel = "Checking your phone",
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Checking your phone…",
+                            style = SalkType.bodyMedium,
+                            color = c.inkPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Finding the quickest, smoothest setup for this phone.",
+                            style = SalkType.caption,
+                            color = c.inkSecondary,
+                        )
+                    }
+                }
+            } else if (result != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SunView(
+                        mode = SunMode.IDLE,
+                        modifier = Modifier.size(48.dp),
+                        accessibilityLabel = "Phone check complete",
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = result.headline,
+                            style = SalkType.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.inkPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = result.summary,
+                            style = SalkType.caption,
+                            color = c.inkSecondary,
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SettingsBadge(text = result.speedTier.displayName, emphasized = true)
+                    SettingsBadge(text = result.accelerator.displayName, emphasized = false)
+                    SettingsBadge(text = "Best fit: ${result.recommendedModelName}", emphasized = false)
+                }
+
+                if (recommendationsApplied) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(SalkRadius.pill))
+                            .background(c.accent.copy(alpha = 0.12f))
+                            .border(1.dp, c.accent.copy(alpha = 0.30f), RoundedCornerShape(SalkRadius.pill))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Recommended settings applied",
+                            style = SalkType.captionMedium,
+                            color = c.accent,
+                        )
+                    }
+                } else {
+                    SalkFilledButton(
+                        text = "Apply recommended settings",
+                        onClick = { onApplyRecommendations(result) },
+                    )
+                }
+
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    SalkQuietButton(
+                        text = "Run phone check again",
+                        onClick = onRunCheck,
+                    )
+                }
+            } else {
+                Text(
+                    text = "Quick phone check",
+                    style = SalkType.bodyMedium,
+                    color = c.inkPrimary,
+                )
+                Text(
+                    text = "Run a quick check on this phone to see the best Salk model and launch settings for everyday speed.",
+                    style = SalkType.caption,
+                    color = c.inkSecondary,
+                )
+                SalkFilledButton(
+                    text = "Run phone check",
+                    style = SalkButtonStyle.NEUTRAL,
+                    onClick = onRunCheck,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsBadge(
+    text: String,
+    emphasized: Boolean,
+) {
+    val c = SalkTheme.colors
+    val bg: Color = if (emphasized) c.accent.copy(alpha = 0.14f) else c.surfaceSecondary
+    val fg: Color = if (emphasized) c.accent else c.inkSecondary
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = text,
+            style = SalkType.caption.copy(fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium),
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

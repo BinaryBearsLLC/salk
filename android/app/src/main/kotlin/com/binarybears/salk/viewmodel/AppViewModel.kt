@@ -3,7 +3,10 @@ package com.binarybears.salk.viewmodel
 import android.net.Uri
 import com.binarybears.salk.core.catalog.ModelCategory
 import com.binarybears.salk.core.catalog.ModelDescriptor
+import com.binarybears.salk.core.domain.AcceleratorClass
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.DeviceBenchmarkResult
+import com.binarybears.salk.core.domain.DeviceRecommender
 import com.binarybears.salk.core.domain.KnowledgeChunk
 import com.binarybears.salk.core.domain.KnowledgePack
 import com.binarybears.salk.core.domain.RuntimeDiagnostics
@@ -59,6 +62,8 @@ data class AppUiState(
     val knowledgePacks: List<KnowledgePack> = emptyList(),
     val isImportingKnowledgePack: Boolean = false,
     val knowledgeImportError: String? = null,
+    val deviceBenchmark: DeviceBenchmarkResult? = null,
+    val isRunningDeviceCheck: Boolean = false,
     val startupPreload: StartupPreloadState = StartupPreloadState(),
     val loadingPreviewVoice: SupertonicVoice? = null,
     val playingPreviewVoice: SupertonicVoice? = null,
@@ -94,6 +99,7 @@ class AppViewModel(
     clipboardCopy: (String) -> Unit = {},
     private val knowledgeRuntime: KnowledgeRuntime? = null,
     private val knowledgeUriImporter: (suspend (Uri) -> KnowledgePack)? = null,
+    private val deviceBenchmarkRunner: (suspend () -> DeviceBenchmarkResult)? = null,
 ) {
     private val initialPrefs = preferencesStore.load()
     private val initialProfile = MemoryBudgetGuard.evaluateDeviceMemory(
@@ -680,6 +686,47 @@ class AppViewModel(
 
     fun dismissKnowledgeImportError() {
         _uiState.update { it.copy(knowledgeImportError = null) }
+    }
+
+    suspend fun runDeviceCheck(applyRecommendations: Boolean = false): DeviceBenchmarkResult {
+        _uiState.update { it.copy(isRunningDeviceCheck = true) }
+        return try {
+            val result = deviceBenchmarkRunner?.invoke() ?: run {
+                val profile = _uiState.value.diagnostics.memoryProfile
+                DeviceRecommender.evaluate(
+                    accelerator = AcceleratorClass.FAST_GPU,
+                    computeScoreMs = 120L,
+                    memoryScoreMs = 80L,
+                    physicalRamBytes = profile.physicalMemoryBytes,
+                    availableRamBytes = profile.availableMemoryBytes,
+                    freeStorageBytes = profile.freeDiskSpaceBytes,
+                )
+            }
+            _uiState.update { it.copy(deviceBenchmark = result) }
+            if (applyRecommendations) {
+                applyDeviceRecommendations(result)
+            }
+            result
+        } finally {
+            _uiState.update { it.copy(isRunningDeviceCheck = false) }
+        }
+    }
+
+    fun applyDeviceRecommendations(
+        result: DeviceBenchmarkResult,
+        preferLongerChats: Boolean = false,
+    ) {
+        updatePreferences { prefs ->
+            prefs.copy(
+                selectedChatModelID = result.recommendedChatModelID,
+                contextWindowAuto = true,
+                diskAssistedContext = preferLongerChats || !result.recommendedFastMode,
+                preloadTTSOnLaunch = result.recommendedPreloadVoice,
+                preloadSTTOnLaunch = result.recommendedPreloadVoice,
+                preloadLLMOnLaunch = result.recommendedPreloadChat,
+                hasRunDeviceCheck = true,
+            )
+        }
     }
 
     fun dismissVoiceHint() {

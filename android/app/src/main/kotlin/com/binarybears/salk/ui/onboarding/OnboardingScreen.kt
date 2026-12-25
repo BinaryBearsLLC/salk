@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,7 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AirplanemodeActive
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -37,17 +41,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.binarybears.salk.core.catalog.ByteFormatting
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelDescriptor
+import com.binarybears.salk.core.domain.DeviceSpeedTier
 import com.binarybears.salk.core.sun.SunMode
 import com.binarybears.salk.core.sun.SunPose
 import com.binarybears.salk.ui.models.DownloadProgressBar
 import com.binarybears.salk.ui.models.DownloadText
-import com.binarybears.salk.ui.theme.SalkButtonStyle
+import com.binarybears.salk.ui.theme.SalkCardContainer
 import com.binarybears.salk.ui.theme.SalkFilledButton
 import com.binarybears.salk.ui.theme.SalkHairline
 import com.binarybears.salk.ui.theme.SalkNoticeCard
@@ -59,11 +66,13 @@ import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.theme.SalkType
 import com.binarybears.salk.ui.theme.SunView
 import com.binarybears.salk.ui.theme.WhyFreeSheet
+import com.binarybears.salk.ui.theme.rememberSalkHaptics
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
 
 private enum class OnboardingStep {
     WELCOME,
+    PHONE_CHECK,
     MOVE,
     SUNRISE,
     READY,
@@ -75,18 +84,21 @@ private val FIRST_QUESTIONS = listOf(
     "Write a calm, polite email rescheduling tomorrow's call",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
     appViewModel: AppViewModel,
     modifier: Modifier = Modifier,
 ) {
     val c = SalkTheme.colors
+    val haptics = rememberSalkHaptics()
     val scope = rememberCoroutineScope()
     val appState by appViewModel.uiState.collectAsState()
     val modelState by appViewModel.modelManagerViewModel.uiState.collectAsState()
 
     val recommendedChat = appState.preferences.resolvedChatModel
     var includeVoice by remember { mutableStateOf(true) }
+    var preferLongerChats by remember { mutableStateOf(false) }
     val selectedModels = remember(recommendedChat, includeVoice) {
         if (includeVoice) listOf(recommendedChat) + ModelCatalog.voicePack else listOf(recommendedChat)
     }
@@ -105,6 +117,13 @@ fun OnboardingScreen(
     var showWhyFree by remember { mutableStateOf(false) }
     var showContentsSheet by remember { mutableStateOf(false) }
 
+    // Automatically run the quick local phone check when entering PHONE_CHECK.
+    LaunchedEffect(step) {
+        if (step == OnboardingStep.PHONE_CHECK && appState.deviceBenchmark == null && !appState.isRunningDeviceCheck) {
+            appViewModel.runDeviceCheck(applyRecommendations = false)
+        }
+    }
+
     // Advance automatically when the sunrise download completes.
     LaunchedEffect(step, pack.isComplete) {
         if (step == OnboardingStep.SUNRISE && pack.isComplete) {
@@ -114,6 +133,7 @@ fun OnboardingScreen(
 
     val sunMode = when (step) {
         OnboardingStep.WELCOME -> SunMode.IDLE
+        OnboardingStep.PHONE_CHECK -> if (appState.isRunningDeviceCheck || appState.deviceBenchmark == null) SunMode.THINKING else SunMode.IDLE
         OnboardingStep.MOVE -> SunMode.IDLE
         OnboardingStep.SUNRISE -> if (pack.isStopped || modelState.isOffline || modelState.isWaitingForWiFi) SunMode.STILL else SunMode.THINKING
         OnboardingStep.READY -> SunMode.IDLE
@@ -126,7 +146,7 @@ fun OnboardingScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Animated Solar sky header shared across all 4 steps
+        // Animated Solar sky header shared across onboarding steps
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -145,6 +165,14 @@ fun OnboardingScreen(
                             horizon = horizonY,
                             horizonOpacity = 0.0,
                             glow = 0.35,
+                        )
+                        OnboardingStep.PHONE_CHECK -> SunPose(
+                            x = cx,
+                            y = h * 0.50,
+                            radius = minOf(w, h) * 0.29,
+                            horizon = horizonY,
+                            horizonOpacity = 0.0,
+                            glow = if (appState.deviceBenchmark != null) 0.65 else 0.50,
                         )
                         OnboardingStep.MOVE -> SunPose(
                             x = cx,
@@ -201,6 +229,94 @@ fun OnboardingScreen(
                         style = SalkType.body,
                         color = c.inkSecondary,
                     )
+                }
+
+                OnboardingStep.PHONE_CHECK -> {
+                    val result = appState.deviceBenchmark
+                    if (appState.isRunningDeviceCheck || result == null) {
+                        Text(
+                            text = "Checking your phone",
+                            style = SalkType.display,
+                            color = c.inkPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Salk is running a quick, private check to pick the smoothest model and speed setup for this phone.",
+                            style = SalkType.body,
+                            color = c.inkSecondary,
+                        )
+                    } else {
+                        Text(
+                            text = result.headline,
+                            style = SalkType.display,
+                            color = c.inkPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = result.summary,
+                            style = SalkType.body,
+                            color = c.inkSecondary,
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        SalkCardContainer {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    OnboardingBadge(text = result.speedTier.displayName, emphasized = true)
+                                    OnboardingBadge(text = result.accelerator.displayName, emphasized = false)
+                                }
+                                Text(
+                                    text = "Recommended setup: ${result.recommendedModelName}",
+                                    style = SalkType.bodyMedium,
+                                    color = c.inkPrimary,
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "HOW WOULD YOU LIKE SALK TO RUN?",
+                            style = SalkType.overline,
+                            color = c.inkTertiary,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OnboardingSpeedChoicePill(
+                                icon = Icons.Rounded.Bolt,
+                                title = "Fast & responsive",
+                                subtitle = "Recommended · Best speed",
+                                selected = !preferLongerChats,
+                                onClick = {
+                                    haptics.tick()
+                                    preferLongerChats = false
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            OnboardingSpeedChoicePill(
+                                icon = Icons.Rounded.Storage,
+                                title = "Extra-long chats",
+                                subtitle = "Uses storage · slightly slower",
+                                selected = preferLongerChats,
+                                onClick = {
+                                    haptics.tick()
+                                    preferLongerChats = true
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
 
                 OnboardingStep.MOVE -> {
@@ -446,12 +562,44 @@ fun OnboardingScreen(
                 OnboardingStep.WELCOME -> {
                     SalkFilledButton(
                         text = "Begin",
-                        onClick = { step = OnboardingStep.MOVE },
+                        onClick = {
+                            haptics.tap()
+                            step = OnboardingStep.PHONE_CHECK
+                        },
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     SalkQuietButton(
                         text = "Why is it free?",
-                        onClick = { showWhyFree = true },
+                        onClick = {
+                            haptics.tap()
+                            showWhyFree = true
+                        },
+                    )
+                }
+
+                OnboardingStep.PHONE_CHECK -> {
+                    val result = appState.deviceBenchmark
+                    SalkFilledButton(
+                        text = if (result == null) "Checking…" else "Continue",
+                        enabled = result != null && !appState.isRunningDeviceCheck,
+                        onClick = {
+                            val checked = result ?: return@SalkFilledButton
+                            haptics.confirm()
+                            appViewModel.applyDeviceRecommendations(
+                                result = checked,
+                                preferLongerChats = preferLongerChats,
+                            )
+                            includeVoice = checked.speedTier != DeviceSpeedTier.LIGHT
+                            step = OnboardingStep.MOVE
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SalkQuietButton(
+                        text = "Skip for now",
+                        onClick = {
+                            haptics.tap()
+                            appViewModel.completeOnboarding()
+                        },
                     )
                 }
 
@@ -542,6 +690,95 @@ fun OnboardingScreen(
         DownloadContentsSheet(
             models = selectedModels,
             onDismiss = { showContentsSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun OnboardingBadge(
+    text: String,
+    emphasized: Boolean,
+) {
+    val c = SalkTheme.colors
+    val bg: Color = if (emphasized) c.accent.copy(alpha = 0.14f) else c.surfaceSecondary
+    val fg: Color = if (emphasized) c.accent else c.inkSecondary
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = text,
+            style = SalkType.caption.copy(fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium),
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun OnboardingSpeedChoicePill(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = SalkTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(SalkRadius.card))
+            .background(if (selected) c.accent.copy(alpha = 0.08f) else c.surface)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) c.accent else c.hairline,
+                shape = RoundedCornerShape(SalkRadius.card),
+            )
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) c.accent else c.inkSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) c.accent else Color.Transparent)
+                    .border(1.5.dp, if (selected) c.accent else c.hairline, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = c.onAccent,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
+        Text(
+            text = title,
+            style = SalkType.subbody.copy(fontWeight = FontWeight.SemiBold),
+            color = c.inkPrimary,
+        )
+        Text(
+            text = subtitle,
+            style = SalkType.caption,
+            color = c.inkSecondary,
         )
     }
 }

@@ -287,6 +287,8 @@ data class AppPreferences(
     /** Downloads the person asked for that haven't finished yet. They carry on by themselves. */
     val pendingDownloadIDs: List<String> = emptyList(),
     val hasCompletedOnboarding: Boolean = false,
+    /** Whether the user has completed Salk's quick on-device phone check. */
+    val hasRunDeviceCheck: Boolean = false,
     /** Whether the user has already viewed the interactive animated feature tour. */
     val hasSeenFeatureTour: Boolean = false,
     /** Keep generating an in-flight reply in background and post a local notification when ready. */

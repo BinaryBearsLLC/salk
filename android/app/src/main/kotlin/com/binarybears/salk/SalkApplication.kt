@@ -77,6 +77,7 @@ class SalkApplication : Application() {
             webSearchRuntime = container.webSearch,
             knowledgeRuntime = container.knowledge,
             knowledgeUriImporter = { uri -> container.knowledgeService.importUri(uri) },
+            deviceBenchmarkRunner = { container.deviceBenchmarkService.runBenchmark() },
             conversationStore = conversationStore,
             preferencesStore = preferencesStore,
             backgroundNotifier = backgroundNotifier,

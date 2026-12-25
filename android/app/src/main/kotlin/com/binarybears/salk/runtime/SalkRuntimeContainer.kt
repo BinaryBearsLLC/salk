@@ -56,6 +56,7 @@ class SalkRuntimeContainer(
         store = knowledgeStore,
         documentImporter = documentImporter,
     )
+    val deviceBenchmarkService = DeviceBenchmarkService(memoryObserver)
 
     val llm: LLMRuntime get() = activeLlm
     val stt: STTRuntime get() = sttService

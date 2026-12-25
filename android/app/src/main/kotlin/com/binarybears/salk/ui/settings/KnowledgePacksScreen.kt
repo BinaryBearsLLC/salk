@@ -151,7 +151,7 @@ fun KnowledgePacksScreen(
                     },
                 )
                 Column {
-                    Text(text = "Knowledge packs", style = SalkType.title, color = c.inkPrimary)
+                    Text(text = "My manuals & guides", style = SalkType.title, color = c.inkPrimary)
                     Text(
                         text = if (packs.isEmpty()) {
                             "Offline manuals · On this phone"
@@ -176,9 +176,9 @@ fun KnowledgePacksScreen(
         ) {
             SalkFilledButton(
                 text = if (appState.isImportingKnowledgePack) {
-                    "Digesting manual…"
+                    "Preparing manual…"
                 } else {
-                    "Import manual (.pdf, .md, .txt)"
+                    "Add manual (.pdf, .md, .txt)"
                 },
                 icon = Icons.Rounded.UploadFile,
                 enabled = !appState.isImportingKnowledgePack,
@@ -204,13 +204,13 @@ fun KnowledgePacksScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Digesting manual locally…",
+                                text = "Preparing manual locally…",
                                 style = SalkType.bodyMedium,
                                 color = c.inkPrimary,
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Extracting text and building the offline search index on this phone.",
+                                text = "Reading pages and organizing sections privately on this phone.",
                                 style = SalkType.caption,
                                 color = c.inkSecondary,
                             )
@@ -222,7 +222,7 @@ fun KnowledgePacksScreen(
             val importError = appState.knowledgeImportError
             if (!importError.isNullOrBlank()) {
                 SalkNoticeCard(
-                    title = "Couldn't import manual",
+                    title = "Couldn't add manual",
                     body = importError,
                     isDanger = true,
                     onDismiss = {
@@ -239,12 +239,12 @@ fun KnowledgePacksScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Offline reference manuals",
+                            text = "Offline manuals & guides",
                             style = SalkType.sectionTitle,
                             color = c.inkPrimary,
                         )
                         Text(
-                            text = "Import PDF, Markdown, or text handbooks—like mountain survival guides, first aid manuals, or field references. Salk indexes every section locally on this phone so answers stay grounded and cite your manuals even in Airplane Mode, with zero cloud.",
+                            text = "Add PDF, Markdown, or text guides—like mountain survival handbooks, first aid manuals, or field references. Salk organizes every section locally on this phone so answers stay grounded and cite your manuals even in Airplane Mode, with zero cloud.",
                             style = SalkType.subbody,
                             color = c.inkSecondary,
                         )
@@ -252,13 +252,13 @@ fun KnowledgePacksScreen(
                 }
             } else {
                 Text(
-                    text = "Active packs are searched locally on-device whenever you ask about their topics—even in Airplane Mode.",
+                    text = "Active manuals are searched privately on this phone whenever you ask about their topics—even in Airplane Mode.",
                     style = SalkType.subbody,
                     color = c.inkSecondary,
                 )
 
                 Column {
-                    SalkSectionHeader(title = "Installed packs")
+                    SalkSectionHeader(title = "Saved manuals")
                     SalkCardContainer {
                         packs.forEachIndexed { index, pack ->
                             if (index > 0) SalkHairline()

@@ -104,8 +104,16 @@ class SolarUiComposeTest {
         composeRule.onNodeWithText("Why is Salk free?").assertIsDisplayed()
         composeRule.onNodeWithText("Got it").performClick()
 
-        // Step 2: Move
+        // Step 2: Automatic Phone Check
         composeRule.onNodeWithText("Begin").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            app.uiState.value.deviceBenchmark != null && !app.uiState.value.isRunningDeviceCheck
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Fast & responsive").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Continue").performClick()
+
+        // Step 3: Move
         composeRule.onNodeWithText("Move Salk onto your phone").assertIsDisplayed()
 
         // Check "What's inside this download?" sheet
@@ -178,12 +186,46 @@ class SolarUiComposeTest {
         }
 
         composeRule.onNodeWithText("Settings").assertIsDisplayed()
-        composeRule.onNodeWithText("Voice").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Why is Salk free?").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("AI & Speed").assertIsDisplayed()
+        composeRule.onNodeWithText("Voice & Speech").assertIsDisplayed()
+        composeRule.onNodeWithText("Memory & Manuals").assertIsDisplayed()
+        composeRule.onNodeWithText("Privacy & Connections").assertIsDisplayed()
+        composeRule.onNodeWithText("App tour").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Advanced").performScrollTo().assertIsDisplayed()
 
-        // Expand Advanced & open Diagnostics
-        composeRule.onNodeWithText("ADVANCED").performScrollTo().performClick()
-        composeRule.onNodeWithText("Diagnostics").performScrollTo().assertIsDisplayed()
+        // Navigate into AI & Speed -> run phone check -> back
+        composeRule.onNodeWithText("AI & Speed").performScrollTo().performClick()
+        composeRule.onNodeWithText("Chat speed & length").assertIsDisplayed()
+        composeRule.onNodeWithText("Ready on launch").assertIsDisplayed()
+        composeRule.onNodeWithText("Run phone check").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            app.uiState.value.deviceBenchmark != null && !app.uiState.value.isRunningDeviceCheck
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Apply recommended settings").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+
+        // Navigate into Voice & Speech -> back
+        composeRule.onNodeWithText("Voice & Speech").performScrollTo().performClick()
+        composeRule.onNodeWithText("Salk's voice").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+
+        // Navigate into Memory & Manuals -> back
+        composeRule.onNodeWithText("Memory & Manuals").performScrollTo().performClick()
+        composeRule.onNodeWithText("What Salk remembers").assertIsDisplayed()
+        composeRule.onNodeWithText("My manuals & guides").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+
+        // Navigate into Privacy & Connections -> back
+        composeRule.onNodeWithText("Privacy & Connections").performScrollTo().performClick()
+        composeRule.onNodeWithText("Internet lookup").assertIsDisplayed()
+        composeRule.onNodeWithText("Why is Salk free?").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+
+        // Open Advanced & open Diagnostics
+        composeRule.onNodeWithText("Advanced").performScrollTo().performClick()
+        composeRule.onNodeWithText("Diagnostics").assertIsDisplayed()
+        composeRule.onNodeWithText("Show answer speed (tok/s)").assertIsDisplayed()
         composeRule.onNodeWithText("Diagnostics").performClick()
 
         composeRule.onNodeWithText("Cloud inference endpoints").assertIsDisplayed()

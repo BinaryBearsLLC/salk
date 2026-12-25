@@ -91,29 +91,29 @@ private val TOUR_SLIDES = listOf(
         body = "Your chats, voice, and memory run locally on your phone with zero cloud servers and zero tracking.",
     ),
     TourSlide(
-        overline = "VOICE & PRELOAD",
+        overline = "VOICE & READY ON LAUNCH",
         title = "Instant Read Aloud & Voice Preview",
-        body = "Tap Read aloud to hear any answer. While Salk warms up its voice, you'll see a yellow Loading pill—or enable Startup preload and preview every voice in Settings.",
+        body = "Tap Read aloud to hear any answer. While Salk warms up its voice, you'll see a yellow Loading pill—or customize Ready on launch and preview every voice in Settings.",
     ),
     TourSlide(
-        overline = "OPT-IN LIVE DATA",
-        title = "Web search only when you allow it",
-        body = "When a question needs live facts, Salk asks with a compact pop-up: Allow once, Always allow, or Keep offline. Only the query is sent over HTTPS.",
+        overline = "OPT-IN INTERNET LOOKUP",
+        title = "Web lookup only when you allow it",
+        body = "When a question needs live facts, Salk asks with a compact pop-up: Allow once, Always allow, or Keep offline. Only your search question is sent.",
     ),
     TourSlide(
-        overline = "MEMORY, KNOWLEDGE & TAGS",
-        title = "Personal memory, offline manuals & tags",
-        body = "Salk organizes lasting details into inspectable sections and lets you import offline PDF or text Knowledge packs in Settings. Long-press any chat in the sidebar to assign a project, color, and icon.",
+        overline = "MEMORY, MANUALS & TAGS",
+        title = "Personal memory, offline guides & tags",
+        body = "Salk organizes lasting details into inspectable sections and lets you add offline PDF or text manuals under My manuals & guides in Settings. Long-press any chat in the sidebar to assign a project, color, and icon.",
     ),
     TourSlide(
         overline = "BACKGROUND REPLIES",
         title = "Keep going while you switch apps",
-        body = "Switch apps mid-reply and Salk finishes privately on this phone, notifying you locally when ready. When Extended Context (SSD) is active, a small disk icon appears under Salk.",
+        body = "Switch apps mid-reply and Salk finishes privately on this phone, notifying you locally when ready. When Extra-long chats is active, a small disk icon appears under Salk.",
     ),
     TourSlide(
-        overline = "CONTEXT & SPEED",
-        title = "Choose your context mode",
-        body = "Pick how Salk balances response speed and chat length. You can change this anytime in Settings → Advanced → Context window.",
+        overline = "SPEED & CHAT LENGTH",
+        title = "Choose how Salk runs",
+        body = "Pick whether you want the quickest replies or extra-long conversations. You can change this anytime in Settings → AI & Speed.",
     ),
 )
 
@@ -211,9 +211,9 @@ fun FeatureTourScreen(
 
                     ContextModeChoiceCard(
                         icon = Icons.Rounded.Bolt,
-                        title = "Auto Fast (RAM)",
+                        title = "Fast & responsive",
                         badge = "Recommended",
-                        description = "Best speed (max tok/s). Keeps context in fast RAM and adapts automatically.",
+                        description = "Best everyday speed. Keeps replies quick and fluid automatically.",
                         selected = isContextAuto && !isDiskAssisted,
                         onClick = {
                             haptics.tick()
@@ -226,9 +226,9 @@ fun FeatureTourScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     ContextModeChoiceCard(
                         icon = Icons.Rounded.Storage,
-                        title = "Extended Context (SSD)",
+                        title = "Extra-long chats",
                         badge = null,
-                        description = "Longer chats (16K–64K) using flash storage. Trades some speed (lower tok/s) for memory.",
+                        description = "Holds much longer conversations using phone storage. Replies take a little longer.",
                         selected = isContextAuto && isDiskAssisted,
                         onClick = {
                             haptics.tick()
@@ -242,7 +242,7 @@ fun FeatureTourScreen(
                     if (!isContextAuto && manualPresetLabel != null) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "Currently set to manual $manualPresetLabel in Settings — tap a card to switch to Auto.",
+                            text = "Currently using a custom limit ($manualPresetLabel) in Advanced — tap a card to switch back.",
                             style = SalkType.caption,
                             color = c.inkTertiary,
                             textAlign = TextAlign.Center,

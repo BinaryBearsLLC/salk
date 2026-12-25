@@ -1,12 +1,16 @@
 package com.binarybears.salk
 
 import com.binarybears.salk.core.catalog.ModelCatalog
+import com.binarybears.salk.core.domain.AcceleratorClass
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.DeviceRecommender
+import com.binarybears.salk.core.domain.DeviceSpeedTier
 import com.binarybears.salk.core.memory.ContextWindowPreset
 import com.binarybears.salk.core.memory.MemoryPressureLevel
 import com.binarybears.salk.core.protocols.MockSalkRuntime
 import com.binarybears.salk.persistence.InMemoryConversationStore
 import com.binarybears.salk.persistence.InMemoryPreferencesStore
+import com.binarybears.salk.runtime.NpuBackendFactory
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -140,5 +144,55 @@ class AppViewModelTest {
 
         app.dismissMemoryWarningBanner()
         assertNull(app.uiState.value.memoryWarningBanner)
+    }
+
+    @Test
+    fun deviceCheckAppliesRecommendationsAndKeepsSpeedIndicatorOffByDefault() = runBlocking {
+        assertFalse(AppPreferences().showsSpeed)
+
+        val runtime = MockSalkRuntime(preinstalledModels = ModelCatalog.fullPack)
+        val prefsStore = InMemoryPreferencesStore(AppPreferences(hasCompletedOnboarding = false))
+        val benchmark = DeviceRecommender.evaluate(
+            accelerator = AcceleratorClass.AI_CHIP,
+            computeScoreMs = 42L,
+            memoryScoreMs = 18L,
+            physicalRamBytes = 12_000_000_000L,
+            availableRamBytes = 6_000_000_000L,
+            freeStorageBytes = 64_000_000_000L,
+        )
+        val app = AppViewModel(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            llmRuntime = runtime,
+            sttRuntime = runtime,
+            ttsRuntime = runtime,
+            downloadRuntime = runtime,
+            audioPipeline = runtime,
+            lifecycleRuntime = runtime,
+            conversationStore = InMemoryConversationStore(),
+            preferencesStore = prefsStore,
+            deviceBenchmarkRunner = { benchmark },
+        )
+
+        app.bootstrap()
+        val result = app.runDeviceCheck(applyRecommendations = true)
+
+        assertEquals(DeviceSpeedTier.FAST, result.speedTier)
+        assertEquals(result, app.uiState.value.deviceBenchmark)
+        assertFalse(app.uiState.value.isRunningDeviceCheck)
+        assertTrue(app.uiState.value.preferences.hasRunDeviceCheck)
+        assertEquals(ModelCatalog.qwen35_4B.id, app.uiState.value.preferences.selectedChatModelID)
+        assertTrue(app.uiState.value.preferences.contextWindowAuto)
+        assertFalse(app.uiState.value.preferences.diskAssistedContext)
+        assertTrue(app.uiState.value.preferences.preloadTTSOnLaunch)
+        assertTrue(app.uiState.value.preferences.preloadSTTOnLaunch)
+        assertTrue(app.uiState.value.preferences.preloadLLMOnLaunch)
+        assertFalse(app.uiState.value.preferences.showsSpeed)
+    }
+
+    @Test
+    fun npuBackendFactoryDetectsSafelyWithoutCrashingOnHostJvm() {
+        val detected = NpuBackendFactory.detectAcceleratorClass()
+        assertNotNull(detected)
+        assertFalse(NpuBackendFactory.hasHexagonFastRpc())
     }
 }
