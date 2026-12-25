@@ -32,10 +32,12 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.binarybears.salk.core.catalog.ByteFormatting
 import com.binarybears.salk.core.domain.DeviceBenchmarkResult
+import com.binarybears.salk.core.domain.HardwareBackendMode
 import com.binarybears.salk.core.domain.SupertonicVoice
 import com.binarybears.salk.core.domain.WebSearchPermissionMode
 import com.binarybears.salk.core.memory.ContextWindowPreset
@@ -76,6 +79,8 @@ import com.binarybears.salk.ui.theme.SalkCardContainer
 import com.binarybears.salk.ui.theme.SalkFilledButton
 import com.binarybears.salk.ui.theme.SalkHairline
 import com.binarybears.salk.ui.theme.SalkIconButton
+import com.binarybears.salk.ui.theme.SalkInlineButton
+import com.binarybears.salk.ui.theme.SalkNoticeCard
 import com.binarybears.salk.ui.theme.SalkQuietButton
 import com.binarybears.salk.ui.theme.SalkRadius
 import com.binarybears.salk.ui.theme.SalkSectionHeader
@@ -121,6 +126,7 @@ fun SettingsScreen(
 
     var destination by remember { mutableStateOf(SettingsDestination.HOME) }
     var showSimpleSpeedPicker by remember { mutableStateOf(false) }
+    var showEnginePicker by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
     var showWebSearchPicker by remember { mutableStateOf(false) }
     var showPreloadPicker by remember { mutableStateOf(false) }
@@ -207,6 +213,27 @@ fun SettingsScreen(
         else -> "Fast & responsive"
     }
 
+    val engineSummary = when (prefs.hardwareBackendMode) {
+        HardwareBackendMode.AUTO -> when {
+            appState.isNpuHardwareAvailable && prefs.diskAssistedContext ->
+                "Automatic · Graphics (GPU) for extra-long chats"
+            appState.isNpuHardwareAvailable ->
+                "Automatic · AI Chip (NPU)"
+            else ->
+                "Automatic"
+        }
+        HardwareBackendMode.NPU ->
+            if (appState.isNpuHardwareAvailable) HardwareBackendMode.NPU.displayName else "Automatic"
+        HardwareBackendMode.GPU -> HardwareBackendMode.GPU.displayName
+        HardwareBackendMode.CPU -> HardwareBackendMode.CPU.displayName
+    }
+
+    val aiHomeSubtitle = if (prefs.hardwareBackendMode == HardwareBackendMode.AUTO) {
+        "${prefs.resolvedChatModel.friendlyName} · $speedModeSummary"
+    } else {
+        "${prefs.resolvedChatModel.friendlyName} · ${prefs.hardwareBackendMode.shortLabel} · $speedModeSummary"
+    }
+
     val internetShortLabel = when (prefs.webSearchMode) {
         WebSearchPermissionMode.ASK -> "Ask"
         WebSearchPermissionMode.ALWAYS_ALLOW -> "Allowed"
@@ -272,7 +299,7 @@ fun SettingsScreen(
                                 IconNavigationSettingRow(
                                     icon = Icons.Rounded.AutoAwesome,
                                     title = "AI & Speed",
-                                    subtitle = "${prefs.resolvedChatModel.friendlyName} · $speedModeSummary",
+                                    subtitle = aiHomeSubtitle,
                                     onClick = {
                                         haptics.tap()
                                         destination = SettingsDestination.AI_AND_SPEED
@@ -366,6 +393,15 @@ fun SettingsScreen(
                                 },
                             )
                             SalkHairline()
+                            NavigationSettingRow(
+                                title = "Processing engine",
+                                subtitle = engineSummary,
+                                onClick = {
+                                    haptics.tap()
+                                    showEnginePicker = true
+                                },
+                            )
+                            SalkHairline()
                             val preloadSummary = buildList {
                                 if (prefs.preloadTTSOnLaunch) add("Speaking voice")
                                 if (prefs.preloadSTTOnLaunch) add("Voice listening")
@@ -377,6 +413,26 @@ fun SettingsScreen(
                                 onClick = {
                                     haptics.tap()
                                     showPreloadPicker = true
+                                },
+                            )
+                        }
+
+                        if (appState.isNpuHardwareAvailable &&
+                            prefs.hardwareBackendMode == HardwareBackendMode.NPU &&
+                            prefs.diskAssistedContext
+                        ) {
+                            SalkNoticeCard(
+                                title = "AI Chip stays in fast memory",
+                                body = "AI Chip (NPU) does not use SSD disk swap. Switch Processing engine to Automatic or Graphics (GPU) for full Extended (SSD) memory.",
+                                actions = {
+                                    SalkInlineButton(
+                                        text = "Switch to Automatic",
+                                        emphasized = true,
+                                        onClick = {
+                                            haptics.tick()
+                                            appViewModel.setHardwareBackendMode(HardwareBackendMode.AUTO)
+                                        },
+                                    )
                                 },
                             )
                         }
@@ -780,6 +836,114 @@ fun SettingsScreen(
                         destination = SettingsDestination.ADVANCED
                     },
                 )
+            }
+        }
+    }
+
+    if (showEnginePicker) {
+        val visibleModes = buildList {
+            add(HardwareBackendMode.AUTO)
+            if (appState.isNpuHardwareAvailable) add(HardwareBackendMode.NPU)
+            add(HardwareBackendMode.GPU)
+            add(HardwareBackendMode.CPU)
+        }
+        SalkSheet(onDismissRequest = { showEnginePicker = false }, title = "Processing engine") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                visibleModes.forEachIndexed { idx, mode ->
+                    val selected = prefs.hardwareBackendMode == mode
+                    val icon = when (mode) {
+                        HardwareBackendMode.AUTO -> Icons.Rounded.AutoAwesome
+                        HardwareBackendMode.NPU -> Icons.Rounded.Memory
+                        HardwareBackendMode.GPU -> Icons.Rounded.Speed
+                        HardwareBackendMode.CPU -> Icons.Rounded.Tune
+                    }
+                    val subtitle = when (mode) {
+                        HardwareBackendMode.AUTO -> if (appState.isNpuHardwareAvailable) {
+                            "Fastest AI Chip for normal chats; automatically switches to GPU when you enable Extended (SSD) memory."
+                        } else {
+                            "Uses the fastest processor available on your phone."
+                        }
+                        HardwareBackendMode.NPU ->
+                            "Fastest speed in RAM (does not use SSD disk swap)."
+                        HardwareBackendMode.GPU ->
+                            "Balanced speed with full Extended (SSD) memory support."
+                        HardwareBackendMode.CPU ->
+                            "Maximum compatibility; slower but uses less graphics memory."
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptics.tick()
+                                appViewModel.setHardwareBackendMode(mode)
+                                showEnginePicker = false
+                            }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) c.accent.copy(alpha = 0.14f) else c.surfaceSecondary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (selected) c.accent else c.inkPrimary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = mode.displayName,
+                                    style = SalkType.bodyMedium,
+                                    color = c.inkPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                if (mode == HardwareBackendMode.AUTO) {
+                                    SettingsBadge(text = "Recommended", emphasized = true)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = subtitle,
+                                style = SalkType.caption,
+                                color = c.inkSecondary,
+                            )
+                            if (mode == HardwareBackendMode.NPU && prefs.diskAssistedContext) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "NPU stays in RAM — pick Automatic or Graphics (GPU) for full SSD swap.",
+                                    style = SalkType.caption.copy(fontWeight = FontWeight.Medium),
+                                    color = c.accent,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = c.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (idx < visibleModes.lastIndex) SalkHairline()
+                }
             }
         }
     }

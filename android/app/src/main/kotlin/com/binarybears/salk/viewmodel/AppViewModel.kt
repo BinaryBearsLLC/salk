@@ -7,6 +7,7 @@ import com.binarybears.salk.core.domain.AcceleratorClass
 import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.DeviceBenchmarkResult
 import com.binarybears.salk.core.domain.DeviceRecommender
+import com.binarybears.salk.core.domain.HardwareBackendMode
 import com.binarybears.salk.core.domain.KnowledgeChunk
 import com.binarybears.salk.core.domain.KnowledgePack
 import com.binarybears.salk.core.domain.RuntimeDiagnostics
@@ -64,6 +65,7 @@ data class AppUiState(
     val knowledgeImportError: String? = null,
     val deviceBenchmark: DeviceBenchmarkResult? = null,
     val isRunningDeviceCheck: Boolean = false,
+    val isNpuHardwareAvailable: Boolean = false,
     val startupPreload: StartupPreloadState = StartupPreloadState(),
     val loadingPreviewVoice: SupertonicVoice? = null,
     val playingPreviewVoice: SupertonicVoice? = null,
@@ -100,6 +102,8 @@ class AppViewModel(
     private val knowledgeRuntime: KnowledgeRuntime? = null,
     private val knowledgeUriImporter: (suspend (Uri) -> KnowledgePack)? = null,
     private val deviceBenchmarkRunner: (suspend () -> DeviceBenchmarkResult)? = null,
+    private val isNpuHardwareAvailable: Boolean = false,
+    private val onHardwareRoutingChanged: ((HardwareBackendMode, Boolean) -> Unit)? = null,
 ) {
     private val initialPrefs = preferencesStore.load()
     private val initialProfile = MemoryBudgetGuard.evaluateDeviceMemory(
@@ -108,11 +112,16 @@ class AppViewModel(
         freeDiskSpaceBytes = 0L,
     )
 
+    init {
+        onHardwareRoutingChanged?.invoke(initialPrefs.hardwareBackendMode, initialPrefs.diskAssistedContext)
+    }
+
     private val _uiState = MutableStateFlow(
         AppUiState(
             preferences = initialPrefs,
             diagnostics = RuntimeDiagnostics(memoryProfile = initialProfile),
             memorySections = UserMemoryFormatter.groupBySection(conversationStore.fetchMemoryItems()),
+            isNpuHardwareAvailable = isNpuHardwareAvailable,
             showOnboarding = !initialPrefs.hasCompletedOnboarding,
             isVoiceHintDismissed = preferencesStore.isVoiceHintDismissed(),
         ),
@@ -206,17 +215,29 @@ class AppViewModel(
             ttsID = newValue.selectedTTSModelID,
         )
 
+        val routingChanged = newValue.hardwareBackendMode != oldValue.hardwareBackendMode ||
+            newValue.diskAssistedContext != oldValue.diskAssistedContext
+        if (routingChanged) {
+            onHardwareRoutingChanged?.invoke(newValue.hardwareBackendMode, newValue.diskAssistedContext)
+        }
+
         val needsReload = newValue.contextWindow != oldValue.contextWindow ||
             newValue.contextWindowAuto != oldValue.contextWindowAuto ||
             newValue.diskAssistedContext != oldValue.diskAssistedContext ||
+            newValue.hardwareBackendMode != oldValue.hardwareBackendMode ||
             newValue.kvCacheMode != oldValue.kvCacheMode
         scope.launch {
             if (needsReload && llmRuntime.loadedChatModelID() != null) {
                 chatViewModel.cancelGeneration()
                 llmRuntime.unloadChatModel()
+                refreshDiagnostics()
             }
             chatViewModel.refreshContextBudget()
         }
+    }
+
+    fun setHardwareBackendMode(mode: HardwareBackendMode) {
+        updatePreferences { it.copy(hardwareBackendMode = mode) }
     }
 
     /**

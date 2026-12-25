@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.HardwareBackendMode
 import com.binarybears.salk.core.protocols.MockSalkRuntime
 import com.binarybears.salk.persistence.InMemoryConversationStore
 import com.binarybears.salk.persistence.InMemoryPreferencesStore
@@ -28,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +54,8 @@ class SolarUiComposeTest {
     private fun makeApp(
         preinstalled: Boolean = true,
         onboardingDone: Boolean = true,
+        isNpuHardwareAvailable: Boolean = false,
+        diskAssistedContext: Boolean = false,
         replyTokens: List<String> = listOf(
             "## Offline Result\n\n",
             "Salk works **100% locally**.\n\n",
@@ -79,8 +83,10 @@ class SolarUiComposeTest {
                 AppPreferences(
                     hasCompletedOnboarding = onboardingDone,
                     hasSeenFeatureTour = onboardingDone,
+                    diskAssistedContext = diskAssistedContext,
                 ),
             ),
+            isNpuHardwareAvailable = isNpuHardwareAvailable,
         )
         runBlocking { app.bootstrap() }
         return app
@@ -262,6 +268,81 @@ class SolarUiComposeTest {
 
         // Clean close
         composeRule.onNodeWithContentDescription("End voice chat").performClick()
+    }
+
+    @Test
+    fun processingEngineSelectorShowsNpuWhenAvailableAndUpdatesMode() {
+        val app = makeApp(
+            preinstalled = true,
+            onboardingDone = true,
+            isNpuHardwareAvailable = true,
+            diskAssistedContext = true,
+        )
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                SettingsScreen(
+                    appViewModel = app,
+                    onClose = {},
+                    onOpenModels = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("AI & Speed").performClick()
+        composeRule.onNodeWithText("Processing engine").assertIsDisplayed()
+        composeRule.onNodeWithText("Processing engine").performClick()
+
+        composeRule.onNodeWithText("Automatic").assertIsDisplayed()
+        composeRule.onNodeWithText("AI Chip (NPU)").assertIsDisplayed()
+        composeRule.onNodeWithText("Graphics (GPU)").assertIsDisplayed()
+        composeRule.onNodeWithText("Processor (CPU)").assertIsDisplayed()
+
+        // Selecting AI Chip (NPU) with Extended (SSD) active shows inline RAM-only notice
+        composeRule.onNodeWithText("AI Chip (NPU)").performClick()
+        assertEquals(HardwareBackendMode.NPU, app.uiState.value.preferences.hardwareBackendMode)
+        composeRule.onNodeWithText("AI Chip stays in fast memory").performScrollTo().assertIsDisplayed()
+
+        // Quick-switch action returns cleanly to Automatic
+        composeRule.onNodeWithText("Switch to Automatic").performScrollTo().performClick()
+        assertEquals(HardwareBackendMode.AUTO, app.uiState.value.preferences.hardwareBackendMode)
+
+        // Switching explicitly to GPU and CPU works
+        composeRule.onNodeWithText("Processing engine").performScrollTo().performClick()
+        composeRule.onNodeWithText("Graphics (GPU)").performClick()
+        assertEquals(HardwareBackendMode.GPU, app.uiState.value.preferences.hardwareBackendMode)
+
+        composeRule.onNodeWithText("Processing engine").performScrollTo().performClick()
+        composeRule.onNodeWithText("Processor (CPU)").performClick()
+        assertEquals(HardwareBackendMode.CPU, app.uiState.value.preferences.hardwareBackendMode)
+    }
+
+    @Test
+    fun processingEngineSelectorHidesNpuOnNonSnapdragonDevices() {
+        val app = makeApp(
+            preinstalled = true,
+            onboardingDone = true,
+            isNpuHardwareAvailable = false,
+        )
+        composeRule.setContent {
+            SalkTheme(darkTheme = false) {
+                SettingsScreen(
+                    appViewModel = app,
+                    onClose = {},
+                    onOpenModels = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("AI & Speed").performClick()
+        composeRule.onNodeWithText("Processing engine").performClick()
+
+        composeRule.onNodeWithText("Uses the fastest processor available on your phone.").assertIsDisplayed()
+        composeRule.onNodeWithText("Graphics (GPU)").assertIsDisplayed()
+        composeRule.onNodeWithText("Processor (CPU)").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("AI Chip (NPU)").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithText("Graphics (GPU)").performClick()
+        assertEquals(HardwareBackendMode.GPU, app.uiState.value.preferences.hardwareBackendMode)
     }
 
     @Test

@@ -41,7 +41,12 @@ class SalkRuntimeContainer(
         memoryObserver = memoryObserver,
         fallbackLlm = llmService,
     )
-    private val activeLlm: LLMTelemetryRuntime get() = npuLlmService ?: llmService
+    val isNpuHardwareAvailable: Boolean get() = npuLlmService != null
+    val routingLlmService = RoutingLLMService(
+        qvacLlm = llmService,
+        npuLlm = npuLlmService,
+    )
+    private val activeLlm: LLMTelemetryRuntime get() = routingLlmService
     val sttService = QvacSTTService(
         runtimeManager = runtimeManager,
         modelStore = modelStore,

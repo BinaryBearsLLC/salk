@@ -77,6 +77,13 @@ import java.util.Properties
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+/** Compute backend preference used by [QvacLLMService]. */
+enum class QvacComputePreference {
+    AUTO_GPU,
+    GPU,
+    CPU,
+}
+
 /**
  * On-device chat LLM service backed by QVAC `llamacpp-completion` on Android arm64-v8a.
  *
@@ -101,9 +108,19 @@ class QvacLLMService(
     private var requestedContextSize: Int = ContextWindowPreset.STANDARD_8K.tokenCount
     private var currentDiskAssisted: Boolean = false
     private var currentKVPolicy: KVCachePolicy = KVCachePolicy.default
+    private var loadedComputePreference: QvacComputePreference = QvacComputePreference.AUTO_GPU
     private var lastLoadResult: LLMLoadResult? = null
     private var activeRun: QvacCompletionRun? = null
     private var lastStats: GenerationStats? = null
+
+    @Volatile
+    private var computePreference: QvacComputePreference = QvacComputePreference.AUTO_GPU
+
+    fun setComputePreference(preference: QvacComputePreference) {
+        computePreference = preference
+    }
+
+    fun computePreference(): QvacComputePreference = computePreference
 
     /**
      * Persistent local hardware capability profile avoiding repeat ~7s failed backend probes
@@ -241,12 +258,15 @@ class QvacLLMService(
         )
         val initialContext = contextLadder.first()
 
+        val requestedComputePref = computePreference
+
         mutex.withLock {
             if (loadedCatalogModelID == model.id &&
                 loadedRuntimeModelID != null &&
                 requestedContextSize == contextSize &&
                 currentContextSize <= initialContext &&
                 currentKVPolicy == kvPolicy &&
+                loadedComputePreference == requestedComputePref &&
                 lastLoadResult != null
             ) {
                 return lastLoadResult!!
@@ -393,8 +413,8 @@ class QvacLLMService(
                 return null
             }
 
-            // When falling back to uncompressed FP16 KV cache on live RAM, clamp against
-            // real RAM headroom (without fake disk credit) so all layers stay GPU-resident.
+            // When falling back to uncompressed FP16 KV cache, clamp against live RAM/SSD headroom
+            // (preserving allowDiskExtension when the user explicitly opted into Extended SSD mode).
             val effectiveCtx = if (!isQuantizedKV && candidateContext > 8192 && availableMemory > 0L) {
                 val f16Safe = MemoryBudgetGuard.optimalContextWindow(
                     physicalMemoryBytes = physicalMemory,
@@ -402,7 +422,7 @@ class QvacLLMService(
                     model = model,
                     kvCacheMode = com.binarybears.salk.core.memory.KVCacheCompressionMode.F16,
                     modelAlreadyLoaded = false,
-                    allowDiskExtension = false,
+                    allowDiskExtension = allowDiskExtension,
                     freeDiskSpaceBytes = freeDiskSpace,
                 ).tokenCount
                 minOf(candidateContext, f16Safe)
@@ -417,10 +437,10 @@ class QvacLLMService(
                 else -> LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention.AUTO
             }
 
-            val useDiskAssisted = initialDiskAssisted ||
-                (allowDiskExtension && effectiveCtx > 8192) ||
+            val useDiskAssisted = allowDiskExtension ||
+                initialDiskAssisted ||
                 effectiveCtx < initialContext ||
-                forcedDevice == "cpu"
+                (forcedDevice == "cpu" && requestedComputePref != QvacComputePreference.CPU)
             val effectiveCheckpointStorage = if (useDiskAssisted) {
                 LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage.DISK
             } else {
@@ -525,12 +545,14 @@ class QvacLLMService(
                     backendOverride == LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem.OPENCL -> "OpenCL (GPU)"
                     else -> "Auto (GPU)"
                 }
-                val didFallback = candidateIndex > 0 || effectiveCtx < contextSize || forcedDevice == "cpu"
+                val didFallback = candidateIndex > 0 ||
+                    effectiveCtx < contextSize ||
+                    (forcedDevice == "cpu" && requestedComputePref != QvacComputePreference.CPU)
                 Log.i(
                     TAG,
                     "Loaded LLM model=${model.id} ctx=$effectiveCtx (requested=$contextSize) " +
-                        "kv=${attempt.displayLabel} backend=$backendLabel fullGpu=$pinFullGpu " +
-                        "diskAssisted=$useDiskAssisted usedFallback=$didFallback loadMs=$loadDurationMs",
+                        "kv=${attempt.displayLabel} backend=$backendLabel computePref=$requestedComputePref " +
+                        "fullGpu=$pinFullGpu diskAssisted=$useDiskAssisted usedFallback=$didFallback loadMs=$loadDurationMs",
                 )
                 if (forcedDevice != "cpu") {
                     lastWorkingKvKey = kvAttemptKey(attempt)
@@ -554,6 +576,7 @@ class QvacLLMService(
                     currentContextSize = effectiveCtx
                     currentDiskAssisted = useDiskAssisted
                     currentKVPolicy = kvPolicy
+                    loadedComputePreference = requestedComputePref
                     lastLoadResult = result
                 }
                 runtimeManager.recordError(null)
@@ -610,20 +633,34 @@ class QvacLLMService(
             }
         }
 
-        // Phase 1: Try full GPU offload across the context ladder before ever allowing CPU spill.
-        for (candidateContext in contextLadder) {
-            for ((index, candidate) in fullGpuCandidates.withIndex()) {
-                val loaded = tryCandidate(candidateContext, candidate, index)
+        if (requestedComputePref == QvacComputePreference.CPU) {
+            // Forced CPU mode: skip OpenCL/Vulkan GPU attempts completely and load cleanly on CPU.
+            val cpuCandidate = BackendLoadCandidate(
+                attempt = com.binarybears.salk.core.memory.KVCacheLoadAttempt.f16Auto,
+                backendOverride = null,
+                forcedDevice = "cpu",
+                fullGpuOffload = false,
+            )
+            for (candidateContext in contextLadder) {
+                val loaded = tryCandidate(candidateContext, cpuCandidate, 0)
                 if (loaded != null) return loaded
             }
-        }
+        } else {
+            // Phase 1: Try full GPU offload across the context ladder before ever allowing CPU spill.
+            for (candidateContext in contextLadder) {
+                for ((index, candidate) in fullGpuCandidates.withIndex()) {
+                    val loaded = tryCandidate(candidateContext, candidate, index)
+                    if (loaded != null) return loaded
+                }
+            }
 
-        // Phase 2: Last-resort fallback (fitted partial GPU offload, then CPU) at compact contexts.
-        val compactContexts = contextLadder.filter { it <= 4096 }.ifEmpty { listOf(4096, 2048) }
-        for (candidateContext in compactContexts) {
-            for ((index, candidate) in lastResortCandidates.withIndex()) {
-                val loaded = tryCandidate(candidateContext, candidate, index + 1)
-                if (loaded != null) return loaded
+            // Phase 2: Last-resort fallback (fitted partial GPU offload, then CPU) at compact contexts.
+            val compactContexts = contextLadder.filter { it <= 4096 }.ifEmpty { listOf(4096, 2048) }
+            for (candidateContext in compactContexts) {
+                for ((index, candidate) in lastResortCandidates.withIndex()) {
+                    val loaded = tryCandidate(candidateContext, candidate, index + 1)
+                    if (loaded != null) return loaded
+                }
             }
         }
 

@@ -78,6 +78,10 @@ class SalkApplication : Application() {
             knowledgeRuntime = container.knowledge,
             knowledgeUriImporter = { uri -> container.knowledgeService.importUri(uri) },
             deviceBenchmarkRunner = { container.deviceBenchmarkService.runBenchmark() },
+            isNpuHardwareAvailable = container.isNpuHardwareAvailable,
+            onHardwareRoutingChanged = { mode, extendedSsd ->
+                container.routingLlmService.updateRoutingConfig(mode, extendedSsd)
+            },
             conversationStore = conversationStore,
             preferencesStore = preferencesStore,
             backgroundNotifier = backgroundNotifier,

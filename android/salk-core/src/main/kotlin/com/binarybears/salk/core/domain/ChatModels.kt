@@ -226,6 +226,51 @@ object UserMemoryFormatter {
     }
 }
 
+/** User-selectable on-device AI compute backend preference. */
+@Serializable
+enum class HardwareBackendMode(
+    val displayName: String,
+    val shortLabel: String,
+) {
+    AUTO("Automatic", "Auto"),
+    NPU("AI Chip (NPU)", "AI Chip"),
+    GPU("Graphics (GPU)", "GPU"),
+    CPU("Processor (CPU)", "CPU");
+
+    companion object {
+        /**
+         * Resolves the concrete compute engine for [mode] given NPU availability and whether
+         * Extended (SSD) context mode is active.
+         *
+         * In [AUTO] mode, Extended (SSD) context routes to [ResolvedComputeEngine.GPU] so
+         * 16K–64K disk checkpoints work seamlessly, while Fast (RAM) mode uses [ResolvedComputeEngine.NPU]
+         * when available.
+         */
+        fun resolveTarget(
+            mode: HardwareBackendMode,
+            isNpuAvailable: Boolean,
+            isExtendedSsdContext: Boolean,
+        ): ResolvedComputeEngine = when (mode) {
+            AUTO -> when {
+                isExtendedSsdContext -> ResolvedComputeEngine.GPU
+                isNpuAvailable -> ResolvedComputeEngine.NPU
+                else -> ResolvedComputeEngine.GPU
+            }
+            NPU -> if (isNpuAvailable) ResolvedComputeEngine.NPU else ResolvedComputeEngine.GPU
+            GPU -> ResolvedComputeEngine.GPU
+            CPU -> ResolvedComputeEngine.CPU
+        }
+    }
+}
+
+/** Concrete on-device LLM engine selected by [HardwareBackendMode.resolveTarget]. */
+@Serializable
+enum class ResolvedComputeEngine {
+    NPU,
+    GPU,
+    CPU,
+}
+
 @Serializable
 enum class WebSearchPermissionMode(
     val displayName: String,
@@ -256,6 +301,8 @@ data class AppPreferences(
     val contextWindowAuto: Boolean = true,
     /** When true and free SSD/flash storage is available, unlocks longer contexts via disk-backed checkpoints & mmap. */
     val diskAssistedContext: Boolean = false,
+    /** Preferred on-device compute engine (AUTO picks AI Chip in Fast RAM mode and GPU in Extended SSD mode). */
+    val hardwareBackendMode: HardwareBackendMode = HardwareBackendMode.AUTO,
     val kvCacheMode: KVCacheCompressionMode = KVCacheCompressionMode.AUTO,
     val enableThinking: Boolean = false,
     val reasoningBudget: Int = 1024,
