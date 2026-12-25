@@ -792,7 +792,9 @@ class QvacLLMService(
                                 name = SEARCH_KNOWLEDGE_TOOL_NAME,
                                 description = "Search the user's strictly local offline Knowledge Packs (imported PDF, Markdown, and text manuals) " +
                                     "for relevant passages. Works 100% offline with zero network calls. " +
-                                    "Call this whenever the user asks about topics covered in their active Knowledge Packs.",
+                                    "Call this whenever the user asks about topics covered in their active Knowledge Packs. " +
+                                    "Write the query keywords in the same language as the active Knowledge Pack's title/sections " +
+                                    "(e.g. English if the manual is in English), then answer in the user's language.",
                                 parameters = mapOf(
                                     "query" to QvacToolParameter(
                                         type = QvacToolParameterType.STRING,

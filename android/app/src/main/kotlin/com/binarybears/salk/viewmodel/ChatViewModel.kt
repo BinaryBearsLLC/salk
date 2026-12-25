@@ -998,7 +998,7 @@ class ChatViewModel(
                     append("\n\n")
                     append(knowledgePromptIndex)
                     append("\nYou have a strictly local, 100% offline `search_knowledge` tool that searches the user's active Knowledge Packs on this phone (works even in Airplane Mode). ")
-                    append("Whenever the user asks about topics covered by any active Knowledge Pack, call `search_knowledge` with a focused query (and optional `pack` title), ground your answer in the returned excerpts, and cite sources inline as `[Pack · Section]`. ")
+                    append("Whenever the user asks about topics covered by any active Knowledge Pack, call `search_knowledge` with focused keywords in the language of that pack's title/sections (plus optional `pack` title), ground your answer in the returned excerpts, cite sources inline as `[Pack · Section]`, and answer in the user's language. ")
                     append("If no matching excerpt is found, say so clearly instead of guessing.")
                 }
                 if (enableWebSearch) {
@@ -1011,7 +1011,7 @@ class ChatViewModel(
                 if (enableUserMemory) {
                     append("\n\nYou also have a strictly local on-device `remember_fact` tool. ")
                     append("When the user shares durable personal information, preferences, or ongoing projects—or explicitly asks you to remember something—call `remember_fact` with a short `section` title (e.g. Profile, Preferences, Work, Projects, Interests, Goals) and a concise `fact`. ")
-                    append("Never save temporary one-off questions.")
+                    append("Never save temporary one-off questions. Never call `remember_fact` when the user is only asking what you already remember, or to duplicate facts already listed in Saved personal memory above.")
                 }
             }
             var turnWebSearchApprovedOnce = false
