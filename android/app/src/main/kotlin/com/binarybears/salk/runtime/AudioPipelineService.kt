@@ -37,8 +37,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -73,6 +75,7 @@ class AudioPipelineService(
     private var audioTrack: AudioTrack? = null
     private var trackSampleRate: Int = 0
     private var trackChannels: Int = 0
+    private var lastPlayedEpoch: Long = -1L
     private var playbackQueue = Channel<PlaybackItem>(Channel.UNLIMITED)
     private var playbackWorkerJob: Job? = null
     private var pendingChunks = 0
@@ -289,13 +292,41 @@ class AudioPipelineService(
                 try {
                     preparePlaybackRouting()
                     val track = ensureAudioTrack(item.chunk.sampleRate, item.chunk.channels)
-                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    // Flush any residual samples cleanly when starting a fresh playback epoch (e.g. switching voice previews).
+                    if (item.epoch != lastPlayedEpoch) {
+                        lastPlayedEpoch = item.epoch
+                        runCatching {
+                            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                track.pause()
+                            }
+                            track.flush()
+                        }
+                    }
+
+                    // Soft-clamp to [-0.98, 0.98] to prevent digital clipping on high-amplitude peaks.
+                    val rawSamples = item.chunk.samples
+                    val samples = FloatArray(rawSamples.size)
+                    var peakAbs = 0f
+                    var sumSq = 0.0
+                    for (i in rawSamples.indices) {
+                        val clamped = rawSamples[i].coerceIn(-0.98f, 0.98f)
+                        samples[i] = clamped
+                        val a = abs(clamped)
+                        if (a > peakAbs) peakAbs = a
+                        sumSq += clamped.toDouble() * clamped.toDouble()
+                    }
+                    val rms = if (samples.isNotEmpty()) sqrt(sumSq / samples.size.toDouble()).toFloat() else 0f
+
+                    // Write in small slices so barge-in cancellation interrupts almost instantaneously (<25ms).
+                    // Pre-fill the first slice before calling track.play() so playback starts with 0 underruns.
+                    val sliceSize = maxOf(1024, item.chunk.sampleRate / 25) // ~40ms slices
+                    var offset = 0
+                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING && samples.isNotEmpty()) {
+                        val prefill = minOf(sliceSize, samples.size)
+                        val written = track.write(samples, 0, prefill, AudioTrack.WRITE_NON_BLOCKING)
+                        if (written > 0) offset = written
                         track.play()
                     }
-                    // Write in small slices so barge-in cancellation interrupts almost instantaneously (<25ms).
-                    val samples = item.chunk.samples
-                    val sliceSize = maxOf(512, item.chunk.sampleRate / 40)
-                    var offset = 0
                     while (offset < samples.size) {
                         if (item.epoch != playbackEpoch.get() || speakerMuted.get()) break
                         val count = minOf(sliceSize, samples.size - offset)
@@ -306,9 +337,24 @@ class AudioPipelineService(
                         }
                         offset += written
                     }
+
+                    // Stop AudioTrack cleanly once the utterance queue is drained so MODE_STREAM finishes
+                    // playing the hardware ring buffer and enters PLAYSTATE_STOPPED with ZERO idle underruns.
+                    val shouldStopAfterDrain = synchronized(playbackLock) {
+                        pendingChunks <= 1
+                    }
+                    if (shouldStopAfterDrain && item.epoch == playbackEpoch.get() && !speakerMuted.get()) {
+                        runCatching {
+                            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                track.stop()
+                            }
+                        }
+                    }
+
+                    val durationMs = if (item.chunk.sampleRate > 0) (offset * 1000L) / item.chunk.sampleRate else 0L
                     Log.i(
                         TAG,
-                        "AudioTrack played samples=$offset/${samples.size} rate=${item.chunk.sampleRate} isFinal=${item.chunk.isFinal}",
+                        "AudioTrack played samples=$offset/${samples.size} rate=${item.chunk.sampleRate} ch=${item.chunk.channels} durationMs=$durationMs peakAbs=${"%.3f".format(Locale.US, peakAbs)} rms=${"%.3f".format(Locale.US, rms)} underruns=${track.underrunCount} stopped=$shouldStopAfterDrain isFinal=${item.chunk.isFinal}",
                     )
                 } catch (error: Throwable) {
                     Log.w(TAG, "AudioTrack playback interrupted: ${error.message}")

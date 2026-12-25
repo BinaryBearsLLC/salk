@@ -100,8 +100,6 @@ class QvacTTSService(
             ttsNumInferenceSteps = SUPERTONIC_INFERENCE_STEPS,
             useGpu = false,
             threads = ttsThreads,
-            streamFirstChunkTokens = 24L,
-            streamChunkTokens = 48L,
             vulkanCacheDir = runtimeManager.vulkanCacheDirectory.absolutePath,
         )
         val loadRequest = LoadModelRequest.LoadModelSrcRequest(
@@ -172,8 +170,10 @@ class QvacTTSService(
         val client = runtimeManager.ensureClient()
 
         return try {
+            val synthStartNano = System.nanoTime()
             val allSamples = ArrayList<Float>(16_384)
             var resolvedSampleRate = DEFAULT_SAMPLE_RATE
+            var frameCount = 0
 
             // Supertonic 3 configures voice & ttsSpeed in modelConfig; per-request voice/pace are rejected.
             val request = TextToSpeechRequest(
@@ -188,22 +188,34 @@ class QvacTTSService(
                     resolvedSampleRate = frameRate
                 }
                 val pcmBase64 = frame.pcm
-                if (!pcmBase64.isNullOrEmpty()) {
+                val decodedSamples = if (!pcmBase64.isNullOrEmpty()) {
                     val decoded = runCatching { Base64.decode(pcmBase64, Base64.DEFAULT) }.getOrNull()
                     if (decoded != null && decoded.isNotEmpty()) {
-                        val chunk = TTSAudioChunk.fromPcmInt16LittleEndian(decoded, resolvedSampleRate)
-                        for (s in chunk.samples) allSamples.add(s)
+                        TTSAudioChunk.fromPcmInt16LittleEndian(decoded, resolvedSampleRate).samples
+                    } else {
+                        FloatArray(0)
                     }
                 } else if (frame.buffer.isNotEmpty()) {
-                    for (s in normalizeSignedInt16Doubles(frame.buffer)) {
-                        allSamples.add(s)
-                    }
+                    normalizeSignedInt16Doubles(frame.buffer)
+                } else {
+                    FloatArray(0)
+                }
+                if (decodedSamples.isNotEmpty()) {
+                    frameCount += 1
+                    for (s in decodedSamples) allSamples.add(s)
                 }
             }
 
-            Log.i(TAG, "Synthesized chars=${trimmed.length} samples=${allSamples.size} rate=$resolvedSampleRate")
+            val finalSamples = allSamples.toFloatArray()
+            val (peakAbs, rms) = measureAmplitude(finalSamples)
+            val synthMs = (System.nanoTime() - synthStartNano) / 1_000_000L
+            val audioDurationMs = if (resolvedSampleRate > 0) (finalSamples.size * 1000L) / resolvedSampleRate else 0L
+            Log.i(
+                TAG,
+                "Synthesized chars=${trimmed.length} frames=$frameCount samples=${finalSamples.size} rate=$resolvedSampleRate audioMs=$audioDurationMs synthMs=$synthMs steps=$SUPERTONIC_INFERENCE_STEPS peakAbs=${"%.3f".format(java.util.Locale.US, peakAbs)} rms=${"%.3f".format(java.util.Locale.US, rms)}",
+            )
             TTSAudioChunk(
-                samples = allSamples.toFloatArray(),
+                samples = finalSamples,
                 sampleRate = resolvedSampleRate,
                 channels = 1,
                 isFinal = true,
@@ -257,8 +269,8 @@ class QvacTTSService(
     companion object {
         internal const val TAG = "SalkTTS"
         internal const val DEFAULT_SAMPLE_RATE = 44_100
-        // 3 diffusion steps on Supertonic 3 cuts synthesis latency ~40% while keeping crisp speech.
-        private const val SUPERTONIC_INFERENCE_STEPS = 3L
+        // Supertonic 3 flow-matching needs >= 5–6 steps for natural, artifact-free speech (3 steps sounds metallic/warped).
+        internal const val SUPERTONIC_INFERENCE_STEPS = 6L
 
         /** Converts signed 16-bit integer PCM values stored as Double (`-32768..32767`) into Float32 `[-1, 1]`. */
         internal fun normalizeSignedInt16Doubles(samples: List<Double>): FloatArray {
@@ -266,6 +278,19 @@ class QvacTTSService(
             return FloatArray(samples.size) { i ->
                 (samples[i] / 32768.0).toFloat().coerceIn(-1f, 1f)
             }
+        }
+
+        internal fun measureAmplitude(samples: FloatArray): Pair<Float, Float> {
+            if (samples.isEmpty()) return 0f to 0f
+            var peak = 0f
+            var sumSq = 0.0
+            for (s in samples) {
+                val a = abs(s)
+                if (a > peak) peak = a
+                sumSq += s.toDouble() * s.toDouble()
+            }
+            val rms = kotlin.math.sqrt(sumSq / samples.size.toDouble()).toFloat()
+            return peak to rms
         }
     }
 }

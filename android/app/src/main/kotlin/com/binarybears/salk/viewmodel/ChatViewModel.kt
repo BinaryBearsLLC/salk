@@ -42,8 +42,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.LocalDate
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
+
+/** Compact local timestamp header (~10 tokens) injected into chat & voice system prompts so Salk always knows today's exact date/time offline. */
+internal fun currentLocalDateTimePromptLine(now: ZonedDateTime = ZonedDateTime.now()): String {
+    val formatted = now.format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm", Locale.US))
+    return "Current local date/time: $formatted."
+}
 
 /** What the voice mode sends to the model along with the person's words. */
 data class VoiceConversationContext(
@@ -990,6 +998,8 @@ class ChatViewModel(
             }
             val resolvedSystemPrompt = buildString {
                 append(baseSystemPrompt)
+                append("\n")
+                append(currentLocalDateTimePromptLine())
                 if (!savedMemoryBlock.isNullOrBlank()) {
                     append("\n\n")
                     append(savedMemoryBlock)
@@ -1002,9 +1012,7 @@ class ChatViewModel(
                     append("If no matching excerpt is found, say so clearly instead of guessing.")
                 }
                 if (enableWebSearch) {
-                    append("\n\nToday's date is ")
-                    append(LocalDate.now())
-                    append(". You have an optional `web_search` tool for live or real-time information (such as current weather, news, prices, or recent events). ")
+                    append("\n\nYou have an optional `web_search` tool for live or real-time information (such as current weather, news, prices, or recent events). ")
                     append("Only invoke `web_search` when current internet data is needed; for everything else, answer directly offline. ")
                     append("Always run a fresh `web_search` whenever the user asks about a different topic, location, date, or live metric instead of reusing earlier search results.")
                 }

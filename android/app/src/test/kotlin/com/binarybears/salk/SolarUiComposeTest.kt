@@ -205,9 +205,12 @@ class SolarUiComposeTest {
         composeRule.onNodeWithText("Apply recommended settings").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Back").performClick()
 
-        // Navigate into Voice & Speech -> back
+        // Navigate into Voice & Speech -> open voice picker & verify PlayArrow preview button -> back
         composeRule.onNodeWithText("Voice & Speech").performScrollTo().performClick()
         composeRule.onNodeWithText("Salk's voice").assertIsDisplayed()
+        composeRule.onNodeWithText("Salk's voice").performClick()
+        composeRule.onNodeWithContentDescription("Preview Clara").assertIsDisplayed()
+        composeRule.onNodeWithText("Clara (F1)").performClick()
         composeRule.onNodeWithContentDescription("Back").performClick()
 
         // Navigate into Memory & Manuals -> back

@@ -27,12 +27,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Shield
@@ -43,6 +43,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -795,6 +796,16 @@ fun SettingsScreen(
             },
             title = "Salk's voice",
         ) {
+            Text(
+                text = if (modelState.hasInstalledTTSModel) {
+                    "Tap the play button to preview any voice, or tap a name to choose it."
+                } else {
+                    "Download Salk's voice in Models to hear audio previews."
+                },
+                style = SalkType.caption,
+                color = c.inkSecondary,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -807,53 +818,64 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                haptics.tick()
-                                appViewModel.updatePreferences { it.copy(selectedVoice = voice) }
-                                appViewModel.stopVoicePreview()
-                                showVoicePicker = false
-                            }
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    haptics.tick()
+                                    appViewModel.updatePreferences { it.copy(selectedVoice = voice) }
+                                    appViewModel.stopVoicePreview()
+                                    showVoicePicker = false
+                                }
+                                .padding(vertical = 4.dp, horizontal = 2.dp),
+                        ) {
                             Text(text = voice.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
                             Text(text = voice.toneDescription, style = SalkType.caption, color = c.inkSecondary)
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (modelState.hasInstalledTTSModel) {
-                                if (isLoadingPreview) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clickable { appViewModel.stopVoicePreview() },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = c.warning,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                } else {
-                                    SalkIconButton(
-                                        icon = if (isPlayingPreview) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
-                                        contentDescription = if (isPlayingPreview) "Stop preview" else "Preview ${voice.firstName}",
-                                        onClick = {
-                                            haptics.tap()
-                                            appViewModel.previewVoice(voice)
-                                        },
-                                        tint = if (isPlayingPreview) c.accent else c.inkSecondary,
-                                        background = if (isPlayingPreview) c.accent.copy(alpha = 0.16f) else c.surfaceSecondary,
-                                        size = 36.dp,
-                                        iconSize = 18.dp,
+                        if (isLoadingPreview) {
+                            Surface(
+                                modifier = Modifier.size(38.dp),
+                                shape = CircleShape,
+                                color = c.warningSurface,
+                            ) {
+                                Box(
+                                    modifier = Modifier.clickable {
+                                        haptics.tap()
+                                        appViewModel.stopVoicePreview()
+                                    },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = c.warning,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
+                        } else {
+                            SalkIconButton(
+                                icon = if (isPlayingPreview) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlayingPreview) "Stop preview" else "Preview ${voice.firstName}",
+                                onClick = {
+                                    haptics.tap()
+                                    appViewModel.previewVoice(voice)
+                                },
+                                enabled = modelState.hasInstalledTTSModel,
+                                tint = if (isPlayingPreview) c.accent else c.inkPrimary,
+                                background = if (isPlayingPreview) c.accent.copy(alpha = 0.16f) else c.surfaceSecondary,
+                                size = 38.dp,
+                                iconSize = 20.dp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier.size(22.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             if (selected) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,

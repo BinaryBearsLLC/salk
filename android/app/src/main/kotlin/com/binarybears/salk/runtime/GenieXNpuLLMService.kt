@@ -81,6 +81,7 @@ class GenieXNpuLLMService(
 
     private var loadedCatalogModelID: String? = null
     private var activeConversationID: String? = null
+    private var lastSystemPrompt: String? = null
     private var currentContextSize: Int = ContextWindowPreset.STANDARD_8K.tokenCount
     private var requestedContextSize: Int = ContextWindowPreset.STANDARD_8K.tokenCount
     private var currentKVPolicy: KVCachePolicy = KVCachePolicy.default
@@ -244,6 +245,7 @@ class GenieXNpuLLMService(
                     usingFallback = false
                     loadedCatalogModelID = model.id
                     activeConversationID = null
+                    lastSystemPrompt = null
                     requestedContextSize = contextSize
                     currentContextSize = candidateCtx
                     currentKVPolicy = kvPolicy
@@ -308,11 +310,14 @@ class GenieXNpuLLMService(
             return@channelFlow
         }
 
-        // Keep conversations cleanly isolated on the NPU runtime.
+        // Keep conversations and updated system prompts (fresh date/time, memory, packs)
+        // cleanly isolated on the NPU runtime so stale cached prefixes are never reused.
         val shouldReset = mutex.withLock {
-            val changed = activeConversationID != null && activeConversationID != request.conversationID
+            val convoChanged = activeConversationID != null && activeConversationID != request.conversationID
+            val systemChanged = lastSystemPrompt != null && lastSystemPrompt != request.systemPrompt
             activeConversationID = request.conversationID
-            changed
+            lastSystemPrompt = request.systemPrompt
+            convoChanged || systemChanged
         }
         if (shouldReset) {
             runCatching { activeWrapper.reset() }
@@ -617,6 +622,7 @@ class GenieXNpuLLMService(
         val activeWrapper = mutex.withLock {
             if (activeConversationID == conversationID) {
                 activeConversationID = null
+                lastSystemPrompt = null
                 wrapper
             } else {
                 null
@@ -631,6 +637,7 @@ class GenieXNpuLLMService(
     override suspend fun clearAllAutoKVCaches() {
         val activeWrapper = mutex.withLock {
             activeConversationID = null
+            lastSystemPrompt = null
             wrapper
         }
         if (activeWrapper != null) {
@@ -679,6 +686,7 @@ class GenieXNpuLLMService(
             wrapper = null
             loadedCatalogModelID = null
             activeConversationID = null
+            lastSystemPrompt = null
             lastLoadResult = null
             w
         }
