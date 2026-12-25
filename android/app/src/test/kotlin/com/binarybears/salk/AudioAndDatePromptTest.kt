@@ -4,6 +4,7 @@ import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.WebSearchPermissionMode
 import com.binarybears.salk.core.protocols.LLMGenerationRequest
+import com.binarybears.salk.core.protocols.LLMRuntime
 import com.binarybears.salk.core.protocols.LLMStreamEvent
 import com.binarybears.salk.core.protocols.MockSalkRuntime
 import com.binarybears.salk.core.protocols.TTSAudioChunk
@@ -12,7 +13,6 @@ import com.binarybears.salk.runtime.QvacTTSService
 import com.binarybears.salk.viewmodel.ChatViewModel
 import com.binarybears.salk.viewmodel.VoiceConversationContext
 import com.binarybears.salk.viewmodel.VoiceLoopViewModel
-import com.binarybears.salk.viewmodel.currentLocalDateTimePromptLine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,18 +26,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.time.ZoneId
-import java.time.ZonedDateTime
 
 class AudioAndDatePromptTest {
 
     private class CapturingRuntime(
         private val delegate: MockSalkRuntime,
-    ) : com.binarybears.salk.core.protocols.LLMRuntime by delegate,
+    ) : LLMRuntime by delegate,
         com.binarybears.salk.core.protocols.STTRuntime by delegate,
         com.binarybears.salk.core.protocols.TTSRuntime by delegate,
         com.binarybears.salk.core.protocols.ModelDownloadRuntime by delegate,
         com.binarybears.salk.core.protocols.AudioPipeline by delegate {
+        @Volatile
         var lastRequest: LLMGenerationRequest? = null
 
         override fun streamCompletion(request: LLMGenerationRequest): Flow<LLMStreamEvent> {
@@ -47,19 +46,13 @@ class AudioAndDatePromptTest {
     }
 
     @Test
-    fun dateTimePromptLineIsCompactAndExact() {
-        val fixed = ZonedDateTime.of(2026, 7, 14, 9, 5, 0, 0, ZoneId.of("UTC"))
-        val line = currentLocalDateTimePromptLine(fixed)
-        assertEquals("Current local date/time: Tuesday, 2026-07-14 09:05.", line)
-        assertTrue("Header should stay compact (< 64 chars)", line.length < 64)
-    }
-
-    @Test
-    fun chatViewModelInjectsCurrentDateEvenWhenWebSearchIsOff() = runBlocking {
+    fun offlineChatAndVoiceSystemPromptsStayLeanWithoutExtraDateInjection() = runBlocking {
         val base = MockSalkRuntime(
             preinstalledModels = ModelCatalog.fullPack,
-            scriptedReplyTokens = listOf("Today is verified."),
-            tokenDelayMs = 0L,
+            scriptedTranscript = "Hello Salk",
+            scriptedReplyTokens = listOf("Hi there."),
+            tokenDelayMs = 1L,
+            playbackDelayMs = 10L,
         )
         val runtime = CapturingRuntime(base)
         val prefs = AppPreferences(
@@ -76,29 +69,13 @@ class AudioAndDatePromptTest {
             preferencesProvider = { prefs },
         )
 
-        chat.sendMessage("What day is today?")
+        chat.sendMessage("Hello!")
+        val chatPrompt = runtime.lastRequest?.systemPrompt
+        assertNotNull(chatPrompt)
+        assertFalse("Offline chat prompt should stay lean without extra date/time injection", chatPrompt!!.contains("Current local date/time:"))
+        assertFalse("Offline chat prompt should not inject web-search date line", chatPrompt.contains("Today's date is"))
 
-        val captured = runtime.lastRequest
-        assertNotNull(captured)
-        val prompt = captured!!.systemPrompt
-        assertTrue("Expected offline date/time header in prompt", prompt.contains("Current local date/time:"))
-        assertFalse("Should not contain duplicate Today's date sentence", prompt.contains("Today's date is"))
-    }
-
-    @Test
-    fun voiceLoopInjectsCurrentDateOffline() = runBlocking {
-        val base = MockSalkRuntime(
-            preinstalledModels = ModelCatalog.fullPack,
-            scriptedTranscript = "What day is it?",
-            scriptedReplyTokens = listOf("It is today."),
-            tokenDelayMs = 1L,
-            playbackDelayMs = 10L,
-        )
-        val runtime = CapturingRuntime(base)
-        val prefs = AppPreferences(
-            hasCompletedOnboarding = true,
-            webSearchMode = WebSearchPermissionMode.OFF,
-        )
+        runtime.lastRequest = null
         val voice = VoiceLoopViewModel(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             llmRuntime = runtime,
@@ -109,12 +86,11 @@ class AudioAndDatePromptTest {
             preferencesProvider = { prefs },
             conversationContextProvider = {
                 VoiceConversationContext(
-                    conversationID = "voice-date-test",
+                    conversationID = "voice-lean-test",
                     history = emptyList(),
                 )
             },
         )
-
         voice.startHandsFreeLoop()
         delay(20L)
         voice.finishListeningManually()
@@ -125,12 +101,9 @@ class AudioAndDatePromptTest {
         }
         voice.stopSession()
 
-        val captured = runtime.lastRequest
-        assertNotNull(captured)
-        assertTrue(
-            "Expected date/time header in voice system prompt",
-            captured!!.systemPrompt.contains("Current local date/time:"),
-        )
+        val voicePrompt = runtime.lastRequest?.systemPrompt
+        assertNotNull(voicePrompt)
+        assertFalse("Voice prompt should stay lean without extra date/time injection", voicePrompt!!.contains("Current local date/time:"))
     }
 
     @Test

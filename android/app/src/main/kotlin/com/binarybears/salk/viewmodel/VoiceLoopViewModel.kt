@@ -449,8 +449,6 @@ class VoiceLoopViewModel(
                 val baseVoicePrompt = ConversationCompactor.systemPrompt(prefs.voiceSystemPrompt, context.memory)
                 val fullVoicePrompt = buildString {
                     append(baseVoicePrompt)
-                    append("\n")
-                    append(currentLocalDateTimePromptLine())
                     if (!context.userMemoryPrompt.isNullOrBlank()) {
                         append("\n\n").append(context.userMemoryPrompt)
                     }
