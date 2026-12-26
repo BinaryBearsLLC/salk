@@ -16,7 +16,7 @@
     "ramTierGb": 12,
     "cpuCores": 8,
     "osVersionLabel": "Android 17 (API 37)",
-    "hardwareMarketingLabel": "Android Flagship · Hexagon NPU (12 GB)",
+    "hardwareMarketingLabel": "Snapdragon 8 Elite Flagship (12 GB · Hexagon NPU)",
     "kvCacheFormat": "NPU Q4_K_M (GenieX)",
     "diskAssistedContextVerified": true,
     "maxVerifiedContextTokens": 32768,

@@ -737,4 +737,131 @@ final class LiveDeviceAllModelsTests: XCTestCase {
 
         await runtime.shutdown()
     }
+
+    // MARK: - 6. Focused Live KV Cache + Extended SSD 16K Audit (No Heavy Thermal Sweep)
+
+    func test06_LiveKVCacheAndExtendedSSD16KOnly() async throws {
+        try requireLiveDeviceMode()
+
+        let runtime = SalkRuntimeContainer(startMemoryMonitoring: false)
+        defer {
+            Task { await runtime.shutdown() }
+        }
+        try await runtime.startIfNeeded()
+        try await ensureDownloaded(ModelCatalog.qwen35_4B, runtime: runtime)
+
+        let bench = await runtime.deviceBenchmarkService.runBenchmark()
+        print("[LIVE-IOS-KV] KMP Phone Check calibration: tier=\(bench.tier.rawValue) accel=\(bench.acceleratorClass.rawValue) recBudget=\(bench.recommendedReasoningBudget) recMaxTok=\(bench.recommendedMaxResponseTokens) reason=\"\(bench.budgetCalibrationReason)\"")
+
+        // 1. Standard 8K KV Cache + Multi-Turn Prefix Reuse + Chat Switch + Disk Cleanup
+        let load8K = try await runtime.llmService.loadChatModel(
+            ModelCatalog.qwen35_4B,
+            contextSize: 8192,
+            kvPolicy: .default
+        )
+        print("[LIVE-IOS-KV] 8K Load: backend=\(load8K.backendDevice) kv=\(load8K.appliedAttempt.displayLabel) ctx=\(load8K.resolvedContextSize) diskAssisted=\(load8K.isDiskAssistedMemory)")
+        XCTAssertEqual(load8K.resolvedContextSize, 8192)
+        XCTAssertFalse(load8K.isDiskAssistedMemory)
+
+        let convA = UUID()
+        let convB = UUID()
+        let turn1User = ChatTurn(role: .user, content: "My project codename is Horizon-9 and the launch date is October 14. Reply in one short sentence confirming both.")
+        let turn1 = try await generateDetailedTurn(
+            runtime: runtime, model: ModelCatalog.qwen35_4B, conversationID: convA,
+            messages: [turn1User], maxTokens: 64, captureThinking: false, reasoningBudget: nil, contextSize: 8192
+        )
+        print(String(format: "[LIVE-IOS-KV] ConvA Turn1: prompt=%d cached=%d comp=%d tps=%.1f ttft=%.0fms reply=\"%@\"",
+                     turn1.stats?.promptTokens ?? 0, turn1.stats?.cachedTokens ?? 0,
+                     turn1.stats?.completionTokens ?? 0, turn1.stats?.tokensPerSecond ?? 0,
+                     turn1.stats?.timeToFirstTokenMs ?? 0, String(turn1.text.prefix(80))))
+
+        let turn2History = [
+            turn1User,
+            ChatTurn(role: .assistant, content: turn1.text),
+            ChatTurn(role: .user, content: "What was my project codename? One short sentence.")
+        ]
+        let turn2 = try await generateDetailedTurn(
+            runtime: runtime, model: ModelCatalog.qwen35_4B, conversationID: convA,
+            messages: turn2History, maxTokens: 48, captureThinking: false, reasoningBudget: nil, contextSize: 8192
+        )
+        print(String(format: "[LIVE-IOS-KV] ConvA Turn2 (KV prefix reuse): prompt=%d cached=%d comp=%d tps=%.1f ttft=%.0fms reply=\"%@\"",
+                     turn2.stats?.promptTokens ?? 0, turn2.stats?.cachedTokens ?? 0,
+                     turn2.stats?.completionTokens ?? 0, turn2.stats?.tokensPerSecond ?? 0,
+                     turn2.stats?.timeToFirstTokenMs ?? 0, String(turn2.text.prefix(80))))
+        XCTAssertTrue(turn2.text.localizedCaseInsensitiveContains("Horizon-9"), "Turn 2 lost context: \(turn2.text)")
+
+        let turnB = try await generateDetailedTurn(
+            runtime: runtime, model: ModelCatalog.qwen35_4B, conversationID: convB,
+            messages: [ChatTurn(role: .user, content: "What is 9 multiplied by 8? Answer in one short sentence.")],
+            maxTokens: 32, captureThinking: false, reasoningBudget: nil, contextSize: 8192
+        )
+        print(String(format: "[LIVE-IOS-KV] ConvB Turn1 (switched chat): prompt=%d cached=%d ttft=%.0fms reply=\"%@\"",
+                     turnB.stats?.promptTokens ?? 0, turnB.stats?.cachedTokens ?? 0,
+                     turnB.stats?.timeToFirstTokenMs ?? 0, String(turnB.text.prefix(60))))
+
+        let turn3History = turn2History + [
+            ChatTurn(role: .assistant, content: turn2.text),
+            ChatTurn(role: .user, content: "And what was the launch date? One short sentence.")
+        ]
+        let turn3 = try await generateDetailedTurn(
+            runtime: runtime, model: ModelCatalog.qwen35_4B, conversationID: convA,
+            messages: turn3History, maxTokens: 48, captureThinking: false, reasoningBudget: nil, contextSize: 8192
+        )
+        print(String(format: "[LIVE-IOS-KV] ConvA Turn3 (restored after ConvB): prompt=%d cached=%d ttft=%.0fms reply=\"%@\"",
+                     turn3.stats?.promptTokens ?? 0, turn3.stats?.cachedTokens ?? 0,
+                     turn3.stats?.timeToFirstTokenMs ?? 0, String(turn3.text.prefix(80))))
+        XCTAssertTrue(turn3.text.localizedCaseInsensitiveContains("October 14"), "Turn 3 lost launch date: \(turn3.text)")
+
+        let ckptDir = await runtime.runtimeActor.checkpointDirectory
+        let ckptFilesBefore = (try? FileManager.default.contentsOfDirectory(atPath: ckptDir.path)) ?? []
+        await runtime.llmService.clearKVCache(conversationID: convA)
+        await runtime.llmService.clearKVCache(conversationID: convB)
+        await runtime.llmService.clearAllAutoKVCaches()
+        let ckptFilesAfter = (try? FileManager.default.contentsOfDirectory(atPath: ckptDir.path)) ?? []
+        print("[LIVE-IOS-KV] Checkpoint dir cleanup: before=\(ckptFilesBefore.count) files, after=\(ckptFilesAfter.count) files")
+
+        // 2. Extended (SSD) Context (16384 tokens) LIVE
+        let ssdPolicy = KVCachePolicy(mode: .auto, checkpointConfig: .diskExtended)
+        let loadSSDStart = Date()
+        let loadSSD = try await runtime.llmService.loadChatModel(
+            ModelCatalog.qwen35_4B,
+            contextSize: ContextWindowPreset.extended16K.tokenCount,
+            kvPolicy: ssdPolicy
+        )
+        let loadSSDMs = Int(Date().timeIntervalSince(loadSSDStart) * 1000.0)
+        let diagDiskAssisted = await runtime.llmService.isDiskAssistedMemory()
+        print("[LIVE-IOS-KV] Extended SSD 16K Load: backend=\(loadSSD.backendDevice) kv=\(loadSSD.appliedAttempt.displayLabel) ctx=\(loadSSD.resolvedContextSize) diskAssisted=\(loadSSD.isDiskAssistedMemory) diagDisk=\(diagDiskAssisted) loadMs=\(loadSSDMs) fallback=\(loadSSD.usedFallback)")
+        XCTAssertTrue(loadSSD.isDiskAssistedMemory, "Expected isDiskAssistedMemory == true for Extended SSD")
+        XCTAssertTrue(diagDiskAssisted, "Expected llmService.isDiskAssistedMemory() == true")
+
+        let convSSD = UUID()
+        let ssdU1 = ChatTurn(role: .user, content: "In this conversation, the temporary test code is Delta-77. Reply in one short sentence confirming Delta-77.")
+        let ssdT1 = try await generateDetailedTurn(
+            runtime: runtime, model: ModelCatalog.qwen35_4B, conversationID: convSSD,
+            messages: [ssdU1], maxTokens: 48, captureThinking: false, reasoningBudget: nil, contextSize: loadSSD.resolvedContextSize
+        )
+        let ssdT2 = try await generateDetailedTurn(
+            runtime: runtime, model: ModelCatalog.qwen35_4B, conversationID: convSSD,
+            messages: [ssdU1, ChatTurn(role: .assistant, content: ssdT1.text), ChatTurn(role: .user, content: "What was the temporary test code I gave you earlier in this chat?")],
+            maxTokens: 32, captureThinking: false, reasoningBudget: nil, contextSize: loadSSD.resolvedContextSize
+        )
+        print(String(format: "[LIVE-IOS-KV] Extended SSD 2-turn: T1(tps=%.1f ttft=%.0fms) T2(prompt=%d cached=%d tps=%.1f ttft=%.0fms reply=\"%@\")",
+                     ssdT1.stats?.tokensPerSecond ?? 0, ssdT1.stats?.timeToFirstTokenMs ?? 0,
+                     ssdT2.stats?.promptTokens ?? 0, ssdT2.stats?.cachedTokens ?? 0,
+                     ssdT2.stats?.tokensPerSecond ?? 0, ssdT2.stats?.timeToFirstTokenMs ?? 0,
+                     String(ssdT2.text.prefix(80))))
+        XCTAssertTrue(ssdT2.text.localizedCaseInsensitiveContains("Delta-77"), "SSD Turn 2 failed: \(ssdT2.text)")
+        await runtime.llmService.clearKVCache(conversationID: convSSD)
+
+        let back8K = try await runtime.llmService.loadChatModel(
+            ModelCatalog.qwen35_4B,
+            contextSize: 8192,
+            kvPolicy: .default
+        )
+        XCTAssertEqual(back8K.resolvedContextSize, 8192)
+        XCTAssertFalse(back8K.isDiskAssistedMemory)
+        print("[LIVE-IOS-KV] Recovered cleanly from Extended SSD 16K -> Standard 8K (0 OOM)!")
+
+        await runtime.shutdown()
+    }
 }

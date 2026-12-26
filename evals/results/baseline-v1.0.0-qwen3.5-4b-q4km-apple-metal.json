@@ -508,7 +508,7 @@
     "schemaVersion": "1.2",
     "suiteVersion": "1.0.0",
     "timestampUtcIso": "2026-12-26T07:16:56Z",
-    "hardwareMarketingLabel": "iPhone · Apple Metal GPU (8 GB)"
+    "hardwareMarketingLabel": "iPhone 15 Pro Max · Apple A17 Pro (8 GB · Metal GPU)"
   },
   "overallScorePercent": 92.9,
   "passedCases": 26,
