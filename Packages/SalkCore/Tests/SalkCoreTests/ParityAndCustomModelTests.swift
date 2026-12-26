@@ -150,6 +150,7 @@ final class ParityAndCustomModelTests: XCTestCase {
         )
         XCTAssertEqual(entry.recommendedReasoningBudget, 512)
         XCTAssertEqual(entry.recommendedMaxResponseTokens, 1024)
+        XCTAssertFalse(entry.recommendedPreloadVoiceOnLaunch)
 
         let mid8 = DeviceRecommender.evaluate(
             physicalMemoryBytes: 8_589_934_592,
@@ -159,6 +160,7 @@ final class ParityAndCustomModelTests: XCTestCase {
         )
         XCTAssertEqual(mid8.recommendedReasoningBudget, 1024)
         XCTAssertEqual(mid8.recommendedMaxResponseTokens, 2048)
+        XCTAssertFalse(mid8.recommendedPreloadVoiceOnLaunch)
 
         let flagship12 = DeviceRecommender.evaluate(
             physicalMemoryBytes: 12_884_901_888,
@@ -168,6 +170,7 @@ final class ParityAndCustomModelTests: XCTestCase {
         )
         XCTAssertEqual(flagship12.recommendedReasoningBudget, 1536)
         XCTAssertEqual(flagship12.recommendedMaxResponseTokens, 2560)
+        XCTAssertTrue(flagship12.recommendedPreloadVoiceOnLaunch)
 
         // 8 GB iOS device stays capped at Jetsam-safe 16K even when Extended SSD is enabled.
         let ladder8GB = MemoryBudgetGuard.contextFallbackLadder(

@@ -44,6 +44,7 @@ public struct DeviceBenchmarkResult: Codable, Sendable, Hashable {
     public let recommendedReasoningBudget: Int
     public let recommendedMaxResponseTokens: Int
     public let budgetCalibrationReason: String
+    public let recommendedPreloadVoiceOnLaunch: Bool
     public let measuredAt: Date
 
     public init(
@@ -59,6 +60,7 @@ public struct DeviceBenchmarkResult: Codable, Sendable, Hashable {
         recommendedReasoningBudget: Int = 1024,
         recommendedMaxResponseTokens: Int = 2048,
         budgetCalibrationReason: String = "Balanced for smooth on-device replies",
+        recommendedPreloadVoiceOnLaunch: Bool = true,
         measuredAt: Date = Date()
     ) {
         self.ramGB = ramGB
@@ -73,6 +75,7 @@ public struct DeviceBenchmarkResult: Codable, Sendable, Hashable {
         self.recommendedReasoningBudget = recommendedReasoningBudget
         self.recommendedMaxResponseTokens = recommendedMaxResponseTokens
         self.budgetCalibrationReason = budgetCalibrationReason
+        self.recommendedPreloadVoiceOnLaunch = recommendedPreloadVoiceOnLaunch
         self.measuredAt = measuredAt
     }
 
@@ -133,6 +136,11 @@ public enum DeviceRecommender: Sendable {
             calibrationReason = "Balanced for 8 GB RAM and smooth Apple Metal replies"
         }
 
+        /// 9.5 GiB threshold: 10–16 GB+ phones safely preload LLM + TTS + STT together;
+        /// 6–8 GB devices preload the LLM only and load TTS/STT on-demand to avoid OS Jetsam/lmkd kills.
+        let voicePreloadMinRamBytes: UInt64 = 10_200_547_328
+        let recommendedPreloadVoiceOnLaunch = physicalMemoryBytes >= voicePreloadMinRamBytes
+
         return DeviceBenchmarkResult(
             ramGB: ramGB,
             freeStorageGB: freeGB,
@@ -145,7 +153,8 @@ public enum DeviceRecommender: Sendable {
             summaryBody: body,
             recommendedReasoningBudget: reasoningBudget,
             recommendedMaxResponseTokens: maxResponseTokens,
-            budgetCalibrationReason: calibrationReason
+            budgetCalibrationReason: calibrationReason,
+            recommendedPreloadVoiceOnLaunch: recommendedPreloadVoiceOnLaunch
         )
     }
 }

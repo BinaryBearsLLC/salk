@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/BinaryBearsLLC/salk/security/advisories/new
+    about: Please report security or privacy vulnerabilities privately instead of opening a public issue.
+  - name: Salk Eval Suite Methodology
+    url: https://github.com/BinaryBearsLLC/salk/blob/main/docs/EVAL_SUITE.md
+    about: Read how our deterministic 28-case on-device benchmark works before submitting results.

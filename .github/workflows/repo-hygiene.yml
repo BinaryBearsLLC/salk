@@ -35,10 +35,19 @@ jobs:
 
           # Collect repository Markdown documentation files
           doc_files = [
-              p for p in ["README.md", "android/README.md", "evals/README.md"]
+              p for p in [
+                  "README.md",
+                  "CONTRIBUTING.md",
+                  "SECURITY.md",
+                  "CODE_OF_CONDUCT.md",
+                  ".github/PULL_REQUEST_TEMPLATE.md",
+                  "android/README.md",
+                  "evals/README.md",
+              ]
               if os.path.isfile(p)
           ]
           doc_files.extend(sorted(glob.glob("docs/*.md")))
+          doc_files.extend(sorted(glob.glob(".github/ISSUE_TEMPLATE/*.md")))
 
           # -------------------------------------------------------------------
           # (a) 100% English repository Markdown docs (block Italian leakage)
@@ -149,7 +158,12 @@ jobs:
           PRIVACY_ROOTS = [
               "docs",
               "evals",
+              ".github/ISSUE_TEMPLATE",
+              ".github/PULL_REQUEST_TEMPLATE.md",
               "README.md",
+              "CONTRIBUTING.md",
+              "SECURITY.md",
+              "CODE_OF_CONDUCT.md",
               "android/README.md",
               "App",
               "Packages",

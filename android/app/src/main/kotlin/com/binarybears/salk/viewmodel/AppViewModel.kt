@@ -797,13 +797,15 @@ class AppViewModel(
     ) {
         updatePreferences { prefs ->
             val applyCalibratedBudgets = !prefs.hasUserCustomizedBudgets || forceResetBudgets
+            val canPreloadChat = result.recommendedPreloadChat ||
+                result.physicalRamBytes >= MemoryBudgetGuard.recommendedMinimumPhysicalRAMBytes
             prefs.copy(
                 selectedChatModelID = result.recommendedChatModelID,
                 contextWindowAuto = true,
                 diskAssistedContext = preferLongerChats || !result.recommendedFastMode,
-                preloadTTSOnLaunch = result.recommendedPreloadVoice,
-                preloadSTTOnLaunch = result.recommendedPreloadVoice,
-                preloadLLMOnLaunch = result.recommendedPreloadChat,
+                preloadTTSOnLaunch = result.recommendedPreloadVoiceOnLaunch,
+                preloadSTTOnLaunch = result.recommendedPreloadVoiceOnLaunch,
+                preloadLLMOnLaunch = canPreloadChat,
                 reasoningBudget = if (applyCalibratedBudgets) {
                     result.recommendedReasoningBudget
                 } else {

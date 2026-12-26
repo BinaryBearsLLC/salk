@@ -14,6 +14,7 @@
 | Active Backend | Apple Metal GPU |
 | Model | Qwen 3.5 4B (`QWEN3_5_4B_MULTIMODAL_Q4_K_M`, `q4_k_m`) |
 | Context Window | 4096 tokens |
+| Device Class | iPhone 17 · Apple A19 (8 GB · Metal GPU) |
 | Hardware Tier | 8 GB RAM · 6 CPU cores |
 | Active KV Cache | Q8_0 (Metal FA) |
 | Extended SSD Context | Not enabled |

@@ -16,7 +16,7 @@
     "ramTierGb": 12,
     "cpuCores": 8,
     "osVersionLabel": "Android 17 (API 37)",
-    "hardwareMarketingLabel": "Snapdragon 8 Elite Flagship (12 GB · Hexagon NPU)",
+    "hardwareMarketingLabel": "Samsung Galaxy S25 Ultra · Snapdragon 8 Elite (12 GB · Hexagon NPU)",
     "kvCacheFormat": "NPU Q4_K_M (GenieX)",
     "diskAssistedContextVerified": true,
     "maxVerifiedContextTokens": 32768,
@@ -588,7 +588,8 @@
       "NPU Q4_K_M (GenieX) KV cache active at 8K RAM / 32K smaller models",
       "Auto + Extended SSD seamlessly routes to OpenCL GPU with disk-backed checkpoints",
       "Hexagon NPU reasoningBudget cutoff + KV-prefix answer continuation verified across 512/1024/1536/2048",
-      "Zero-OOM live model switching across 0.8B, 2B, 4B, and Experimental Custom GGUF"
+      "Zero-OOM live model switching across 0.8B, 2B, 4B, and Experimental Custom GGUF",
+      "Benchmarked on Qualcomm Hexagon NPU (HTP); dedicated Adreno OpenCL/Vulkan GPU baseline planned next"
     ]
   },
   "thermalEnergy": {

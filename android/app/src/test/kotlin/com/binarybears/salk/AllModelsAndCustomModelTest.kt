@@ -19,6 +19,7 @@ import com.binarybears.salk.persistence.InMemoryPreferencesStore
 import com.binarybears.salk.runtime.CustomModelManager
 import com.binarybears.salk.runtime.EvalRunUiState
 import com.binarybears.salk.runtime.KnowledgeService
+import com.binarybears.salk.runtime.QvacLLMService
 import com.binarybears.salk.runtime.SalkEvalController
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -352,5 +353,57 @@ class AllModelsAndCustomModelTest {
 
         val mdText = requireNotNull(controller.latestReportMarkdown())
         assertTrue(mdText.contains("## Thermal, Power & Sustained Performance"))
+    }
+
+    @Test
+    fun eightGbAntiCrashGuardDisablesVoicePreloadAndDetectsWorkerDisconnect() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val runtime = MockSalkRuntime()
+
+        // 8 GB phone (~7.25 GiB usable) -> disables automatic TTS/STT startup preload, keeps LLM preload
+        val appVm8Gb = AppViewModel(
+            scope = scope,
+            llmRuntime = runtime,
+            sttRuntime = runtime,
+            ttsRuntime = runtime,
+            downloadRuntime = runtime,
+            audioPipeline = runtime,
+            lifecycleRuntime = runtime,
+            isNpuHardwareAvailable = false,
+            physicalMemoryBytes = 7_788_982_272L,
+            conversationStore = InMemoryConversationStore(),
+            preferencesStore = InMemoryPreferencesStore(AppPreferences()),
+        )
+        val res8Gb = appVm8Gb.runDeviceCheck(applyRecommendations = true)
+        assertFalse(res8Gb.recommendedPreloadVoiceOnLaunch)
+        assertFalse(appVm8Gb.uiState.value.preferences.preloadTTSOnLaunch)
+        assertFalse(appVm8Gb.uiState.value.preferences.preloadSTTOnLaunch)
+        assertTrue(appVm8Gb.uiState.value.preferences.preloadLLMOnLaunch)
+
+        // 12 GB phone -> safe to preload LLM + TTS + STT together
+        val appVm12Gb = AppViewModel(
+            scope = scope,
+            llmRuntime = runtime,
+            sttRuntime = runtime,
+            ttsRuntime = runtime,
+            downloadRuntime = runtime,
+            audioPipeline = runtime,
+            lifecycleRuntime = runtime,
+            isNpuHardwareAvailable = true,
+            physicalMemoryBytes = 12_000_000_000L,
+            conversationStore = InMemoryConversationStore(),
+            preferencesStore = InMemoryPreferencesStore(AppPreferences()),
+        )
+        val res12Gb = appVm12Gb.runDeviceCheck(applyRecommendations = true)
+        assertTrue(res12Gb.recommendedPreloadVoiceOnLaunch)
+        assertTrue(appVm12Gb.uiState.value.preferences.preloadTTSOnLaunch)
+        assertTrue(appVm12Gb.uiState.value.preferences.preloadSTTOnLaunch)
+        assertTrue(appVm12Gb.uiState.value.preferences.preloadLLMOnLaunch)
+
+        // Worker disconnect detection used by QvacLLMService reconnect retry
+        assertTrue(QvacLLMService.isWorkerDisconnectedError(IllegalStateException("QVAC worker stopped. Return to the assistant and reconnect.")))
+        assertTrue(QvacLLMService.isWorkerDisconnectedError(RuntimeException("IPC transport connection closed")))
+        assertFalse(QvacLLMService.isWorkerDisconnectedError(IllegalArgumentException("TurboQuant not supported on OpenCL")))
     }
 }

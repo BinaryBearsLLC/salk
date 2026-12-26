@@ -195,4 +195,54 @@ final class VoiceLoopViewModelTests: XCTestCase {
         }
         XCTAssertNotNil(voiceVM.errorMessage)
     }
+
+    @MainActor
+    func testLowMemoryVoiceModeUnloadsTTSDuringListeningAndSTTDuringSpeaking() async throws {
+        let harness = try SalkTestFactory.makeHarness(
+            preinstalledModels: ModelCatalog.fullPack,
+            scriptedReplyTokens: ["Local audio stays safe on eight gigabyte phones."],
+            scriptedTranscript: "Check voice memory mode.",
+            tokenDelayNanoseconds: 5_000_000
+        )
+        defer { harness.tearDown() }
+
+        await harness.appViewModel.bootstrap()
+        harness.appViewModel.preferences.lowMemoryVoiceMode = true
+        let voiceVM = harness.voiceLoopViewModel
+
+        await voiceVM.startHandsFreeLoop()
+        XCTAssertEqual(voiceVM.state, .listening)
+
+        // While listening under low-memory voice mode, STT is loaded and TTS must NOT be co-resident.
+        let sttWhileListening = await harness.runtime.loadedSTTModelID()
+        let ttsWhileListening = await harness.runtime.loadedTTSModelID()
+        XCTAssertNotNil(sttWhileListening)
+        XCTAssertNil(ttsWhileListening)
+
+        await SalkTestFactory.waitUntil(
+            timeoutSeconds: 3.0,
+            description: "audio capture RMS observed"
+        ) {
+            voiceVM.audioLevel > 0
+        }
+
+        await voiceVM.finishListeningManually()
+
+        await SalkTestFactory.waitUntil(
+            timeoutSeconds: 5.0,
+            description: "turn completes and returns to listening"
+        ) {
+            harness.chatViewModel.messages.count == 2 && voiceVM.state == .listening
+        }
+
+        // Back in listening: TTS was unloaded again before reloading STT.
+        let ttsAfterReturnToListening = await harness.runtime.loadedTTSModelID()
+        XCTAssertNil(ttsAfterReturnToListening)
+
+        await voiceVM.stopSession()
+        let sttAfterStop = await harness.runtime.loadedSTTModelID()
+        let ttsAfterStop = await harness.runtime.loadedTTSModelID()
+        XCTAssertNil(sttAfterStop)
+        XCTAssertNil(ttsAfterStop)
+    }
 }

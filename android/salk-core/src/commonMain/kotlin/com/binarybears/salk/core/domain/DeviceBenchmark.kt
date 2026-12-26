@@ -39,6 +39,12 @@ data class DeviceBenchmarkResult(
     val recommendedReasoningBudget: Int = 1024,
     val recommendedMaxResponseTokens: Int = 2048,
     val budgetCalibrationReason: String = "Balanced for smooth on-device replies",
+    /**
+     * Whether it is safe to preload TTS + STT (~450-500 MB) into the inference worker alongside
+     * the Chat LLM at app launch. Enabled only on 10 GB+ (`>= 9.5 GB`) devices so 6-8 GB phones
+     * never trigger OS `lmkd`/Jetsam kills while loading 4B chat models.
+     */
+    val recommendedPreloadVoiceOnLaunch: Boolean = true,
 ) {
     val recommendedModelName: String
         get() = ModelCatalog.model(recommendedChatModelID)?.friendlyName ?: ModelCatalog.defaultChatModel.friendlyName
@@ -51,6 +57,7 @@ data class DeviceBenchmarkResult(
 object DeviceRecommender {
     private const val RAM_16GB_FLOOR_BYTES = 14_500_000_000L
     private const val RAM_12GB_FLOOR_BYTES = 10_500_000_000L
+    private const val RAM_VOICE_PRELOAD_FLOOR_BYTES = 9_500_000_000L
     private const val RAM_8GB_FLOOR_BYTES = MemoryBudgetGuard.recommendedMinimumPhysicalRAMBytes // 7.5 GB
     private const val RAM_6GB_FLOOR_BYTES = 5_500_000_000L
     private const val FAST_COMPUTE_MAX_MS = 450L
@@ -143,6 +150,7 @@ object DeviceRecommender {
 
         val has8GBClass = safePhysicalRam >= RAM_8GB_FLOOR_BYTES
         val has6GBClass = safePhysicalRam >= RAM_6GB_FLOOR_BYTES
+        val safeVoicePreloadOnLaunch = safePhysicalRam >= RAM_VOICE_PRELOAD_FLOOR_BYTES
         val isFastCompute = safeCompute <= FAST_COMPUTE_MAX_MS && safeMemory <= FAST_MEMORY_MAX_MS
         val budgets = calibrateBudgets(
             accelerator = accelerator,
@@ -169,6 +177,7 @@ object DeviceRecommender {
                 recommendedReasoningBudget = budgets.reasoningBudget,
                 recommendedMaxResponseTokens = budgets.maxResponseTokens,
                 budgetCalibrationReason = budgets.reason,
+                recommendedPreloadVoiceOnLaunch = false,
             )
         }
 
@@ -202,6 +211,7 @@ object DeviceRecommender {
                 recommendedReasoningBudget = budgets.reasoningBudget,
                 recommendedMaxResponseTokens = budgets.maxResponseTokens,
                 budgetCalibrationReason = budgets.reason,
+                recommendedPreloadVoiceOnLaunch = safeVoicePreloadOnLaunch,
             )
         }
 
@@ -240,6 +250,7 @@ object DeviceRecommender {
             recommendedReasoningBudget = budgets.reasoningBudget,
             recommendedMaxResponseTokens = budgets.maxResponseTokens,
             budgetCalibrationReason = budgets.reason,
+            recommendedPreloadVoiceOnLaunch = safeVoicePreloadOnLaunch,
         )
     }
 }

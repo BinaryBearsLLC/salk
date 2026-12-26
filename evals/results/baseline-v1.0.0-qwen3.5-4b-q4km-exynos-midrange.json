@@ -16,7 +16,7 @@
     "ramTierGb": 8,
     "cpuCores": 8,
     "osVersionLabel": "Android 17 (API 37)",
-    "hardwareMarketingLabel": "Galaxy A55 5G · Exynos 1480 (8 GB)",
+    "hardwareMarketingLabel": "Samsung Galaxy A55 5G · Exynos 1480 (8 GB · Xclipse 530 GPU)",
     "kvCacheFormat": "TurboQuant TBQ4/PQ4 (FA)",
     "diskAssistedContextVerified": false,
     "maxVerifiedContextTokens": 8192,

@@ -76,6 +76,8 @@ public actor AudioPipelineService: AudioPipelineProtocol {
 // MARK: - Dedicated Core Audio Engine Controller
 
 private final class AudioEngineController: @unchecked Sendable {
+    private static let logger = Logger(subsystem: "com.binarybears.salk", category: "AudioPipeline")
+
     private struct MutableState: Sendable {
         var speakerMuted = false
         var pendingPlaybackBuffers = 0
@@ -93,13 +95,16 @@ private final class AudioEngineController: @unchecked Sendable {
     private var playerAttached = false
     private var connectedPlaybackSampleRate: Double?
     private var connectedPlaybackChannels: AVAudioChannelCount?
+    private var needsGraphReconnect = false
     private var isCaptureTapInstalled = false
+    private var tapGeneration: UInt64 = 0
     private var isSessionActive = false
 
     #if os(iOS)
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     #endif
+    private var configChangeObserver: NSObjectProtocol?
 
     init() {
         setupSessionObservers()
@@ -124,17 +129,26 @@ private final class AudioEngineController: @unchecked Sendable {
             throwing: Error.self
         )
 
-        // Finish any prior capture stream cleanly before acquiring engineQueue.
+        // Finish any prior capture stream and stop any lingering playback before acquiring engineQueue.
         stopCapture()
+        stopPlaybackImmediately()
 
+        var installedGeneration: UInt64 = 0
         do {
             try engineQueue.sync {
                 try configureAndActivateSessionLocked()
 
-                // Remove any previous capture tap before installing a fresh one.
+                // Remove any previous capture tap, stop playerNode cleanly, and stop engine before mutating graph.
                 if isCaptureTapInstalled {
                     engine.inputNode.removeTap(onBus: 0)
                     isCaptureTapInstalled = false
+                }
+                if playerAttached, playerNode.engine === engine {
+                    playerNode.stop()
+                    playerNode.reset()
+                }
+                if engine.isRunning {
+                    engine.stop()
                 }
 
                 stateLock.withLock { state in
@@ -164,6 +178,8 @@ private final class AudioEngineController: @unchecked Sendable {
                 }
 
                 let startUptime = ProcessInfo.processInfo.systemUptime
+                tapGeneration &+= 1
+                installedGeneration = tapGeneration
 
                 inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
                     guard let (pcmData, scaledRMS) = resampler.convertToPCM16kAndRMS(buffer) else {
@@ -190,12 +206,23 @@ private final class AudioEngineController: @unchecked Sendable {
             throw error
         }
 
+        let capturedGen = installedGeneration
         continuation.onTermination = { [weak self] _ in
             guard let self else { return }
             self.engineQueue.async {
-                if self.isCaptureTapInstalled {
+                if self.tapGeneration == capturedGen, self.isCaptureTapInstalled {
                     self.engine.inputNode.removeTap(onBus: 0)
                     self.isCaptureTapInstalled = false
+                    let hasPendingPlayback = self.stateLock.withLock { $0.pendingPlaybackBuffers > 0 }
+                    if !hasPendingPlayback {
+                        if self.playerAttached, self.playerNode.engine === self.engine {
+                            self.playerNode.stop()
+                            self.playerNode.reset()
+                        }
+                        if self.engine.isRunning {
+                            self.engine.stop()
+                        }
+                    }
                 }
             }
             self.stateLock.withLock { state in
@@ -208,9 +235,20 @@ private final class AudioEngineController: @unchecked Sendable {
 
     func stopCapture() {
         engineQueue.sync {
+            tapGeneration &+= 1
             if isCaptureTapInstalled {
                 engine.inputNode.removeTap(onBus: 0)
                 isCaptureTapInstalled = false
+            }
+            let hasPendingPlayback = stateLock.withLock { $0.pendingPlaybackBuffers > 0 }
+            if !hasPendingPlayback {
+                if playerAttached, playerNode.engine === engine {
+                    playerNode.stop()
+                    playerNode.reset()
+                }
+                if engine.isRunning {
+                    engine.stop()
+                }
             }
         }
         let active = stateLock.withLock { state -> AsyncThrowingStream<AudioCaptureChunk, Error>.Continuation? in
@@ -231,6 +269,9 @@ private final class AudioEngineController: @unchecked Sendable {
 
         try engineQueue.sync {
             try configureAndActivateSessionLocked()
+            #if os(iOS)
+            applySpeakerRouteIfNoExternalOutputLocked(AVAudioSession.sharedInstance())
+            #endif
 
             let sampleRate = Double(chunk.sampleRate)
             let channelCount = AVAudioChannelCount(max(1, chunk.channels))
@@ -252,36 +293,90 @@ private final class AudioEngineController: @unchecked Sendable {
                   let floatChannels = pcmBuffer.floatChannelData
             else { return }
 
+            // Normalize quiet TTS output (e.g. Supertonic 3 ~0.41 peak) cleanly up to ~0.90 peak
+            // with a smooth tanh soft-limiter ceiling at 0.95 so playback is loud and crisp without clipping.
+            var rawPeak: Float = 0
+            for s in chunk.samples {
+                let a = abs(s)
+                if a > rawPeak { rawPeak = a }
+            }
+            let gain: Float = rawPeak > 0.005 ? min(2.2, 0.90 / rawPeak) : 1.0
+            var normalizedPeak: Float = 0
+
+            @inline(__always)
+            func applyGainAndSoftLimit(_ sample: Float) -> Float {
+                let amplified = sample * gain
+                let mag = abs(amplified)
+                let limited: Float
+                if mag <= 0.85 {
+                    limited = amplified
+                } else {
+                    let excess = (mag - 0.85) / 0.10
+                    let shaped = 0.85 + 0.10 * Float(tanh(Double(excess)))
+                    limited = amplified >= 0 ? min(0.95, shaped) : max(-0.95, -shaped)
+                }
+                let outAbs = abs(limited)
+                if outAbs > normalizedPeak { normalizedPeak = outAbs }
+                return limited
+            }
+
             pcmBuffer.frameLength = frameCount
             if chunk.channels == 1 {
-                chunk.samples.withUnsafeBufferPointer { source in
-                    guard let base = source.baseAddress else { return }
-                    floatChannels[0].update(from: base, count: Int(frameCount))
+                let dst = floatChannels[0]
+                for frame in 0..<Int(frameCount) {
+                    dst[frame] = applyGainAndSoftLimit(chunk.samples[frame])
                 }
             } else {
                 let channels = Int(channelCount)
                 for frame in 0..<Int(frameCount) {
                     for ch in 0..<channels {
-                        floatChannels[ch][frame] = chunk.samples[frame * channels + ch]
+                        floatChannels[ch][frame] = applyGainAndSoftLimit(chunk.samples[frame * channels + ch])
                     }
                 }
             }
 
-            let isMuted = stateLock.withLock { state -> Bool in
-                if state.speakerMuted { return true }
+            // Re-verify engine state right before scheduling & calling `playerNode.play()` so
+            // `AVAudioPlayerNodeImpl::StartImpl` can never throw an Obj-C NSException if iOS
+            // stopped the engine during route/session reconfiguration.
+            if !engine.isRunning {
+                try ensureEngineRunningLocked()
+            }
+            guard playerAttached, playerNode.engine === engine, engine.isRunning else {
+                throw SalkRuntimeError.audioSessionFailed(reason: "Audio playback engine is not running.")
+            }
+
+            let (isMuted, wasIdle) = stateLock.withLock { state -> (Bool, Bool) in
+                if state.speakerMuted { return (true, false) }
+                let idle = state.pendingPlaybackBuffers == 0
                 state.pendingPlaybackBuffers += 1
-                return false
+                return (false, idle)
             }
             guard !isMuted else { return }
 
+            // Reset playerNode when starting a fresh playback turn so AVAudioPlayerNode never
+            // stays stalled after an earlier capture/engine restart cycle.
+            if wasIdle {
+                playerNode.stop()
+            }
             playerNode.volume = 1.0
             playerNode.scheduleBuffer(pcmBuffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 self?.handlePlaybackBufferCompleted()
             }
 
-            if !playerNode.isPlaying {
+            if wasIdle || !playerNode.isPlaying {
                 playerNode.play()
             }
+
+            #if os(iOS)
+            let routeOutputs = AVAudioSession.sharedInstance().currentRoute.outputs
+                .map(\.portType.rawValue)
+                .joined(separator: ",")
+            #else
+            let routeOutputs = "default"
+            #endif
+            Self.logger.info(
+                "enqueuePlayback route=\(routeOutputs, privacy: .public) rate=\(chunk.sampleRate) frames=\(frameCount) rawPeak=\(String(format: "%.3f", rawPeak), privacy: .public) gain=\(String(format: "%.2f", gain), privacy: .public) normPeak=\(String(format: "%.3f", normalizedPeak), privacy: .public) wasIdle=\(wasIdle)"
+            )
         }
     }
 
@@ -302,7 +397,7 @@ private final class AudioEngineController: @unchecked Sendable {
 
     func stopPlaybackImmediately() {
         engineQueue.sync {
-            if playerAttached {
+            if playerAttached, playerNode.engine === engine {
                 playerNode.stop()
                 playerNode.reset()
             }
@@ -313,7 +408,7 @@ private final class AudioEngineController: @unchecked Sendable {
     func setSpeakerMuted(_ muted: Bool) {
         stateLock.withLock { $0.speakerMuted = muted }
         engineQueue.sync {
-            if playerAttached {
+            if playerAttached, playerNode.engine === engine {
                 playerNode.volume = muted ? 0.0 : 1.0
                 if muted {
                     playerNode.stop()
@@ -337,6 +432,7 @@ private final class AudioEngineController: @unchecked Sendable {
             if engine.isRunning {
                 engine.stop()
             }
+            needsGraphReconnect = true
             #if os(iOS)
             if isSessionActive {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -351,15 +447,25 @@ private final class AudioEngineController: @unchecked Sendable {
     // MARK: - Private Audio Session & Engine Helpers
 
     private func handlePlaybackBufferCompleted() {
-        let waiters = stateLock.withLock { state -> [CheckedContinuation<Void, Never>] in
+        let (waiters, reachedZero) = stateLock.withLock { state -> ([CheckedContinuation<Void, Never>], Bool) in
             state.pendingPlaybackBuffers = max(0, state.pendingPlaybackBuffers - 1)
-            guard state.pendingPlaybackBuffers == 0 else { return [] }
+            guard state.pendingPlaybackBuffers == 0 else { return ([], false) }
             let pending = state.playbackWaiters
             state.playbackWaiters.removeAll()
-            return pending
+            return (pending, true)
         }
         for waiter in waiters {
             waiter.resume()
+        }
+        if reachedZero {
+            engineQueue.async { [weak self] in
+                guard let self else { return }
+                // Re-check under lock so a newly enqueued chunk is never interrupted.
+                let stillIdle = self.stateLock.withLock { $0.pendingPlaybackBuffers == 0 }
+                if stillIdle, self.playerAttached, self.playerNode.engine === self.engine, self.playerNode.isPlaying {
+                    self.playerNode.stop()
+                }
+            }
         }
     }
 
@@ -386,13 +492,16 @@ private final class AudioEngineController: @unchecked Sendable {
         #endif
 
         do {
+            // Use `.default` mode (NOT `.voiceChat`, which routes audio to the quiet earpiece
+            // receiver and applies ~15-20 dB VoIP ducking!) with `.defaultToSpeaker`, Bluetooth HFP,
+            // and Bluetooth A2DP so Salk speaks at full loudspeaker volume and respects headphones.
             try session.setCategory(
                 .playAndRecord,
-                mode: .voiceChat,
-                options: [.defaultToSpeaker, bluetoothOption]
+                mode: .default,
+                options: [.defaultToSpeaker, bluetoothOption, .allowBluetoothA2DP]
             )
-            try session.setPreferredSampleRate(16_000)
             try session.setActive(true, options: [])
+            applySpeakerRouteIfNoExternalOutputLocked(session)
             isSessionActive = true
         } catch {
             throw SalkRuntimeError.audioSessionFailed(reason: error.localizedDescription)
@@ -402,27 +511,46 @@ private final class AudioEngineController: @unchecked Sendable {
         #endif
     }
 
+    #if os(iOS)
+    private func applySpeakerRouteIfNoExternalOutputLocked(_ session: AVAudioSession) {
+        let outputs = session.currentRoute.outputs
+        let hasExternalOutput = outputs.contains { output in
+            output.portType != .builtInReceiver && output.portType != .builtInSpeaker
+        }
+        if !hasExternalOutput {
+            try? session.overrideOutputAudioPort(.speaker)
+        }
+    }
+    #endif
+
     private func ensurePlayerConnectedLocked(format: AVAudioFormat) throws {
-        if !playerAttached {
+        let formatChanged = connectedPlaybackSampleRate != format.sampleRate
+            || connectedPlaybackChannels != format.channelCount
+        let mustAttach = !playerAttached || playerNode.engine !== engine
+
+        guard mustAttach || formatChanged || needsGraphReconnect else { return }
+
+        // Never mutate the AVAudioEngine graph while running; doing so invalidates the underlying
+        // AUGraph and causes `AVAudioPlayerNode.play()` to throw an uncatchable Obj-C NSException.
+        if playerAttached, playerNode.engine === engine, playerNode.isPlaying {
+            playerNode.stop()
+        }
+        if engine.isRunning {
+            engine.stop()
+        }
+
+        if mustAttach {
             engine.attach(playerNode)
             playerAttached = true
         }
-
-        if connectedPlaybackSampleRate != format.sampleRate || connectedPlaybackChannels != format.channelCount {
-            let wasRunning = engine.isRunning
-            if playerNode.isPlaying {
-                playerNode.stop()
-            }
-            if connectedPlaybackSampleRate != nil {
-                engine.disconnectNodeOutput(playerNode)
-            }
-            engine.connect(playerNode, to: engine.mainMixerNode, format: format)
-            connectedPlaybackSampleRate = format.sampleRate
-            connectedPlaybackChannels = format.channelCount
-            if wasRunning {
-                engine.prepare()
-            }
+        if connectedPlaybackSampleRate != nil {
+            engine.disconnectNodeOutput(playerNode)
         }
+        engine.connect(playerNode, to: engine.mainMixerNode, format: format)
+        connectedPlaybackSampleRate = format.sampleRate
+        connectedPlaybackChannels = format.channelCount
+        needsGraphReconnect = false
+        engine.prepare()
     }
 
     private func ensureEngineRunningLocked() throws {
@@ -436,6 +564,19 @@ private final class AudioEngineController: @unchecked Sendable {
     }
 
     private func setupSessionObservers() {
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.engineQueue.async {
+                self.needsGraphReconnect = true
+                self.connectedPlaybackSampleRate = nil
+                self.connectedPlaybackChannels = nil
+            }
+        }
+
         #if os(iOS)
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -456,10 +597,12 @@ private final class AudioEngineController: @unchecked Sendable {
                         self.engine.pause()
                     }
                     self.isSessionActive = false
+                    self.needsGraphReconnect = true
                 }
             case .ended:
                 self.engineQueue.async {
                     self.isSessionActive = false
+                    self.needsGraphReconnect = true
                 }
             @unknown default:
                 break
@@ -485,6 +628,10 @@ private final class AudioEngineController: @unchecked Sendable {
     }
 
     private func removeSessionObservers() {
+        if let configChangeObserver {
+            NotificationCenter.default.removeObserver(configChangeObserver)
+            self.configChangeObserver = nil
+        }
         #if os(iOS)
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)

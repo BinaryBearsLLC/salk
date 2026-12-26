@@ -1,154 +1,137 @@
 # Salk
 
+[![Android CI](https://github.com/BinaryBearsLLC/salk/actions/workflows/android-ci.yml/badge.svg)](https://github.com/BinaryBearsLLC/salk/actions/workflows/android-ci.yml)
 [![iOS CI](https://github.com/BinaryBearsLLC/salk/actions/workflows/ios-ci.yml/badge.svg)](https://github.com/BinaryBearsLLC/salk/actions/workflows/ios-ci.yml)
+[![Repo Hygiene](https://github.com/BinaryBearsLLC/salk/actions/workflows/repo-hygiene.yml/badge.svg)](https://github.com/BinaryBearsLLC/salk/actions/workflows/repo-hygiene.yml)
+[![KMP Shared Core](https://img.shields.io/badge/Shared_Core-Kotlin_Multiplatform-7F52FF.svg)](android/salk-core)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**Free, Private, Offline AI for iPhone.**
+**Free, Private, 100% Offline AI for iOS and Android.**
 
-Named after **Jonas Salk**, who declined to patent the polio vaccine so humanity could own it freely: personal intelligence shouldn't be gatekept, metered, or trapped in someone else's cloud. Run it on your own silicon.
+Named after **Jonas Salk**, who declined to patent the polio vaccine so humanity could own it freely: personal intelligence should never be metered, tracked, or trapped in someone else's cloud. Salk runs local chat LLMs, speech-to-text, text-to-speech, offline PDF/Markdown RAG knowledge packs (`.salkpack`), and personal memory directly on your phone's silicon — with zero accounts, zero telemetry, and full airplane-mode operation.
 
 ---
 
-## Core Guarantees
+## Why Salk
 
-- **100% On-Device Inference** — Chat, speech-to-text, and text-to-speech execute completely locally inside Tether's Apache-2.0 [`qvac-sdk-swift`](https://github.com/tetherto/qvac-sdk-swift) (`0.28.0`) runtime via Apple Metal and Core ML / Apple Neural Engine.
-- **Zero Cloud, Zero Telemetry, Zero iCloud Sync** — No cloud inference APIs, no third-party analytics or crash SDKs, no Apple Intelligence / `FoundationModels` dependencies, and explicit local-only SwiftData persistence (`cloudKitDatabase: .none`).
-- **True Airplane Mode Operation** — Once models are downloaded and SHA-256 verified, Salk cold-starts, chats, dictates, and speaks with zero network access.
-- **Modern iPhone Experience (iOS 18.0 – 27+)** — Built with Swift 6 strict concurrency, SwiftUI, and progressive enhancement targeting iPhone 16 / 17+ hardware (8 GB+ RAM) with adaptive iOS 26/27+ Liquid Glass surfaces and crisp iOS 18+ material fallbacks.
+- **100% On-Device Inference** — Local LLMs (`Qwen 3.5` `0.8B` / `2B` / `4B` + experimental custom GGUF), `Parakeet` speech-to-text, and `Supertonic 3` text-to-speech via Tether's Apache-2.0 QVAC SDK (`0.28.0`) on Apple Metal / Core ML ANE, Android GPU / CPU, and Qualcomm Hexagon NPU (GenieX).
+- **Zero Cloud & Zero Tracking** — No cloud inference APIs, no analytics or crash SDKs, no Apple Intelligence / `FoundationModels`, no iCloud/Google cloud backup of chats (`cloudKitDatabase: .none`, `allowBackup="false"`). Optional DuckDuckGo web search is strictly opt-in.
+- **Offline Knowledge Packs (`.salkpack`) & Memory** — Import PDFs, Markdown, or text files locally into an on-device SQLite FTS5 index, share portable `.salkpack` bundles offline, and keep editable personal memory strictly on-device.
+- **Smart Hardware Auto-Calibration** — Onboarding **Phone Check** benchmarks RAM, storage, and accelerator class via shared KMP logic to tune chat model selection, KV-cache compression, reasoning/response token budgets, and 8 GB anti-crash voice preload defaults.
+
+---
+
+## Real 4-Device Benchmarks (`Salk Eval Suite v1.0.0`)
+
+Measured live on physical hardware with **`Qwen 3.5 4B (Q4_K_M)`** across our deterministic 28-case offline suite (`schemaVersion = "1.2"` thermal & speed telemetry). Browse the interactive multi-device SVG showcase in [`evals/website/index.html`](evals/website/index.html) or inspect raw baselines in [`evals/results/`](evals/results).
+
+| Physical Device & Active Engine | Eval Score | Cool → Sustained (`4B`) | Retention | Prefill / TTFT | Cold `0.8B / 2B / 4B` | TTS / STT (`RT`) | Auto Budgets |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Samsung Galaxy S25 Ultra** · Snapdragon 8 Elite *(12 GB · **Hexagon NPU**\*)* | **89.3%** *(25/28)* | **19.0 → 14.2 tok/s** | 74.7% *(45.6 °C)* | **666.4 tok/s** / **301 ms** | `86.0 / 42.0 / 19.9` | `8.5×` / `9.2×` | `1536 / 2560` |
+| **iPhone 17** · Apple A19 *(8 GB · Metal GPU + ANE)* | **89.3%** *(25/28)* | **19.3 → 12.2 tok/s** | 63.2% *(SERIOUS)* | `194.4 tok/s` / `981 ms` | **`93.3 / 42.4 / 18.8`** | **`26.5×` / `24.6×`** | `1024 / 2048` |
+| **iPhone 15 Pro Max** · Apple A17 Pro *(8 GB · Metal GPU + ANE)* | **92.9%** *(26/28)* | `10.6 → 7.7 tok/s` | 72.6% *(SERIOUS)* | `58.4 tok/s` / `3,316 ms` | `66.8 / 31.3 / 14.9` | `16.4×` / `17.0×` | `1024 / 2048` |
+| **Samsung Galaxy A55 5G** · Exynos 1480 *(8 GB · Xclipse 530 GPU)* | **78.6%** *(22/28)* | `3.9 → 4.1 tok/s` | **105.1%** *(37.4 °C)* | `11.5 tok/s` / `20.2 s` | `16.1 / 8.7 / 4.1` | `1.4×` / `4-thr CPU` | `1024 / 2048` |
+
+<sub>*Note: Samsung Galaxy S25 Ultra was benchmarked on its dedicated Qualcomm **Hexagon NPU** (GenieX); a dedicated Snapdragon Adreno GPU comparison run is planned in a future pass. Both 8 GB iPhones also verified **16K Extended SSD** (`Q4_0 Metal FA`) at `19.4 tok/s` (iPhone 17) and `14.8 tok/s` (iPhone 15 Pro Max) with zero Jetsam crashes; Galaxy A55 5G verified `TurboQuant TBQ4/PQ4 (FA)` at 8K with zero thermal throttling across 32 minutes.*</sub>
 
 ---
 
 ## Curated Local Model Stack
 
-All models are downloaded directly on-device with live progress, pause/resume support, free-space guards, and automatic SHA-256 verification.
+All built-in models download directly on-device with pause/resume, free-space guards, and automatic SHA-256 verification.
 
-| Role | Model | Quantization | On-Disk Size | Accelerator / Engine |
-| :--- | :--- | :---: | :---: | :--- |
-| **Chat LLM (Default)** | **Qwen3.5-4B** | `Q4_K_M` GGUF | ~2.74 GB | Metal (`llamacpp-completion`, 3:1 hybrid DeltaNet + Attention) |
-| **Chat LLM (Light)** | **Qwen3.5-2B** | `Q4_K_M` GGUF | ~1.28 GB | Metal (`llamacpp-completion`, ideal for tighter RAM budgets) |
-| **Chat LLM (Ultra-Light)** | **Qwen3.5-0.8B** | `Q4_K_M` GGUF | ~533 MB | Metal (`llamacpp-completion`, minimal memory footprint) |
-| **Speech-to-Text (Default)** | **TranscribePsy-250M-EU** | `Q8_0` + Core ML | ~307 MB | Core ML ANE + Metal (`parakeet-transcription`, iOS 18+) |
-| **Speech-to-Text (Optional)** | **TranscribePsy2-250M** | `Q8_0` GGUF | ~305 MB | Metal (`parakeet-transcription`, 2nd-gen lower English WER) |
-| **Text-to-Speech (Default)** | **Supertonic 3** | `Q8_0` GGUF | ~127 MB | Local `tts-ggml` (sentence streaming, built-in English voices) |
-| **Text-to-Speech (Light)** | **Supertonic 3** | `Q4_0` GGUF | ~85 MB | Local `tts-ggml` (compact storage footprint) |
+| Role | Default Model | Additional Built-In Options | Engine / Runtime |
+| :--- | :--- | :--- | :--- |
+| **Chat LLM** | **Qwen 3.5 4B** (`Q4_K_M`, ~2.7 GB) | `Qwen 3.5 2B` (~1.3 GB), `Qwen 3.5 0.8B` (~533 MB), Custom GGUF *(Experimental)* | QVAC `0.28.0` (`Metal` / `OpenCL` / `Vulkan` / `CPU`) + Hexagon NPU (`GenieX`) |
+| **Speech-to-Text** | **TranscribePsy-250M-EU** (`Parakeet`, ~307 MB) | `TranscribePsy2-250M` (`Q8_0`, ~305 MB) | Core ML ANE + Metal (iOS) / QVAC GGML (Android) |
+| **Text-to-Speech** | **Supertonic 3** (`Q8_0`, ~127 MB, 10 voices) | `Supertonic 3 Q4_0` (~85 MB) | Local `tts-ggml` (`steps=6`, streaming sentences) |
 
 ---
 
-## Architecture
+## Architecture (KMP Shared Core + Native UI)
 
-Salk separates pure domain logic from the native QVAC runtime and SwiftUI presentation layer:
+Salk uses **Kotlin Multiplatform (Structure A)** to share pure domain logic across iOS and Android while keeping 100% native UI and hardware runtimes on each platform:
 
 ```text
 salk/
-├── project.yml                         # XcodeGen specification (Salk app + SalkTests)
-├── .github/workflows/ios-ci.yml        # macOS CI: privacy gate, SalkCore tests, simulator build & tests
-├── Packages/SalkCore/                  # Pure Foundation Swift 6 package (fast unit-tested core)
-│   ├── Sources/SalkCore/
-│   │   ├── Catalog/                    # Pinned QVAC 0.28.0 model definitions & SHA-256 checksums
-│   │   ├── Domain/                     # Sendable chat, preference, memory & diagnostics models
-│   │   ├── Memory/                     # KVCachePolicy (TurboQuant -> Metal Q8/Q4) & MemoryBudgetGuard
-│   │   ├── Downloads/                  # DownloadStateMachine, ETA & verification helpers
-│   │   ├── Markdown/                   # Zero-dep incremental StreamingMarkdownParser
-│   │   ├── Voice/                      # VoiceLoopStateMachine & streaming SentenceChunker
-│   │   └── Protocols/                  # Runtime protocols + deterministic MockSalkRuntime
-│   └── Tests/SalkCoreTests/            # Fast deterministic SwiftPM unit tests
-├── App/
-│   ├── SalkApp.swift                   # Entry point, local SwiftData container, scenePhase pause/resume
-│   ├── Info.plist                      # Microphone usage description, strict ATS defaults
-│   ├── Salk.entitlements               # com.apple.developer.kernel.increased-memory-limit
-│   ├── PrivacyInfo.xcprivacy           # Zero tracking, zero collected data, required-reason APIs
-│   ├── Persistence/                    # SwiftData ConversationEntity & ChatMessageEntity (cloudKitDatabase: .none)
-│   ├── Runtime/                        # QvacRuntimeActor (.allInOne), LLM/STT/TTS/ModelStore & AudioPipelineService
-│   ├── ViewModels/                     # @MainActor @Observable App, Chat, ModelManager & VoiceLoop ViewModels
-│   └── Views/                          # Adaptive iOS 18–27+ SwiftUI interface (Chat, Voice Loop, Models, Settings)
-└── Tests/SalkTests/                    # iOS Simulator integration tests (SwiftData + ViewModels + MockSalkRuntime)
+├── android/
+│   ├── salk-core/              # KMP shared core (models, prompts, chunker, .salkpack, Phone Check, Eval Suite)
+│   └── app/                    # Native Jetpack Compose Android app + QVAC 0.28.0 + GenieX Hexagon NPU
+├── scripts/build-ios-shared.sh # Builds ios-shared/SalkShared.xcframework (arm64 + simulator arm64)
+├── Packages/SalkCore/          # Pure Swift 6 domain, KV-cache policy, memory guard & deterministic mocks
+├── App/                        # Native SwiftUI iOS app (iOS 18–27+), SwiftData local store, PDFKit, QVAC 0.28.0
+├── Tests/SalkTests/            # iOS Simulator & opt-in live-device integration tests
+├── evals/                      # Salk Eval Suite v1.0.0 runners, v1.2 baselines & SVG comparison site generator
+└── docs/                       # Parity tracker, eval methodology, device matrix, roadmap & store release guide
 ```
-
-### Memory & Context Engineering (iPhone 16+ / 8 GB RAM)
-
-- **Resilient KV-Cache Compression**: `KVCachePolicy` defaults to `.auto`, attempting TurboQuant (`tbq4_0` / `pq4_0` + Flash Attention) when supported and seamlessly falling back to Metal-accelerated `q8_0` / `q4_0` + Flash Attention with zero crashes.
-- **Disk-Backed Hybrid Checkpoints**: Qwen3.5's 3:1 Gated DeltaNet architecture is configured with disk-backed checkpoints (`cacheCheckpointStorage: .disk`, `cacheRamMib: 0`) so 8K–16K contexts remain comfortable on 8 GB iPhones.
-- **Live Context Budget & Trimming**: Preflight token accounting (`calcTokens`) surfaces live context usage in the composer, warns at 80%, and safely trims oldest turns before hitting context overflow.
-- **Multi-Stage Memory Pressure Recovery**: Listens to iOS memory warnings and kernel pressure sources to progressively unload idle STT/TTS engines, clear auto KV caches, and gracefully release LLM weights instead of crashing under Jetsam.
-- **App Lifecycle Hygiene**: Moving to background cancels in-flight generation/voice turns, deactivates `AVAudioSession`, and calls `client.system.pause()`; returning to foreground calls `client.system.resume()`.
 
 ---
 
-## Requirements & Building Locally
+## Quick Start
 
-### Hardware & Toolchain
+### 1. KMP Shared Core & Android
 
-- **Device**: iPhone 16, iPhone 16 Pro, iPhone 17, or newer (8 GB+ RAM strongly recommended; 6 GB devices receive a warning recommending `Qwen3.5-2B`)
-- **iOS**: iOS 18.0+ (optimized with progressive enhancements for iOS 26/27+)
-- **macOS & Xcode**: Xcode 16.3+ (Swift 6.1+ toolchain required by `qvac-sdk-swift@0.28.0`)
-- **XcodeGen**: `brew install xcodegen`
-
-### Generate & Open the Xcode Project
-
-`Salk.xcodeproj` is generated deterministically from [`project.yml`](project.yml) and intentionally gitignored:
+Requires **JDK 17+** and **Android SDK (API 35+)** (see [`android/README.md`](android/README.md) for details):
 
 ```bash
-brew install xcodegen
-xcodegen generate
-open Salk.xcodeproj
+cd android
+
+# Run KMP shared unit tests (JVM + iOS Simulator) and Android unit tests
+./gradlew :salk-core:jvmTest :app:testDebugUnitTest
+
+# Build the universal Android APK (auto-detects Hexagon NPU on Snapdragon, GPU/CPU elsewhere)
+./gradlew :app:assembleDebug
 ```
 
-### Command-Line Build & Tests
+### 2. iOS (iOS 18.0+ / Xcode 16.3+)
+
+Requires **macOS**, **Xcode 16.3+ (Swift 6.1+)**, and **XcodeGen** (`brew install xcodegen`):
 
 ```bash
-# 1. Run pure Swift core unit tests (fast, zero model weights required)
+# Build the shared KMP XCFramework (optional if already built locally)
+./scripts/build-ios-shared.sh
+
+# Generate Salk.xcodeproj (gitignored) and run pure Swift unit tests
+xcodegen generate
 swift test --package-path Packages/SalkCore
 
-# 2. Build the iOS app for Simulator (no signing required)
-xcodebuild build \
-  -project Salk.xcodeproj \
-  -scheme Salk \
-  -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath .derivedData \
-  CODE_SIGNING_ALLOWED=NO
-
-# 3. Run app-level unit tests on an iPhone Simulator
+# Build and test on iOS Simulator (no code signing required)
 xcodebuild test \
   -project Salk.xcodeproj \
   -scheme Salk \
-  -destination 'platform=iOS Simulator,name=iPhone 16 Pro' \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
   -derivedDataPath .derivedData \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-### Installing on a Physical iPhone (`increased-memory-limit` Entitlement)
+For physical iPhone installs with `com.apple.developer.kernel.increased-memory-limit`, open `Salk.xcodeproj` in Xcode, select your Team and unique Bundle Identifier under **Signing & Capabilities**, or follow [`docs/STORE_RELEASE_GUIDE.md`](docs/STORE_RELEASE_GUIDE.md).
 
-Salk ships with [`App/Salk.entitlements`](App/Salk.entitlements) declaring:
+### 3. On-Device Eval Suite & Comparison Site
 
-```xml
-<key>com.apple.developer.kernel.increased-memory-limit</key>
-<true/>
+```bash
+# Run the 28-case Salk Eval Suite v1.0.0 on a connected Android device
+./evals/run-android-eval.sh --engine auto
+
+# Regenerate the self-contained multi-device SVG comparison site
+python3 evals/build-comparison-site.py
 ```
 
-This entitlement unlocks higher Jetsam headroom (~5.5–6.0 GB on 8 GB iPhones) so `Qwen3.5-4B` can run smoothly alongside on-demand `TranscribePsy-250M-EU` STT and `Supertonic 3` TTS.
-
-To install on a physical device:
-1. Open `Salk.xcodeproj` in Xcode and select the **Salk** target → **Signing & Capabilities**.
-2. Set your own Apple Developer **Team** and unique **Bundle Identifier** (default: `com.binarybears.salk`).
-3. Ensure the **Increased Memory Limit** capability is enabled on your App ID / provisioning profile (note: free personal Apple IDs may require removing this entitlement from `App/Salk.entitlements` and using `Qwen3.5-2B` or `Qwen3.5-0.8B` if Xcode reports a provisioning error).
-
 ---
 
-## Continuous Integration
+## Documentation Index
 
-Every push to `main`, pull request, and manual `workflow_dispatch` runs [`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) on `macos-26-intel` by default (configurable to `macos-15-intel` or `macos-latest` via `workflow_dispatch`):
-
-1. **Xcode Toolchain Selection** — Selects Xcode 16.3+ (or newest installed Xcode) and logs SDK/simulator diagnostics.
-2. **Static Privacy & Zero-Cloud Guardrail** — Fails the build if any Apple Intelligence / `FoundationModels`, analytics/tracking SDKs, or non-`.none` CloudKit APIs appear in `App/`, `Packages/`, or `project.yml`, and verifies [`App/PrivacyInfo.xcprivacy`](App/PrivacyInfo.xcprivacy) and [`App/Salk.entitlements`](App/Salk.entitlements).
-3. **Core Unit Tests** — Runs `swift test --package-path Packages/SalkCore`.
-4. **XcodeGen & Simulator Build** — Generates `Salk.xcodeproj` and builds `Salk` against `tetherto/qvac-sdk-swift@0.28.0` (`QvacSDK`, `QvacBareKit`, `QvacWorkerAll`).
-5. **Simulator Test Suite** — Dynamically picks the newest available iPhone 16 / 17 / Pro simulator and runs `SalkTests` using `MockSalkRuntime` and local SwiftData stores.
-
----
-
-## Cross-Platform Parity & Roadmap (iOS & Android)
-
-Salk is built for both iOS (root directory) and Android ([`android/`](android/README.md)). We maintain a living feature-parity and manual alignment tracker in [`docs/PLATFORM_PARITY.md`](docs/PLATFORM_PARITY.md) so capabilities added on one platform stay cleanly tracked and aligned on the other, track upcoming hardware, QVAC SDK, and evaluation improvements in [`docs/FUTURE_IMPROVEMENTS.md`](docs/FUTURE_IMPROVEMENTS.md), and publish our deterministic on-device benchmark methodology in [`docs/EVAL_SUITE.md`](docs/EVAL_SUITE.md).
+| Document | Purpose |
+| :--- | :--- |
+| [`docs/PLATFORM_PARITY.md`](docs/PLATFORM_PARITY.md) | Live feature-parity matrix across iOS, Android, and KMP shared core |
+| [`docs/EVAL_SUITE.md`](docs/EVAL_SUITE.md) | Salk Eval Suite v1.0.0 methodology, 28 cases, v1.2 thermal schema & scoring rules |
+| [`docs/DEVICE_TEST_MATRIX.md`](docs/DEVICE_TEST_MATRIX.md) | Verified physical devices, memory tiers, KV-cache & audio test records |
+| [`docs/FUTURE_IMPROVEMENTS.md`](docs/FUTURE_IMPROVEMENTS.md) | Roadmap for upcoming QVAC SDK, NPU/GPU, RAG, and model improvements |
+| [`docs/STORE_RELEASE_GUIDE.md`](docs/STORE_RELEASE_GUIDE.md) | End-to-end App Store, TestFlight, and Google Play release checklist |
+| [`android/README.md`](android/README.md) | Android build setup, NPU auto-detection, and ADB helper commands |
+| [`evals/README.md`](evals/README.md) | How to run benchmarks and submit community `v1.2` device baselines |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Development workflow, coding standards, testing & PR checklist |
+| [`SECURITY.md`](SECURITY.md) | Threat model, zero-cloud privacy invariants & vulnerability reporting |
+| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Community guidelines and standards |
 
 ---
 

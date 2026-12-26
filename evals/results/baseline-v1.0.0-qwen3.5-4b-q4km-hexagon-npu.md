@@ -14,6 +14,7 @@
 | Active Backend | Hexagon NPU (HTP) |
 | Model | Qwen 3.5 4B (`QWEN3_5_4B_MULTIMODAL_Q4_K_M`, `q4_k_m`) |
 | Context Window | 8192 tokens |
+| Device Class | Samsung Galaxy S25 Ultra · Snapdragon 8 Elite (12 GB · Hexagon NPU) |
 | Hardware Tier | 12 GB RAM · 8 CPU cores |
 | Active KV Cache | NPU Q4_K_M (GenieX) |
 | Extended SSD Context | Not enabled |

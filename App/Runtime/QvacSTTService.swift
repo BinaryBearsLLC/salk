@@ -1,6 +1,7 @@
 import Foundation
 import QvacSDK
 import SalkCore
+import os
 
 /// On-device Speech-to-Text service backed by QVAC `parakeet-transcription`.
 ///
@@ -48,8 +49,13 @@ public actor QvacSTTService: STTRuntimeProtocol {
         }
 
         let client = try await runtimeActor.ensureClient()
+        // Run Parakeet GGML ops on CPU/AMX (`useGpu: false`) with bounded threads so STT never
+        // competes with the active Chat LLM's Metal residency set or triggers `MTLCompilerService`
+        // XPC Jetsam kills on 8 GB iPhones (Core ML ANE encoder sidecar still runs when available).
+        let sttThreads = min(4, max(2, ProcessInfo.processInfo.processorCount / 2))
         let config = LoadModelSrcRequestParakeetTranscriptionModelConfig(
-            useGpu: true,
+            threads: sttThreads,
+            useGpu: false,
             sampleRate: 16_000,
             channels: 1,
             streaming: true,
@@ -188,6 +194,10 @@ public actor QvacSTTService: STTRuntimeProtocol {
             language: language,
             onDiagnostics: { [weak self] encoder, decoder in
                 await self?.recordCoreMLDiagnostics(encoder: encoder, decoder: decoder)
+            },
+            fallbackTranscribe: { [weak self] pcm, lang in
+                guard let self else { return "" }
+                return (try? await self.transcribe(pcm16kMonoInt16: pcm, language: lang).text) ?? ""
             }
         )
     }
@@ -281,15 +291,19 @@ public actor QvacSTTService: STTRuntimeProtocol {
 private final class QvacSTTStreamingSession: STTStreamingSessionProtocol, Sendable {
     let events: AsyncThrowingStream<STTStreamEvent, Error>
 
+    private static let maxFallbackPcmBytes = 1_048_576 // ~32 s at 16 kHz mono Int16
+
     private let session: QvacStreamSession<QvacTranscriptionEvent, TranscribeResponseStats>
     private let runtimeActor: QvacRuntimeActor
+    private let capturedPCM = OSAllocatedUnfairLock(initialState: Data())
     private let pumpTask: Task<Void, Never>
 
     init(
         session: QvacStreamSession<QvacTranscriptionEvent, TranscribeResponseStats>,
         runtimeActor: QvacRuntimeActor,
         language: String,
-        onDiagnostics: @escaping @Sendable (Bool?, Bool?) async -> Void
+        onDiagnostics: @escaping @Sendable (Bool?, Bool?) async -> Void,
+        fallbackTranscribe: @escaping @Sendable (Data, String) async -> String
     ) {
         self.session = session
         self.runtimeActor = runtimeActor
@@ -300,9 +314,12 @@ private final class QvacSTTStreamingSession: STTStreamingSessionProtocol, Sendab
         )
         self.events = stream
 
+        let pcmStore = self.capturedPCM
         let startTime = Date()
         let pump = Task {
             var accumulatedText = ""
+            var lastSegmentId: Double?
+            var lastSegmentEndMs: Double = -1
             var isSpeaking = false
 
             do {
@@ -343,11 +360,27 @@ private final class QvacSTTStreamingSession: STTStreamingSessionProtocol, Sendab
                     case .segment(let segment):
                         let raw = segment.text
                         guard !raw.isEmpty else { continue }
-                        if segment.append, !accumulatedText.isEmpty {
+                        if accumulatedText.isEmpty {
+                            guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                            accumulatedText = raw
+                        } else if segment.append {
                             accumulatedText += raw
                         } else if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            accumulatedText = raw
+                            if let prevId = lastSegmentId,
+                               segment.id != prevId,
+                               segment.startMs >= lastSegmentEndMs,
+                               lastSegmentEndMs > 0
+                            {
+                                if !accumulatedText.hasSuffix(" ") && !raw.hasPrefix(" ") {
+                                    accumulatedText += " "
+                                }
+                                accumulatedText += raw
+                            } else {
+                                accumulatedText = raw
+                            }
                         }
+                        lastSegmentId = segment.id
+                        lastSegmentEndMs = max(lastSegmentEndMs, segment.endMs)
                         let cleaned = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !cleaned.isEmpty {
                             continuation.yield(.partial(cleaned))
@@ -360,6 +393,18 @@ private final class QvacSTTStreamingSession: STTStreamingSessionProtocol, Sendab
                 let decoderCoreML = QvacSTTService.flagFromStats(stats?.decoderUsedCoreml)
                 await onDiagnostics(encoderCoreML, decoderCoreML)
 
+                var finalText = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if finalText.isEmpty {
+                    let buffered = pcmStore.withLock { $0 }
+                    if buffered.count >= 6_400 { // >= 0.2s of audio
+                        let recovered = await fallbackTranscribe(buffered, language)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !recovered.isEmpty {
+                            finalText = recovered
+                        }
+                    }
+                }
+
                 let durationMs = stats?.totalWallMs
                     ?? (stats?.totalTime.map { $0 * 1000.0 })
                     ?? (Date().timeIntervalSince(startTime) * 1000.0)
@@ -367,7 +412,7 @@ private final class QvacSTTStreamingSession: STTStreamingSessionProtocol, Sendab
                 continuation.yield(
                     .final(
                         STTTranscriptionResult(
-                            text: accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines),
+                            text: finalText,
                             language: language,
                             durationMs: durationMs,
                             encoderUsedCoreML: encoderCoreML ?? false,
@@ -397,6 +442,12 @@ private final class QvacSTTStreamingSession: STTStreamingSessionProtocol, Sendab
 
     func sendAudioChunk(_ pcm16kMonoInt16: Data) async throws {
         guard !pcm16kMonoInt16.isEmpty else { return }
+        capturedPCM.withLock { buf in
+            let remaining = Self.maxFallbackPcmBytes - buf.count
+            if remaining > 0 {
+                buf.append(pcm16kMonoInt16.prefix(remaining))
+            }
+        }
         do {
             try session.write(pcm16kMonoInt16)
         } catch {

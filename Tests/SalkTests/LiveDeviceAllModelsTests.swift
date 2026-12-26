@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import PDFKit
 import SalkCore
@@ -863,5 +864,182 @@ final class LiveDeviceAllModelsTests: XCTestCase {
         print("[LIVE-IOS-KV] Recovered cleanly from Extended SSD 16K -> Standard 8K (0 OOM)!")
 
         await runtime.shutdown()
+    }
+
+    // MARK: - 7. Live Physical-iPhone Voice Loop + Read Aloud + Voice Preview (Exact Crash-Regression Test!)
+
+    func test07_LiveVoiceLoopReadAloudAndVoicePreviewAcoustic() async throws {
+        try requireLiveDeviceMode()
+
+        func availMB(_ label: String) {
+            #if os(iOS) && !targetEnvironment(simulator)
+            let mb = Double(os_proc_available_memory()) / 1_048_576.0
+            print(String(format: "[LIVE-IOS-MEM] %@: available=%.0f MB", label, mb))
+            #endif
+        }
+
+        availMB("start")
+        let runtime = SalkRuntimeContainer(startMemoryMonitoring: false)
+        defer {
+            Task { await runtime.shutdown() }
+        }
+        try await runtime.startIfNeeded()
+        try await ensureDownloaded(ModelCatalog.qwen35_4B, runtime: runtime)
+        try await ensureDownloaded(ModelCatalog.transcribePsyEU, runtime: runtime)
+        try await ensureDownloaded(ModelCatalog.supertonic3Q8, runtime: runtime)
+
+        // 1. Voice Preview (2 voices, 2 speeds) played LIVE through AudioPipelineService (AVAudioPlayerNode)
+        print("[LIVE-IOS-VOICE] 1/4 Testing Voice Preview (F1 Normal + M1 Brisk) through real AVAudioEngine...")
+        let f1Start = Date()
+        let previewF1 = try await runtime.ttsService.synthesize(text: "Voice preview ready.", voice: .f1, speed: VoicePacePreset.normal.speedMultiplier)
+        let f1Ms = Int(Date().timeIntervalSince(f1Start) * 1000.0)
+        XCTAssertFalse(previewF1.samples.isEmpty)
+        try await runtime.audioPipeline.enqueuePlayback(previewF1)
+        let activeOutputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: ",")
+        print("[LIVE-IOS-VOICE] Active audio route outputs: [\(activeOutputs)]")
+        await runtime.audioPipeline.waitForPlaybackCompletion()
+
+        let m1Start = Date()
+        let previewM1 = try await runtime.ttsService.synthesize(text: "Switching to a faster voice.", voice: .m1, speed: VoicePacePreset.brisk.speedMultiplier)
+        let m1Ms = Int(Date().timeIntervalSince(m1Start) * 1000.0)
+        XCTAssertFalse(previewM1.samples.isEmpty)
+        try await runtime.audioPipeline.enqueuePlayback(previewM1)
+        await runtime.audioPipeline.waitForPlaybackCompletion()
+        print("[LIVE-IOS-VOICE] Voice Preview playback PASSED (0 crash, rate=\(previewF1.sampleRate)Hz, F1=\(f1Ms)ms, M1=\(m1Ms)ms)!")
+        availMB("after-voice-preview")
+
+        // 2. Read Aloud + immediate barge-in stopPlaybackImmediately() + follow-up playback
+        print("[LIVE-IOS-VOICE] 2/4 Testing Read Aloud + barge-in interrupt + recovery...")
+        let readChunk = try await runtime.ttsService.synthesize(text: "This is a live Read Aloud test on iPhone to confirm clean speaker playback and instant interruption.", voice: .f1, speed: 1.0)
+        try await runtime.audioPipeline.enqueuePlayback(readChunk)
+        try await Task.sleep(for: .milliseconds(350))
+        await runtime.audioPipeline.stopPlaybackImmediately()
+        try await runtime.audioPipeline.enqueuePlayback(previewF1)
+        await runtime.audioPipeline.waitForPlaybackCompletion()
+        await runtime.audioPipeline.deactivateSession()
+        print("[LIVE-IOS-VOICE] Read Aloud + barge-in PASSED!")
+        availMB("after-read-aloud")
+
+        // 3. EXACT REPRO OF VOICE LOOP CRASH: 2 full back-to-back cycles of
+        //    startCapture() -> real AVAudioEngine mic tap -> stopCapture() -> Parakeet streaming STT ->
+        //    8 GB low-memory unload STT -> Qwen3.5-4B -> Supertonic 3 startStreamingSession() ->
+        //    AudioPipelineService.enqueuePlayback() (LIVE out loud!) -> waitForPlaybackCompletion() ->
+        //    unload TTS -> Turn 2 capture + playback!
+        print("[LIVE-IOS-VOICE] 3/4 Testing full 2-turn Voice Loop with REAL AudioPipelineService + QvacSTT + Qwen3.5-4B + QvacTTS streaming...")
+        await runtime.ttsService.unloadTTSModel()
+        _ = try await runtime.llmService.loadChatModel(ModelCatalog.qwen35_4B, contextSize: 4096, kvPolicy: .default)
+        availMB("after-llm-load")
+
+        for turn in 1...2 {
+            // Unload TTS before loading STT (exact 8 GB Jetsam guard!)
+            await runtime.ttsService.unloadTTSModel()
+            try await runtime.sttService.loadSTTModel(ModelCatalog.transcribePsyEU)
+            availMB("turn-\(turn)-after-stt-load")
+
+            let sttSession = try await runtime.sttService.startStreamingSession(
+                language: "en",
+                endOfTurnSilenceMs: VoicePauseTolerance.balanced.silenceMs
+            )
+
+            // Capture real live microphone audio via AudioPipelineService (installTap + engine.start!)
+            let micStream = try await runtime.audioPipeline.startCapture()
+            var capturedChunks = 0
+            var capturedBytes = 0
+            var maxRMS: Float = 0
+            let captureDeadline = Date().addingTimeInterval(2.5)
+            for try await chunk in micStream {
+                capturedChunks += 1
+                capturedBytes += chunk.pcm16kMonoInt16.count
+                maxRMS = max(maxRMS, chunk.rmsLevel)
+                try await sttSession.sendAudioChunk(chunk.pcm16kMonoInt16)
+                if Date() >= captureDeadline {
+                    break
+                }
+            }
+            await runtime.audioPipeline.stopCapture()
+            try await sttSession.finishAudio()
+            var sttFinalText = ""
+            var sttCoreML = false
+            for try await ev in sttSession.events {
+                if case .final(let res) = ev {
+                    sttFinalText = res.text
+                    sttCoreML = res.encoderUsedCoreML
+                }
+            }
+            print(String(format: "[LIVE-IOS-VOICE] Turn %d Mic Capture + Parakeet Stream: chunks=%d bytes=%d maxRMS=%.3f coreML=%@ transcript=\"%@\"",
+                         turn, capturedChunks, capturedBytes, maxRMS, sttCoreML ? "true" : "false", sttFinalText))
+            XCTAssertGreaterThan(capturedChunks, 5, "Real microphone capture should yield audio chunks")
+            XCTAssertGreaterThan(capturedBytes, 16_000, "Real microphone capture should yield >= 0.5s of 16 kHz PCM")
+
+            // Unload Parakeet STT BEFORE loading Supertonic 3 TTS (exact 8 GB Jetsam guard!)
+            await runtime.sttService.unloadSTTModel()
+            availMB("turn-\(turn)-after-stt-unload")
+
+            // Run real Qwen3.5-4B reply + stream sentences into real QvacTTSService.startStreamingSession + AudioPipelineService.enqueuePlayback!
+            let userPrompt = !sttFinalText.isEmpty ? sttFinalText : (turn == 1 ? "Say hello in one very short sentence." : "Name one ocean in one very short sentence.")
+            let ttsSession = try await runtime.ttsService.startStreamingSession(
+                voice: .f1,
+                speed: VoicePacePreset.normal.speedMultiplier,
+                accumulateSentences: true
+            )
+            availMB("turn-\(turn)-after-tts-load")
+
+            let playbackTask = Task { () throws -> (chunks: Int, samples: Int, sampleRate: Int) in
+                var chunks = 0
+                var totalSamples = 0
+                var rate = 0
+                for try await audioChunk in ttsSession.audioChunks {
+                    guard !audioChunk.samples.isEmpty else { continue }
+                    chunks += 1
+                    totalSamples += audioChunk.samples.count
+                    rate = audioChunk.sampleRate
+                    print("[LIVE-IOS-VOICE] Turn \(turn) enqueuing TTS chunk #\(chunks) (\(audioChunk.samples.count) samples @ \(rate)Hz)...")
+                    try await runtime.audioPipeline.enqueuePlayback(audioChunk)
+                }
+                print("[LIVE-IOS-VOICE] Turn \(turn) TTS audioChunks finished (\(chunks) chunks); waiting for playback completion...")
+                await runtime.audioPipeline.waitForPlaybackCompletion()
+                print("[LIVE-IOS-VOICE] Turn \(turn) waitForPlaybackCompletion returned!")
+                return (chunks, totalSamples, rate)
+            }
+
+            let convID = UUID()
+            print("[LIVE-IOS-VOICE] Turn \(turn) starting LLM streamCompletion for prompt=\"\(userPrompt)\"...")
+            let llmStream = await runtime.llmService.streamCompletion(
+                LLMGenerationRequest(
+                    conversationID: convID,
+                    modelID: ModelCatalog.qwen35_4B.id,
+                    messages: [ChatTurn(role: .user, content: userPrompt, isVoiceOrigin: true)],
+                    systemPrompt: AppPreferences.defaultVoiceSystemPrompt,
+                    maxTokens: 48,
+                    temperature: 0.2,
+                    topP: 0.9,
+                    captureThinking: false,
+                    contextSize: 4096
+                )
+            )
+            var replyText = ""
+            for try await event in llmStream {
+                if case .textDelta(let delta) = event, !delta.isEmpty {
+                    replyText += delta
+                    try await ttsSession.writeText(delta)
+                }
+            }
+            print("[LIVE-IOS-VOICE] Turn \(turn) LLM finished (\(replyText.count) chars); calling ttsSession.finishText()...")
+            try await ttsSession.finishText()
+            let playStats = try await playbackTask.value
+            await runtime.llmService.clearKVCache(conversationID: convID)
+            availMB("turn-\(turn)-done")
+
+            print("[LIVE-IOS-VOICE] Turn \(turn) LLM->StreamingTTS->AVAudioPlayerNode PASSED: reply=\"\(replyText.trimmingCharacters(in: .whitespacesAndNewlines))\" audioChunks=\(playStats.chunks) totalSamples=\(playStats.samples) rate=\(playStats.sampleRate)Hz")
+            XCTAssertFalse(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertGreaterThan(playStats.samples, 4000, "Streaming Supertonic 3 TTS must emit real playable PCM samples")
+        }
+
+        // 4. Clean teardown & session deactivation
+        await runtime.ttsService.unloadTTSModel()
+        await runtime.audioPipeline.deactivateSession()
+        await runtime.shutdown()
+        availMB("end")
+        print("[LIVE-IOS-VOICE] 4/4 ALL LIVE VOICE LOOP + READ ALOUD + VOICE PREVIEW TESTS PASSED WITH 0 CRASHES & 0 JETSAM!")
     }
 }

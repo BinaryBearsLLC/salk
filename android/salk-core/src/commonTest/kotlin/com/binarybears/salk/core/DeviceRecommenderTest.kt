@@ -226,6 +226,26 @@ class DeviceRecommenderTest {
         val decoded = json.decodeFromString(DeviceBenchmarkResult.serializer(), jsonStr)
         assertEquals(1536, decoded.recommendedReasoningBudget)
         assertEquals(2560, decoded.recommendedMaxResponseTokens)
+        assertTrue(decoded.recommendedPreloadVoiceOnLaunch)
         assertTrue(decoded.budgetCalibrationReason.contains("12 GB"))
+
+        // 6. Anti-crash 8 GB guard: disable voice preload on <= 8 GB phones, enable on 10 GB+
+        assertFalse(entry6Gb.recommendedPreloadVoiceOnLaunch)
+        assertFalse(mid8Gb.recommendedPreloadVoiceOnLaunch)
+        assertTrue(flagship12Gb.recommendedPreloadVoiceOnLaunch)
+        assertTrue(flagship16Gb.recommendedPreloadVoiceOnLaunch)
+
+        val bridge8GbJson = SalkSharedBridge.deviceBenchmarkTier(
+            acceleratorRaw = "FAST_GPU",
+            computeScoreMs = 26L,
+            memoryScoreMs = 263L,
+            physicalRamBytes = 7_788_982_272L, // ~7.25 GiB (8 GB class)
+            availableRamBytes = 4_200_000_000L,
+            freeStorageBytes = 90_000_000_000L,
+        )
+        val decoded8Gb = json.decodeFromString(DeviceBenchmarkResult.serializer(), bridge8GbJson)
+        assertFalse(decoded8Gb.recommendedPreloadVoiceOnLaunch)
+        assertEquals(1024, decoded8Gb.recommendedReasoningBudget)
+        assertEquals(2048, decoded8Gb.recommendedMaxResponseTokens)
     }
 }

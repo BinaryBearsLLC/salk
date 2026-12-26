@@ -293,6 +293,7 @@ public enum SalkSharedAdapter: Sendable {
         public let recommendedMaxResponseTokens: Int
         public let budgetCalibrationReason: String
         public let recommendedChatModelID: String
+        public let recommendedPreloadVoiceOnLaunch: Bool
     }
 
     public static func deviceBenchmarkCalibration(
@@ -309,6 +310,7 @@ public enum SalkSharedAdapter: Sendable {
             let recommendedReasoningBudget: Int
             let recommendedMaxResponseTokens: Int
             let budgetCalibrationReason: String
+            let recommendedPreloadVoiceOnLaunch: Bool?
         }
         let json = SalkSharedBridge.shared.deviceBenchmarkTier(
             acceleratorRaw: acceleratorRaw,
@@ -325,7 +327,9 @@ public enum SalkSharedAdapter: Sendable {
                 recommendedReasoningBudget: decoded.recommendedReasoningBudget,
                 recommendedMaxResponseTokens: decoded.recommendedMaxResponseTokens,
                 budgetCalibrationReason: decoded.budgetCalibrationReason,
-                recommendedChatModelID: decoded.recommendedChatModelID
+                recommendedChatModelID: decoded.recommendedChatModelID,
+                recommendedPreloadVoiceOnLaunch: decoded.recommendedPreloadVoiceOnLaunch
+                    ?? (physicalRamBytes >= 10_200_547_328)
             )
         }
         #endif

@@ -15,7 +15,7 @@
 | Model | Qwen 3.5 4B (`QWEN3_5_4B_MULTIMODAL_Q4_K_M`, `q4_k_m`) |
 | Context Window | 8192 tokens |
 | Hardware Tier | 8 GB RAM · 8 CPU cores |
-| Device Class | Galaxy A55 5G · Exynos 1480 (8 GB) |
+| Device Class | Samsung Galaxy A55 5G · Exynos 1480 (8 GB · Xclipse 530 GPU) |
 | Active KV Cache | TurboQuant TBQ4/PQ4 (FA) |
 | Extended SSD Context | Not enabled (standard 8K verified) |
 | Calibrated Budgets | Thinking: 1024 · Max reply: 2048 tokens |

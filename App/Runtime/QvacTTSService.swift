@@ -53,13 +53,18 @@ public actor QvacTTSService: TTSRuntimeProtocol {
         }
 
         let client = try await runtimeActor.ensureClient()
+        // Run Supertonic 3 on CPU/AMX (`useGpu: false`) with bounded threads so it never spins up a
+        // second `ggml_metal` device or triggers `MTLCompilerService` XPC spikes on top of the active
+        // Chat LLM's Metal residency set on 8 GB iPhones (matching Android `QvacTTSService.kt`).
+        let ttsThreads = min(4, max(2, ProcessInfo.processInfo.processorCount / 2))
         let supertonicConfig = LoadModelSrcRequestTtsGgmlModelConfigSupertonic(
             ttsEngine: model.ttsEngine ?? "supertonic",
             language: .en,
             voice: voice.voiceCode,
             ttsSpeed: clampedSpeed,
             ttsNumInferenceSteps: 6,
-            useGpu: true
+            useGpu: false,
+            threads: ttsThreads
         )
         let loadRequest = LoadModelRequest.loadModelSrcRequest(
             .ttsGgml(
@@ -104,7 +109,7 @@ public actor QvacTTSService: TTSRuntimeProtocol {
     public func synthesize(text: String, voice: SupertonicVoice, speed: Double) async throws -> TTSAudioChunk {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return TTSAudioChunk(samples: [], sampleRate: 24_000, channels: 1, isFinal: true)
+            return TTSAudioChunk(samples: [], sampleRate: 44_100, channels: 1, isFinal: true)
         }
 
         let runtimeModelID = try await ensureLoadedRuntimeModelID(preferredVoice: voice, speed: speed)
@@ -118,7 +123,7 @@ public actor QvacTTSService: TTSRuntimeProtocol {
                 text: trimmed,
                 voice: QvacVoiceOptions()
             )
-            let sampleRate = result.sampleRate ?? 24_000
+            let sampleRate = result.sampleRate ?? 44_100
             let normalized = Self.normalizeSignedInt16Doubles(result.samples)
             return TTSAudioChunk(
                 samples: normalized,
@@ -220,7 +225,7 @@ private final class QvacTTSStreamingSession: TTSStreamingSessionProtocol, Sendab
         self.audioChunks = stream
 
         let pump = Task {
-            var activeSampleRate = 24_000
+            var activeSampleRate = 44_100
 
             do {
                 for try await frame in session {

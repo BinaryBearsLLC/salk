@@ -39,10 +39,25 @@ public final class VoiceLoopViewModel {
     private let downloadRuntime: any ModelDownloadRuntimeProtocol
     private let audioPipeline: any AudioPipelineProtocol
     private let preferencesProvider: @MainActor () -> AppPreferences
+    private let resolvedContextTokensProvider: (@MainActor () -> Int)?
     private let conversationContextProvider: @MainActor () async -> VoiceConversationContext
     private let onVoiceTurnCompleted: (@MainActor (_ userTranscript: String, _ assistantReply: String, _ thinking: String?, _ stats: GenerationStats?) -> Void)?
     private let onDictationCompleted: (@MainActor (String) -> Void)?
     private let onDiagnosticsChanged: (@MainActor () async -> Void)?
+
+    /// 6–8 GB iPhones (`< 9.5 GiB` physical RAM) keep at most ONE voice model (`STT` OR `TTS`)
+    /// resident alongside the active Chat LLM so Voice Loop never triggers iOS Jetsam OOM.
+    private static let voiceCoResidencyMinRamBytes: UInt64 = 10_200_547_328
+
+    private var shouldConserveVoiceMemory: Bool {
+        preferencesProvider().lowMemoryVoiceMode
+            || ProcessInfo.processInfo.physicalMemory < Self.voiceCoResidencyMinRamBytes
+    }
+
+    private func targetContextTokens(for prefs: AppPreferences) -> Int {
+        let base = resolvedContextTokensProvider?() ?? prefs.contextWindow.tokenCount
+        return shouldConserveVoiceMemory ? min(base, 4096) : base
+    }
 
     // MARK: - Active Session Handles
 
@@ -64,6 +79,7 @@ public final class VoiceLoopViewModel {
         downloadRuntime: any ModelDownloadRuntimeProtocol,
         audioPipeline: any AudioPipelineProtocol,
         preferencesProvider: @escaping @MainActor () -> AppPreferences,
+        resolvedContextTokensProvider: (@MainActor () -> Int)? = nil,
         conversationContextProvider: @escaping @MainActor () async -> VoiceConversationContext,
         onVoiceTurnCompleted: (@MainActor (_ userTranscript: String, _ assistantReply: String, _ thinking: String?, _ stats: GenerationStats?) -> Void)? = nil,
         onDictationCompleted: (@MainActor (String) -> Void)? = nil,
@@ -75,6 +91,7 @@ public final class VoiceLoopViewModel {
         self.downloadRuntime = downloadRuntime
         self.audioPipeline = audioPipeline
         self.preferencesProvider = preferencesProvider
+        self.resolvedContextTokensProvider = resolvedContextTokensProvider
         self.conversationContextProvider = conversationContextProvider
         self.onVoiceTurnCompleted = onVoiceTurnCompleted
         self.onDictationCompleted = onDictationCompleted
@@ -178,7 +195,7 @@ public final class VoiceLoopViewModel {
             errorMessage = error.localizedDescription
         }
 
-        if preferencesProvider().lowMemoryVoiceMode {
+        if shouldConserveVoiceMemory {
             await sttRuntime.unloadSTTModel()
         }
         await audioPipeline.deactivateSession()
@@ -231,7 +248,16 @@ public final class VoiceLoopViewModel {
             preparationStatus = nil
         }
 
+        let conserveMemory = shouldConserveVoiceMemory
+        let targetCtx = targetContextTokens(for: prefs)
+
         do {
+            // On 6–8 GB iPhones, never hold LLM + Parakeet ANE + Supertonic 3 simultaneously in RAM:
+            // unload TTS before entering the listening phase; TTS will load on-demand after STT unloads.
+            if conserveMemory, await ttsRuntime.loadedTTSModelID() != nil {
+                await ttsRuntime.unloadTTSModel()
+            }
+
             if await sttRuntime.loadedSTTModelID() != sttModel.id {
                 preparationStatus = "Waking up"
                 try await sttRuntime.loadSTTModel(sttModel)
@@ -243,12 +269,13 @@ public final class VoiceLoopViewModel {
                 preparationStatus = "Waking up"
                 _ = try await llmRuntime.loadChatModel(
                     chatModel,
-                    contextSize: prefs.contextWindow.tokenCount,
+                    contextSize: targetCtx,
                     kvPolicy: prefs.kvCachePolicy
                 )
             }
 
-            if !stateMachine.isSpeakerMuted,
+            if !conserveMemory,
+               !stateMachine.isSpeakerMuted,
                await downloadRuntime.isInstalled(modelID: ttsModel.id),
                await ttsRuntime.loadedTTSModelID() != ttsModel.id {
                 preparationStatus = "Waking up"
@@ -268,7 +295,7 @@ public final class VoiceLoopViewModel {
     public func stopSession() async {
         await dispatch(.stop)
         audioLevel = 0
-        if preferencesProvider().lowMemoryVoiceMode {
+        if shouldConserveVoiceMemory {
             await sttRuntime.unloadSTTModel()
             await ttsRuntime.unloadTTSModel()
         }
@@ -392,6 +419,9 @@ public final class VoiceLoopViewModel {
         do {
             let prefs = preferencesProvider()
             let sttModel = prefs.resolvedSTTModel
+            if shouldConserveVoiceMemory, await ttsRuntime.loadedTTSModelID() != nil {
+                await ttsRuntime.unloadTTSModel()
+            }
             if await sttRuntime.loadedSTTModelID() != sttModel.id {
                 try await sttRuntime.loadSTTModel(sttModel)
             }
@@ -485,6 +515,7 @@ public final class VoiceLoopViewModel {
             if let kb = context.knowledgePromptIndex, !kb.isEmpty {
                 fullVoicePrompt += "\n\n\(kb)"
             }
+            let targetCtx = self.targetContextTokens(for: prefs)
             let request = LLMGenerationRequest(
                 conversationID: context.conversationID,
                 modelID: chatModel.id,
@@ -495,7 +526,7 @@ public final class VoiceLoopViewModel {
                 topP: prefs.topP,
                 captureThinking: false,
                 reasoningBudget: nil,
-                contextSize: prefs.contextWindow.tokenCount
+                contextSize: targetCtx
             )
 
             // Start duplex streaming TTS if speaker isn't muted and TTS model is installed.
@@ -509,8 +540,10 @@ public final class VoiceLoopViewModel {
 
             if canSpeak {
                 do {
-                    if await self.ttsRuntime.loadedTTSModelID() != ttsModel.id {
-                        try await self.ttsRuntime.loadTTSModel(ttsModel, voice: prefs.selectedVoice)
+                    // On 6–8 GB iPhones, release Parakeet STT before loading Supertonic 3 TTS so
+                    // peak memory stays safely below Jetsam limits throughout the full Voice Loop.
+                    if self.shouldConserveVoiceMemory, await self.sttRuntime.loadedSTTModelID() != nil {
+                        await self.sttRuntime.unloadSTTModel()
                     }
                     let session = try await self.ttsRuntime.startStreamingSession(
                         voice: prefs.selectedVoice,

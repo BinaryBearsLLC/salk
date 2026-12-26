@@ -69,7 +69,8 @@ public struct DeviceBenchmarkService: Sendable {
                 summaryBody: base.summaryBody,
                 recommendedReasoningBudget: shared.recommendedReasoningBudget,
                 recommendedMaxResponseTokens: shared.recommendedMaxResponseTokens,
-                budgetCalibrationReason: shared.budgetCalibrationReason
+                budgetCalibrationReason: shared.budgetCalibrationReason,
+                recommendedPreloadVoiceOnLaunch: shared.recommendedPreloadVoiceOnLaunch
             )
         }
 

@@ -273,6 +273,9 @@ public final class AppViewModel {
             downloadRuntime: downloadRuntime,
             audioPipeline: audioPipeline,
             preferencesProvider: { coordinatorBox.value?.preferences ?? loadedPrefs },
+            resolvedContextTokensProvider: {
+                coordinatorBox.value?.resolvedContextWindowPreset().tokenCount ?? loadedPrefs.contextWindow.tokenCount
+            },
             conversationContextProvider: {
                 await coordinatorBox.value?.chatViewModel.prepareVoiceTurn()
                     ?? VoiceConversationContext(conversationID: UUID(), history: [])
@@ -466,14 +469,21 @@ public final class AppViewModel {
         applyDeviceRecommendations(result)
     }
 
-    /// Applies Phone Check calibrated budgets (`reasoningBudget` & `maxResponseTokens`) unless
-    /// the user explicitly customized them in *Settings → Advanced* (or `forceResetBudgets == true`).
+    /// Applies Phone Check calibrated budgets (`reasoningBudget` & `maxResponseTokens`) and
+    /// RAM-safe voice preload defaults (`<= 8 GB` disables voice preload so LLM startup never
+    /// competes with TTS/STT under Jetsam), unless the user explicitly customized budgets.
     public func applyDeviceRecommendations(
         _ result: DeviceBenchmarkResult,
         preferLongerChats: Bool = false,
-        forceResetBudgets: Bool = false
+        forceResetBudgets: Bool = false,
+        applyPreloadDefaults: Bool = true
     ) {
         preferences.hasRunDeviceCheck = true
+        if applyPreloadDefaults {
+            preferences.preloadLLMOnLaunch = true
+            preferences.preloadTTSOnLaunch = result.recommendedPreloadVoiceOnLaunch
+            preferences.preloadSTTOnLaunch = result.recommendedPreloadVoiceOnLaunch
+        }
         if preferLongerChats {
             preferences.diskAssistedContext = true
             preferences.contextWindowAuto = true
@@ -506,7 +516,7 @@ public final class AppViewModel {
             cpuCores: ProcessInfo.processInfo.processorCount,
             acceleratorClass: .fastGpu
         )
-        applyDeviceRecommendations(baseline, forceResetBudgets: true)
+        applyDeviceRecommendations(baseline, forceResetBudgets: true, applyPreloadDefaults: false)
     }
 
     public func dismissStartupPreloadOverlay() {

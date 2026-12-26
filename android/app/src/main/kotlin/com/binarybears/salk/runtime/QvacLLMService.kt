@@ -280,7 +280,6 @@ class QvacLLMService(
             unloadChatModel()
         }
 
-        val client = runtimeManager.ensureClient()
         runtimeManager.checkpointDirectory.mkdirs()
         runtimeManager.openclCacheDirectory.mkdirs()
         runtimeManager.vulkanCacheDirectory.mkdirs()
@@ -539,7 +538,8 @@ class QvacLLMService(
                         "ctx=$effectiveCtx (requested=$contextSize) backend=$backendLog " +
                         "gpuLayers=${effectiveGpuLayers?.toInt()?.toString() ?: "fit"} kvOffload=$effectiveKvOffload",
                 )
-                val response = client.models.load(loadRequest)
+                val attemptClient = runtimeManager.ensureClient()
+                val response = attemptClient.models.load(loadRequest)
                 if (!response.success || response.modelId.isNullOrEmpty()) {
                     throw SalkRuntimeError.ModelLoadFailed(
                         modelID = model.id,
@@ -599,6 +599,10 @@ class QvacLLMService(
                     "LLM load attempt $totalAttempts (ctx=$effectiveCtx, ${attempt.displayLabel}, " +
                         "backend=$backendLog, fullGpu=$pinFullGpu) failed: $msg",
                 )
+                if (isWorkerDisconnectedError(error)) {
+                    Log.w(TAG, "Worker lost during load attempt $totalAttempts; resetting worker client before next fallback")
+                    runCatching { runtimeManager.close() }
+                }
                 var profileChanged = false
                 if (forcedDevice == null && backendOverride == null && isQuantizedKV) {
                     if (msg.contains("not supported on the OpenCL", ignoreCase = true)) {
@@ -1228,6 +1232,17 @@ class QvacLLMService(
                 return true to budget
             }
             return false to 0L
+        }
+
+        /** Detects IPC/worker-process death errors (e.g. Android `lmkd` kill) requiring a fresh client reconnect. */
+        internal fun isWorkerDisconnectedError(error: Throwable): Boolean {
+            if (error is io.tether.qvac.sdk.barekit.QvacWorkerRemoteException) return true
+            val msg = error.message.orEmpty()
+            return msg.contains("worker stopped", ignoreCase = true) ||
+                msg.contains("worker crashed", ignoreCase = true) ||
+                msg.contains("transport", ignoreCase = true) ||
+                msg.contains("binder died", ignoreCase = true) ||
+                msg.contains("connection closed", ignoreCase = true)
         }
 
         internal fun isQualcommSoC(): Boolean = runCatching {
