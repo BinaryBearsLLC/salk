@@ -72,6 +72,8 @@ class GenieXNpuLLMService(
 
     private val appContext = context.applicationContext
     private val mutex = Mutex()
+    /** Serializes native Hexagon HTP0 create/destroy lifecycle calls so FastRPC CDSP never deadlocks. */
+    private val loadMutex = Mutex()
     private val modelFiles = ModelFiles(runtimeManager.homeDirectory)
 
     private var sdkInitialized = false
@@ -147,7 +149,7 @@ class GenieXNpuLLMService(
         model: ModelDescriptor,
         contextSize: Int,
         kvPolicy: KVCachePolicy,
-    ): LLMLoadResult {
+    ): LLMLoadResult = loadMutex.withLock {
         if (!modelStore.isInstalled(model.id)) {
             throw SalkRuntimeError.ModelNotInstalled(model.id)
         }
@@ -167,22 +169,27 @@ class GenieXNpuLLMService(
         )
         val targetContext = contextLadder.first()
 
-        mutex.withLock {
+        val cachedLoad = mutex.withLock {
             if (!usingFallback &&
                 wrapper != null &&
                 loadedCatalogModelID == model.id &&
-                requestedContextSize == contextSize &&
+                (requestedContextSize == contextSize || currentContextSize == targetContext) &&
                 currentContextSize <= targetContext &&
                 lastLoadResult != null
             ) {
-                return lastLoadResult!!
+                lastLoadResult
+            } else {
+                null
             }
+        }
+        if (cachedLoad != null) {
+            return@withLock cachedLoad
         }
 
         val ggufResolution = resolveLocalGguf(model)
         if (ggufResolution == null || !ensureGenieXInitialized()) {
             Log.w(TAG, "Falling back to QVAC GPU (ggufResolved=${ggufResolution != null}, sdkFailed=$sdkInitFailed)")
-            return loadViaFallback(model, contextSize, kvPolicy)
+            return@withLock loadViaFallback(model, contextSize, kvPolicy)
         }
 
         // Release any previously loaded NPU or QVAC chat model so two 3 GB models never coexist.
@@ -257,7 +264,7 @@ class GenieXNpuLLMService(
                     "Loaded LLM model=${model.id} ctx=$candidateCtx (requested=$contextSize) " +
                         "kv=$kvDisplay backend=$BACKEND_LABEL loadMs=$loadDurationMs",
                 )
-                return result
+                return@withLock result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -266,10 +273,10 @@ class GenieXNpuLLMService(
         }
 
         Log.w(TAG, "All Hexagon NPU load attempts failed for model=${model.id}; falling back to QVAC GPU")
-        return loadViaFallback(model, contextSize, kvPolicy)
+        loadViaFallback(model, contextSize, kvPolicy)
     }
 
-    override suspend fun unloadChatModel() {
+    override suspend fun unloadChatModel() = loadMutex.withLock {
         unloadLocalWrapper()
         fallbackLlm.unloadChatModel()
         mutex.withLock {

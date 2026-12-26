@@ -92,8 +92,8 @@ To measure and raise assistant quality objectively without bloating the system p
 - **MMLU-Pro / GPQA / GSM8K**: Benchmarks multi-step reasoning, STEM knowledge, and math (directly quantifying the value of *Think longer*).
 - **MT-Bench**: Evaluates multi-turn conversational helpfulness using an LLM-as-a-judge rubric.
 
-### 4.2 Proposed Local `Salk Eval Suite` (25–40 Automated Cases, 0–100% Score)
-A deterministic, repeatable test harness runnable against both `MockSalkRuntime` (CI) and real on-device models (debug runner in *Settings → Advanced*), scored across five equally weighted suites:
+### 4.2 Local `Salk Eval Suite` (28 Automated Cases, 0–100% Score)
+Implemented as a permanent, deterministic test harness documented in [`EVAL_SUITE.md`](./EVAL_SUITE.md) — runnable against both `MockSalkRuntime` (CI) and real on-device models (via *Settings → Advanced → Quality benchmark* or `./evals/run-android-eval.sh`), scored across five suites:
 1. **Tool Precision & Abstention (5–8 cases)**: Invokes `remember_fact` on durable personal statements; **abstains** from redundant `remember_fact` on recall questions; invokes `web_search` only for live queries.
 2. **RAG Grounding & Pack Isolation (6–8 cases)**: Retrieves invented facts (e.g., fictional radio frequency / trail code) from imported PDF/Markdown packs, cites `[Pack · Section]` inline, leaks **zero** passages from disabled packs, and handles cross-language queries cleanly.
 3. **Personal Memory Recall & Forget (5–8 cases)**: Recalls multi-section facts across fresh chats offline, and stops recalling items/sections immediately after deletion in *What Salk remembers*.

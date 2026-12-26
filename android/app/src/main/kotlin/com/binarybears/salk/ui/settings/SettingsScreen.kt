@@ -1,5 +1,9 @@
 package com.binarybears.salk.ui.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.binarybears.salk.core.catalog.ByteFormatting
@@ -71,9 +76,13 @@ import com.binarybears.salk.core.domain.DeviceBenchmarkResult
 import com.binarybears.salk.core.domain.HardwareBackendMode
 import com.binarybears.salk.core.domain.SupertonicVoice
 import com.binarybears.salk.core.domain.WebSearchPermissionMode
+import com.binarybears.salk.core.eval.SALK_EVAL_SUITE_VERSION
+import com.binarybears.salk.core.eval.SalkEvalSuite
 import com.binarybears.salk.core.memory.ContextWindowPreset
 import com.binarybears.salk.core.memory.KVCacheCompressionMode
 import com.binarybears.salk.core.sun.SunMode
+import com.binarybears.salk.runtime.EvalRunUiState
+import com.binarybears.salk.runtime.SalkEvalController
 import com.binarybears.salk.ui.theme.SalkButtonStyle
 import com.binarybears.salk.ui.theme.SalkCardContainer
 import com.binarybears.salk.ui.theme.SalkFilledButton
@@ -116,8 +125,15 @@ fun SettingsScreen(
     onOpenModels: () -> Unit,
     onRequestNotificationPermission: () -> Unit = {},
     modifier: Modifier = Modifier,
+    evalController: SalkEvalController? = null,
 ) {
     val c = SalkTheme.colors
+    val context = LocalContext.current
+    val resolvedEvalController = remember(context, evalController) {
+        evalController ?: SalkEvalController.fromContextOrNull(context)
+    }
+    val evalState by resolvedEvalController?.uiState?.collectAsState()
+        ?: remember { mutableStateOf<EvalRunUiState>(EvalRunUiState.Idle) }
     val haptics = rememberSalkHaptics()
     val scope = rememberCoroutineScope()
     val appState by appViewModel.uiState.collectAsState()
@@ -132,6 +148,7 @@ fun SettingsScreen(
     var showPreloadPicker by remember { mutableStateOf(false) }
     var showContextPicker by remember { mutableStateOf(false) }
     var showKVPicker by remember { mutableStateOf(false) }
+    var showEvalSheet by remember { mutableStateOf(false) }
     var showWhyFree by remember { mutableStateOf(false) }
     var confirmDeleteChats by remember { mutableStateOf(false) }
     var recommendationsApplied by remember { mutableStateOf(false) }
@@ -592,6 +609,25 @@ fun SettingsScreen(
                                 },
                             )
                             SalkHairline()
+                            val evalRowSubtitle = when (val st = evalState) {
+                                is EvalRunUiState.Idle ->
+                                    "Salk Eval Suite v$SALK_EVAL_SUITE_VERSION · ${SalkEvalSuite.defaultCases.size} automated tests"
+                                is EvalRunUiState.Running ->
+                                    "Running ${st.currentIndex}/${st.totalCases} · ${st.currentCategory.displayName}"
+                                is EvalRunUiState.Completed ->
+                                    "Last score: ${String.format(Locale.US, "%.1f%%", st.report.overallScorePercent)} (${st.report.passedCases}/${st.report.totalCases})"
+                                is EvalRunUiState.Failed ->
+                                    "Last run stopped · Tap to view or retry"
+                            }
+                            NavigationSettingRow(
+                                title = "Quality benchmark (Eval Suite)",
+                                subtitle = evalRowSubtitle,
+                                onClick = {
+                                    haptics.tap()
+                                    showEvalSheet = true
+                                },
+                            )
+                            SalkHairline()
                             ToggleSettingRow(
                                 title = "Show answer speed (tok/s)",
                                 subtitle = "Display tokens per second under replies",
@@ -946,6 +982,39 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showEvalSheet) {
+        SalkEvalSheet(
+            evalState = evalState,
+            activeEngineLabel = engineSummary,
+            isNpuHardwareAvailable = appState.isNpuHardwareAvailable,
+            isControllerAvailable = resolvedEvalController != null,
+            onStartEval = { overrideMode ->
+                resolvedEvalController?.startEval(overrideMode)
+            },
+            onCancelEval = {
+                resolvedEvalController?.cancelEval()
+            },
+            onShareJson = { jsonText ->
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_SUBJECT, "Salk Eval Suite v$SALK_EVAL_SUITE_VERSION Report (JSON)")
+                    putExtra(Intent.EXTRA_TEXT, jsonText)
+                }
+                val chooser = Intent.createChooser(shareIntent, "Share Salk Eval JSON").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(chooser) }
+            },
+            onCopyMarkdown = { markdownText ->
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Salk Eval Markdown", markdownText))
+            },
+            onDismiss = { showEvalSheet = false },
+            latestJsonProvider = { resolvedEvalController?.latestReportJson() },
+            latestMarkdownProvider = { resolvedEvalController?.latestReportMarkdown() },
+        )
     }
 
     if (showWhyFree) {

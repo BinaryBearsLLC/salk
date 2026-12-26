@@ -148,7 +148,7 @@ Every push to `main`, pull request, and manual `workflow_dispatch` runs [`.githu
 
 ## Cross-Platform Parity & Roadmap (iOS & Android)
 
-Salk is built for both iOS (root directory) and Android ([`android/`](android/README.md)). We maintain a living feature-parity and manual alignment tracker in [`docs/PLATFORM_PARITY.md`](docs/PLATFORM_PARITY.md) so capabilities added on one platform stay cleanly tracked and aligned on the other, and track upcoming hardware, QVAC SDK, and evaluation improvements in [`docs/FUTURE_IMPROVEMENTS.md`](docs/FUTURE_IMPROVEMENTS.md).
+Salk is built for both iOS (root directory) and Android ([`android/`](android/README.md)). We maintain a living feature-parity and manual alignment tracker in [`docs/PLATFORM_PARITY.md`](docs/PLATFORM_PARITY.md) so capabilities added on one platform stay cleanly tracked and aligned on the other, track upcoming hardware, QVAC SDK, and evaluation improvements in [`docs/FUTURE_IMPROVEMENTS.md`](docs/FUTURE_IMPROVEMENTS.md), and publish our deterministic on-device benchmark methodology in [`docs/EVAL_SUITE.md`](docs/EVAL_SUITE.md).
 
 ---
 

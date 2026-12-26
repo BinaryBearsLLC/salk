@@ -15,12 +15,22 @@ import androidx.test.core.app.ApplicationProvider
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.HardwareBackendMode
+import com.binarybears.salk.core.eval.EvalCaseResult
+import com.binarybears.salk.core.eval.EvalCategory
+import com.binarybears.salk.core.eval.EvalCategorySummary
+import com.binarybears.salk.core.eval.EvalEnvironmentMetadata
+import com.binarybears.salk.core.eval.EvalRunReport
+import com.binarybears.salk.core.eval.EvalSpeedSummary
+import com.binarybears.salk.core.eval.SALK_EVAL_SCHEMA_VERSION
+import com.binarybears.salk.core.eval.SALK_EVAL_SUITE_VERSION
 import com.binarybears.salk.core.protocols.MockSalkRuntime
 import com.binarybears.salk.persistence.InMemoryConversationStore
 import com.binarybears.salk.persistence.InMemoryPreferencesStore
+import com.binarybears.salk.runtime.EvalRunUiState
 import com.binarybears.salk.ui.RootScreen
 import com.binarybears.salk.ui.models.ModelManagerScreen
 import com.binarybears.salk.ui.settings.DiagnosticsScreen
+import com.binarybears.salk.ui.settings.SalkEvalSheet
 import com.binarybears.salk.ui.settings.SettingsScreen
 import com.binarybears.salk.ui.theme.SalkTheme
 import com.binarybears.salk.ui.voice.VoiceLoopScreen
@@ -30,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -343,6 +354,175 @@ class SolarUiComposeTest {
 
         composeRule.onNodeWithText("Graphics (GPU)").performClick()
         assertEquals(HardwareBackendMode.GPU, app.uiState.value.preferences.hardwareBackendMode)
+    }
+
+    @Test
+    fun advancedSettingsOpensQualityBenchmarkEvalSheet() {
+        val app = makeApp(
+            preinstalled = true,
+            onboardingDone = true,
+            isNpuHardwareAvailable = true,
+        )
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                SettingsScreen(
+                    appViewModel = app,
+                    onClose = {},
+                    onOpenModels = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Advanced").performScrollTo().performClick()
+        composeRule.onNodeWithText("Quality benchmark (Eval Suite)").assertIsDisplayed()
+        composeRule.onNodeWithText("Quality benchmark (Eval Suite)").performClick()
+
+        composeRule.onNodeWithText("Quality benchmark").assertIsDisplayed()
+        composeRule.onNodeWithText("Salk Eval Suite v$SALK_EVAL_SUITE_VERSION · 28 tests").assertIsDisplayed()
+        composeRule.onNodeWithText("Run Eval Suite").assertIsDisplayed()
+        composeRule.onNodeWithText("NPU").assertIsDisplayed()
+    }
+
+    @Test
+    fun evalSheetRendersRunningStateAndCancelTrigger() {
+        var cancelled = false
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                SalkEvalSheet(
+                    evalState = EvalRunUiState.Running(
+                        currentIndex = 12,
+                        totalCases = 28,
+                        currentTitle = "Alpine beacon frequency lookup",
+                        currentCategory = EvalCategory.RAG_GROUNDING,
+                        partialPassed = 10,
+                        completedCases = 11,
+                    ),
+                    activeEngineLabel = "Automatic · AI Chip (NPU)",
+                    isNpuHardwareAvailable = true,
+                    onStartEval = {},
+                    onCancelEval = { cancelled = true },
+                    onShareJson = {},
+                    onCopyMarkdown = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("12 / 28 · RAG Grounding & Isolation").assertIsDisplayed()
+        composeRule.onNodeWithText("Alpine beacon frequency lookup").assertIsDisplayed()
+        composeRule.onNodeWithText("10 passed").assertIsDisplayed()
+        composeRule.onNodeWithText("Stop").performClick()
+        assertTrue(cancelled)
+    }
+
+    @Test
+    fun evalSheetRendersCompletedReportCategoryBarsCaseDetailsAndExports() {
+        var sharedJson: String? = null
+        var copiedMarkdown: String? = null
+        val sampleReport = EvalRunReport(
+            schemaVersion = SALK_EVAL_SCHEMA_VERSION,
+            suiteVersion = SALK_EVAL_SUITE_VERSION,
+            environment = EvalEnvironmentMetadata(
+                platform = "android",
+                appVersion = "1.0.0",
+                suiteVersion = SALK_EVAL_SUITE_VERSION,
+                schemaVersion = SALK_EVAL_SCHEMA_VERSION,
+                timestampUtcIso = "2026-12-26T00:00:00Z",
+                acceleratorClass = "AI_CHIP",
+                backendDevice = "Hexagon NPU (HTP)",
+                modelId = ModelCatalog.qwen35_4B.id,
+                modelDisplayName = ModelCatalog.qwen35_4B.displayName,
+                quantization = ModelCatalog.qwen35_4B.quantization,
+                contextTokens = 8192,
+                ramTierGb = 12,
+                cpuCores = 8,
+                osVersionLabel = "Android 15 (API 35)",
+            ),
+            overallScorePercent = 85.7,
+            passedCases = 24,
+            totalCases = 28,
+            categories = listOf(
+                EvalCategorySummary(EvalCategory.TOOL_PRECISION, passed = 6, total = 6, scorePercent = 100.0),
+                EvalCategorySummary(EvalCategory.RAG_GROUNDING, passed = 5, total = 6, scorePercent = 83.3),
+                EvalCategorySummary(EvalCategory.MEMORY_RECALL, passed = 5, total = 5, scorePercent = 100.0),
+                EvalCategorySummary(EvalCategory.REASONING_HONESTY, passed = 4, total = 6, scorePercent = 66.7),
+                EvalCategorySummary(EvalCategory.VOICE_CONCISENESS, passed = 4, total = 5, scorePercent = 80.0),
+            ),
+            speed = EvalSpeedSummary(
+                avgDecodeTokPerSec = 19.6,
+                avgPrefillTokPerSec = 2150.0,
+                avgTtftMs = 165.0,
+                modelLoadMs = 4850L,
+                totalEvalDurationMs = 95_000L,
+            ),
+            cases = listOf(
+                EvalCaseResult(
+                    caseId = "rag_01",
+                    category = EvalCategory.RAG_GROUNDING,
+                    title = "Alpine safety channel lookup",
+                    passed = true,
+                    failureReasons = emptyList(),
+                    responseExcerpt = "Channel 7B on 156.35 MHz.",
+                    toolCalls = emptyList(),
+                    decodeTokPerSec = 19.7,
+                    prefillTokPerSec = 2100.0,
+                    ttftMs = 150.0,
+                    completionTokens = 28,
+                    durationMs = 1500L,
+                ),
+                EvalCaseResult(
+                    caseId = "voice_03",
+                    category = EvalCategory.VOICE_CONCISENESS,
+                    title = "No raw markdown in voice reply",
+                    passed = false,
+                    failureReasons = listOf("Response contained raw Markdown formatting."),
+                    responseExcerpt = "**Bold** bullet",
+                    toolCalls = emptyList(),
+                    decodeTokPerSec = 19.4,
+                    prefillTokPerSec = 2200.0,
+                    ttftMs = 180.0,
+                    completionTokens = 16,
+                    durationMs = 1000L,
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            SalkTheme(darkTheme = false) {
+                SalkEvalSheet(
+                    evalState = EvalRunUiState.Completed(
+                        report = sampleReport,
+                        jsonPath = "/mock/latest.json",
+                        markdownPath = "/mock/latest.md",
+                    ),
+                    activeEngineLabel = "Automatic · AI Chip (NPU)",
+                    isNpuHardwareAvailable = true,
+                    onStartEval = {},
+                    onCancelEval = {},
+                    onShareJson = { sharedJson = it },
+                    onCopyMarkdown = { copiedMarkdown = it },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("85.7%").assertIsDisplayed()
+        composeRule.onNodeWithText("24 / 28 passed").assertIsDisplayed()
+        composeRule.onNodeWithText("Tool Precision & Abstention").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("19.6 tok/s").performScrollTo().assertIsDisplayed()
+
+        // Test export actions
+        composeRule.onNodeWithText("Share JSON").performScrollTo().performClick()
+        assertTrue(sharedJson?.contains("\"suiteVersion\"") == true)
+
+        composeRule.onNodeWithText("Copy Markdown").performScrollTo().performClick()
+        assertTrue(copiedMarkdown?.contains("Salk Eval Suite") == true)
+        composeRule.onNodeWithText("Copied!").assertIsDisplayed()
+
+        // Expand per-case details and verify failure reason is displayed
+        composeRule.onNodeWithText("PER-CASE DETAILS (24/28)").performScrollTo().performClick()
+        composeRule.onNodeWithText("Alpine safety channel lookup").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("• Response contained raw Markdown formatting.").performScrollTo().assertIsDisplayed()
     }
 
     @Test

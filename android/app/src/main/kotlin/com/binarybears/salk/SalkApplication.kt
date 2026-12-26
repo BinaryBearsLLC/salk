@@ -14,12 +14,16 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.binarybears.salk.persistence.SalkPreferencesStore
 import com.binarybears.salk.persistence.SqliteConversationStore
 import com.binarybears.salk.runtime.AndroidBackgroundReplyNotifier
+import com.binarybears.salk.runtime.SalkEvalController
 import com.binarybears.salk.runtime.SalkRuntimeContainer
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * Application entry point owning Salk's single local runtime container, SQLite store,
@@ -40,9 +44,16 @@ class SalkApplication : Application() {
     lateinit var appViewModel: AppViewModel
         private set
 
+    lateinit var evalController: SalkEvalController
+        private set
+
+    fun evalControllerOrNull(): SalkEvalController? =
+        if (::evalController.isInitialized) evalController else null
+
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var isMainProcess: Boolean = false
+    private var bootstrapJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -90,6 +101,38 @@ class SalkApplication : Application() {
         )
         appViewModel = viewModel
 
+        evalController = SalkEvalController(
+            scope = applicationScope,
+            llmRuntime = container.routingLlmService,
+            downloadRuntime = container.downloads,
+            evalsDir = File(filesDir, "evals"),
+            preferencesProvider = { viewModel.uiState.value.preferences },
+            resolvedContextTokensProvider = { viewModel.resolvedContextWindowPreset().tokenCount },
+            backendDeviceProvider = { container.routingLlmService.backendDevice() },
+            onRoutingOverride = { mode, extendedSsd ->
+                container.routingLlmService.updateRoutingConfig(mode, extendedSsd)
+            },
+            onBeforeEval = {
+                // Wait for full bootstrap completion first so launchStartupPreload() has already been
+                // scheduled, then wait for any active cold-start preload to finish cleanly before
+                // touching the local LLM / Hexagon HTP0 runtime.
+                runCatching { bootstrapJob?.join() }
+                delay(300L)
+                val waitDeadline = System.nanoTime() + 45_000_000_000L
+                while (System.nanoTime() < waitDeadline) {
+                    val state = viewModel.uiState.value
+                    if (state.isBootstrapped && !state.startupPreload.isRunning) break
+                    delay(150L)
+                }
+                runCatching { container.lifecycle.startIfNeeded() }
+                runCatching { viewModel.chatViewModel.cancelGeneration() }
+            },
+            onAfterEval = {
+                viewModel.refreshDiagnostics()
+            },
+            physicalMemoryBytesProvider = { container.memoryObserver.currentPhysicalMemoryBytes() },
+        )
+
         // Route memory pressure callbacks through AppViewModel so recovery + UI banner stay in sync.
         container.memoryObserver.setPressureHandler { level ->
             viewModel.handleMemoryPressure(level)
@@ -98,7 +141,7 @@ class SalkApplication : Application() {
         registerProcessLifecycleObserver()
         registerConnectivityMonitor()
 
-        applicationScope.launch {
+        bootstrapJob = applicationScope.launch {
             viewModel.bootstrap()
         }
     }
