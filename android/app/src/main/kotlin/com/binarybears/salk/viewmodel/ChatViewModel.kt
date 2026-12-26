@@ -1,5 +1,6 @@
 package com.binarybears.salk.viewmodel
 
+import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.ChatTagColor
 import com.binarybears.salk.core.domain.ChatTagIcon
@@ -160,6 +161,7 @@ class ChatViewModel(
     private val clipboardCopy: (String) -> Unit = {},
     private val onStatsUpdated: (suspend () -> Unit)? = null,
     private val knowledgeRuntime: KnowledgeRuntime? = null,
+    private val chatModelResolver: (AppPreferences) -> ModelDescriptor = { it.resolvedChatModel },
 ) {
     private val _uiState = MutableStateFlow(
         ChatUiState(contextBudget = budget(0, preferencesProvider(), resolvedContextTokensProvider())),
@@ -454,7 +456,7 @@ class ChatViewModel(
         val sorted = fresh.sortedMessages
         if (sorted.none { it.role == MessageRole.USER }) return
 
-        if (!downloadRuntime.isInstalled(preferencesProvider().resolvedChatModel.id)) {
+        if (!downloadRuntime.isInstalled(chatModelResolver(preferencesProvider()).id)) {
             _uiState.update { it.copy(errorBannerMessage = MISSING_MODEL_MESSAGE) }
             return
         }
@@ -649,7 +651,7 @@ class ChatViewModel(
         val s = _uiState.value
         if (s.isGenerating || s.isCompacting) return false
         val prefs = preferencesProvider()
-        if (!downloadRuntime.isInstalled(prefs.resolvedChatModel.id)) return false
+        if (!downloadRuntime.isInstalled(chatModelResolver(prefs).id)) return false
         try {
             loadChatModelIfNeeded(prefs)
         } catch (error: Throwable) {
@@ -757,7 +759,7 @@ class ChatViewModel(
             llmRuntime.streamCompletion(
                 LLMGenerationRequest(
                     conversationID = requestID,
-                    modelID = prefs.resolvedChatModel.id,
+                    modelID = chatModelResolver(prefs).id,
                     messages = listOf(ChatTurn(role = MessageRole.USER, content = prompt)),
                     systemPrompt = "",
                     maxTokens = ConversationCompactor.summaryTokenLimit,
@@ -894,7 +896,7 @@ class ChatViewModel(
         _uiState.value.activeConversation ?: createNewConversation()
 
     private suspend fun loadChatModelIfNeeded(prefs: AppPreferences) {
-        val model = prefs.resolvedChatModel
+        val model = chatModelResolver(prefs)
         if (llmRuntime.loadedChatModelID() == model.id) return
         val targetContext = resolvedContextTokensProvider()
         _uiState.update { it.copy(preparation = ReplyPreparation.LOADING_MODEL) }
@@ -910,7 +912,7 @@ class ChatViewModel(
         prefs: AppPreferences,
         isVoiceOrigin: Boolean,
     ) {
-        if (!downloadRuntime.isInstalled(prefs.resolvedChatModel.id)) {
+        if (!downloadRuntime.isInstalled(chatModelResolver(prefs).id)) {
             _uiState.update { it.copy(errorBannerMessage = MISSING_MODEL_MESSAGE) }
             return
         }
@@ -945,7 +947,7 @@ class ChatViewModel(
         prefs: AppPreferences,
         isVoiceOrigin: Boolean,
     ): Boolean {
-        val model = prefs.resolvedChatModel
+        val model = chatModelResolver(prefs)
         val content = StringBuilder()
         val thinking = StringBuilder()
         var thinkingStartMs: Long? = null

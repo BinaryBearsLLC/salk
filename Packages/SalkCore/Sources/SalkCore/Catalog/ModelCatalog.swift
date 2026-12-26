@@ -82,6 +82,12 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
     public let defaultLanguage: String?
     /// TTS engine sub-identifier passed in QVAC modelConfig when applicable.
     public let ttsEngine: String?
+    /// True when the user imported/downloaded this third-party experimental GGUF model.
+    public let isCustom: Bool
+    /// Absolute local path to an imported/downloaded custom `.gguf` file, when `isCustom == true`.
+    public let customLocalPath: String?
+    /// Original HTTPS source URL for a downloaded custom `.gguf` model, if any.
+    public let customSourceUrl: String?
 
     /// Everything that has to be downloaded, in bytes.
     public var downloadSize: Int64 { expectedSize + companionSize }
@@ -113,7 +119,10 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
         supportsThinking: Bool = false,
         supportsStreamingVoice: Bool = false,
         defaultLanguage: String? = nil,
-        ttsEngine: String? = nil
+        ttsEngine: String? = nil,
+        isCustom: Bool = false,
+        customLocalPath: String? = nil,
+        customSourceUrl: String? = nil
     ) {
         self.id = id
         self.qvacConstantName = qvacConstantName
@@ -142,6 +151,9 @@ public struct ModelDescriptor: Identifiable, Codable, Sendable, Hashable {
         self.supportsStreamingVoice = supportsStreamingVoice
         self.defaultLanguage = defaultLanguage
         self.ttsEngine = ttsEngine
+        self.isCustom = isCustom
+        self.customLocalPath = customLocalPath
+        self.customSourceUrl = customSourceUrl
     }
 
     /// Name shown to people. The technical one stays in `displayName`.

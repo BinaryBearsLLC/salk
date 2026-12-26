@@ -3,12 +3,12 @@ package com.binarybears.salk.runtime
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.binarybears.salk.core.domain.SalkPackBundle
+import com.binarybears.salk.core.domain.SalkPackCodec
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.text.PDFTextStripper
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -22,6 +22,7 @@ data class ImportedDocument(
     val sourceType: String,
     val rawText: String,
     val sizeBytes: Long,
+    val salkPackBundle: SalkPackBundle? = null,
 )
 
 /** User-facing exception thrown when a document cannot be imported or contains no selectable text. */
@@ -41,9 +42,6 @@ class DocumentImporter(
     context: Context,
 ) {
     private val appContext: Context = context.applicationContext
-    private val json = Json {
-        ignoreUnknownKeys = true
-    }
 
     /** Extracts clean text and metadata from an Android SAF [uri]. */
     fun importUri(uri: Uri): ImportedDocument {
@@ -73,7 +71,7 @@ class DocumentImporter(
             }
         }
 
-        if (knownSizeBytes != null && knownSizeBytes!! > MAX_FILE_SIZE_BYTES) {
+        if (knownSizeBytes != null && knownSizeBytes > MAX_FILE_SIZE_BYTES) {
             throw DocumentImportException(FILE_TOO_LARGE_MESSAGE)
         }
 
@@ -224,7 +222,7 @@ class DocumentImporter(
         sizeBytes: Long,
     ): ImportedDocument {
         val rawUtf8 = decodeUtf8(bytes)
-        val parsed = runCatching { json.decodeFromString(SalkPackPayload.serializer(), rawUtf8) }.getOrNull()
+        val parsed = runCatching { SalkPackCodec.decode(rawUtf8) }.getOrNull()
 
         if (parsed != null && parsed.sections.isNotEmpty()) {
             val formattedSections = parsed.sections.mapNotNull { section ->
@@ -245,6 +243,7 @@ class DocumentImporter(
                     sourceType = SOURCE_TYPE_SALKPACK,
                     rawText = formattedSections.joinToString("\n\n"),
                     sizeBytes = sizeBytes,
+                    salkPackBundle = parsed,
                 )
             }
         }
@@ -398,19 +397,6 @@ class DocumentImporter(
         if (lower.endsWith(".pdf") || lower.endsWith(".doc") || lower.endsWith(".docx")) return false
         return true
     }
-
-    @Serializable
-    private data class SalkPackPayload(
-        val title: String = "",
-        val description: String = "",
-        val sections: List<SalkPackSection> = emptyList(),
-    )
-
-    @Serializable
-    private data class SalkPackSection(
-        val heading: String = "",
-        val content: String = "",
-    )
 
     companion object {
         const val SOURCE_TYPE_PDF = "pdf"

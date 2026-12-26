@@ -31,6 +31,11 @@ public final class ModelManagerViewModel {
 
     public private(set) var stateMachine = DownloadStateMachine()
     public private(set) var storageSummary = StorageSummary()
+    public private(set) var customChatModels: [ModelDescriptor] = []
+
+    public var availableChatModels: [ModelDescriptor] {
+        ModelCatalog.chatModels + customChatModels
+    }
 
     public private(set) var activeChatModelID: String
     public private(set) var activeSTTModelID: String
@@ -105,8 +110,18 @@ public final class ModelManagerViewModel {
         stateMachine.state(for: model.id)
     }
 
+    public func syncCustomChatModels(_ models: [ModelDescriptor]) {
+        customChatModels = models
+        for model in models {
+            stateMachine.apply(.complete(sizeBytes: model.downloadSize, sha256Verified: false), for: model.id)
+        }
+    }
+
     public func isInstalled(_ model: ModelDescriptor) -> Bool {
-        stateMachine.state(for: model.id).isInstalled
+        if model.isCustom {
+            return customChatModels.contains { $0.id == model.id }
+        }
+        return stateMachine.state(for: model.id).isInstalled
     }
 
     public func isSelected(_ model: ModelDescriptor) -> Bool {
@@ -126,7 +141,7 @@ public final class ModelManagerViewModel {
     }
 
     public var hasInstalledChatModel: Bool {
-        ModelCatalog.chatModels.contains { stateMachine.state(for: $0.id).isInstalled }
+        !customChatModels.isEmpty || ModelCatalog.chatModels.contains { stateMachine.state(for: $0.id).isInstalled }
     }
 
     /// Known for sure, so that opening the app never claims that a model is missing while still looking.
@@ -151,7 +166,7 @@ public final class ModelManagerViewModel {
     }
 
     public var installedModels: [ModelDescriptor] {
-        ModelCatalog.all.filter { stateMachine.state(for: $0.id).isInstalled }
+        (ModelCatalog.all + customChatModels).filter { $0.isCustom || stateMachine.state(for: $0.id).isInstalled }
     }
 
     /// Downloads are waiting for Wi-Fi rather than spending the person's mobile data.

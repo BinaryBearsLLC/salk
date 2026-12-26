@@ -6,6 +6,37 @@ import SwiftData
 import SwiftUI
 import UIKit
 
+/// Progress state for customizable startup preloading of on-device services.
+public struct StartupPreloadState: Sendable, Hashable {
+    public var isRunning: Bool = false
+    public var isOverlayDismissed: Bool = false
+    public var currentStepLabel: String = ""
+    public var completedSteps: Int = 0
+    public var totalSteps: Int = 0
+
+    public init(
+        isRunning: Bool = false,
+        isOverlayDismissed: Bool = false,
+        currentStepLabel: String = "",
+        completedSteps: Int = 0,
+        totalSteps: Int = 0
+    ) {
+        self.isRunning = isRunning
+        self.isOverlayDismissed = isOverlayDismissed
+        self.currentStepLabel = currentStepLabel
+        self.completedSteps = completedSteps
+        self.totalSteps = totalSteps
+    }
+
+    public var progress: Double {
+        totalSteps <= 0 ? 1.0 : min(1.0, max(0.0, Double(completedSteps) / Double(totalSteps)))
+    }
+
+    public var showSplashOverlay: Bool {
+        isRunning && !isOverlayDismissed
+    }
+}
+
 /// Top-level main-actor application coordinator wiring SalkCore runtime protocols,
 /// local SwiftData persistence, memory pressure recovery, offline reachability monitoring,
 /// onboarding, and SwiftUI `scenePhase` pause/resume.
@@ -18,6 +49,7 @@ public final class AppViewModel {
     public let chatViewModel: ChatViewModel
     public let modelManagerViewModel: ModelManagerViewModel
     public let voiceLoopViewModel: VoiceLoopViewModel
+    public let evalController: SalkEvalController
 
     // MARK: - Observable State
 
@@ -30,13 +62,21 @@ public final class AppViewModel {
                 sttID: preferences.selectedSTTModelID,
                 ttsID: preferences.selectedTTSModelID
             )
+            let backendChanged = preferences.hardwareBackendMode != oldValue.hardwareBackendMode
             let needsReload = preferences.contextWindow != oldValue.contextWindow
+                || preferences.contextWindowAuto != oldValue.contextWindowAuto
+                || preferences.diskAssistedContext != oldValue.diskAssistedContext
+                || backendChanged
                 || preferences.kvCacheMode != oldValue.kvCacheMode
             Task {
+                if backendChanged {
+                    await llmRuntime.setHardwareBackendMode(preferences.hardwareBackendMode)
+                }
                 if needsReload, await llmRuntime.loadedChatModelID() != nil {
                     // The model starts again with the new settings at the next message.
                     await chatViewModel.cancelGeneration()
                     await llmRuntime.unloadChatModel()
+                    await refreshDiagnostics()
                 }
                 await chatViewModel.refreshContextBudget()
             }
@@ -44,16 +84,56 @@ public final class AppViewModel {
     }
 
     public private(set) var diagnostics: RuntimeDiagnostics
+    public private(set) var memorySections: [UserMemorySection] = []
+    public private(set) var knowledgePacks: [KnowledgePack] = []
+    public private(set) var isImportingKnowledgePack: Bool = false
+    public private(set) var knowledgeImportError: String?
+    public private(set) var deviceBenchmark: DeviceBenchmarkResult?
+    public private(set) var isRunningDeviceCheck: Bool = false
+    public private(set) var startupPreload = StartupPreloadState()
+    public private(set) var loadingPreviewVoice: SupertonicVoice?
+    public private(set) var playingPreviewVoice: SupertonicVoice?
+
+    // Experimental Custom GGUF Models
+    public private(set) var customChatModels: [ModelDescriptor] = []
+    public private(set) var customModelPrecheck: CustomModelPrecheckResult?
+    public private(set) var isCheckingCustomModel: Bool = false
+    public private(set) var isDownloadingCustomModel: Bool = false
+    public private(set) var customModelDownloadProgress: Double = 0.0
+    public private(set) var customModelDownloadBytes: Int64 = 0
+    public private(set) var customModelDownloadTotalBytes: Int64 = 0
+    public private(set) var customModelError: String?
+
     public private(set) var isOffline: Bool = false
     public private(set) var memoryWarningBanner: String?
     public private(set) var isBootstrapped: Bool = false
 
     // Presentation State
     public var showOnboarding: Bool
+    public var isFeatureTourPresented: Bool = false
     public var isSidebarPresented: Bool = false
     public var isVoiceSheetPresented: Bool = false
     public var isModelManagerPresented: Bool = false
     public var isSettingsPresented: Bool = false
+
+    public var availableChatModels: [ModelDescriptor] {
+        ModelCatalog.chatModels + customChatModels
+    }
+
+    public var resolvedChatModel: ModelDescriptor {
+        if let custom = customChatModels.first(where: { $0.id == preferences.selectedChatModelID }) {
+            return custom
+        }
+        return preferences.resolvedChatModel
+    }
+
+    public var starterPrompts: [StarterPrompt] {
+        SalkSharedAdapter.starterPrompts()
+    }
+
+    public func rotatedStarterPrompts(count: Int = 4) -> [StarterPrompt] {
+        StarterPromptsCatalog.sample(from: starterPrompts, count: count)
+    }
 
     // MARK: - Dependencies
 
@@ -65,8 +145,17 @@ public final class AppViewModel {
     private let downloadRuntime: any ModelDownloadRuntimeProtocol
     private let audioPipeline: any AudioPipelineProtocol
     private let lifecycleRuntime: any RuntimeLifecycleProtocol
+    private let webSearchRuntime: (any WebSearchRuntimeProtocol)?
+    private let knowledgeRuntime: (any KnowledgeRuntimeProtocol)?
+    private let knowledgeFileImporter: (@Sendable (URL) async throws -> KnowledgePack)?
+    private let knowledgeShareExporter: (@Sendable (String) async throws -> URL)?
+    private let deviceBenchmarkRunner: (@Sendable () async -> DeviceBenchmarkResult)?
+    private let customModelManager: CustomModelManager?
 
     private let observerHolder = SystemObserverHolder()
+    private var startupPreloadTask: Task<Void, Never>?
+    private var voicePreviewTask: Task<Void, Never>?
+    private var customModelDownloadTask: Task<Void, Never>?
 
     // MARK: - Initializers
 
@@ -80,6 +169,12 @@ public final class AppViewModel {
         downloadRuntime: any ModelDownloadRuntimeProtocol,
         audioPipeline: any AudioPipelineProtocol,
         lifecycleRuntime: any RuntimeLifecycleProtocol,
+        webSearchRuntime: (any WebSearchRuntimeProtocol)? = nil,
+        knowledgeRuntime: (any KnowledgeRuntimeProtocol)? = nil,
+        knowledgeFileImporter: (@Sendable (URL) async throws -> KnowledgePack)? = nil,
+        knowledgeShareExporter: (@Sendable (String) async throws -> URL)? = nil,
+        deviceBenchmarkRunner: (@Sendable () async -> DeviceBenchmarkResult)? = nil,
+        customModelManager: CustomModelManager? = nil,
         modelContainer: ModelContainer,
         preferencesStore: SalkPreferencesStore = SalkPreferencesStore(),
         startSystemObservers: Bool = true
@@ -90,12 +185,19 @@ public final class AppViewModel {
         self.downloadRuntime = downloadRuntime
         self.audioPipeline = audioPipeline
         self.lifecycleRuntime = lifecycleRuntime
+        self.webSearchRuntime = webSearchRuntime
+        self.knowledgeRuntime = knowledgeRuntime
+        self.knowledgeFileImporter = knowledgeFileImporter
+        self.knowledgeShareExporter = knowledgeShareExporter
+        self.deviceBenchmarkRunner = deviceBenchmarkRunner
+        self.customModelManager = customModelManager
         self.conversationStore = LocalConversationStore(container: modelContainer)
         self.preferencesStore = preferencesStore
 
         let loadedPrefs = preferencesStore.load()
         self.preferences = loadedPrefs
         self.showOnboarding = !loadedPrefs.hasCompletedOnboarding
+        self.memorySections = UserMemoryFormatter.groupBySection((try? self.conversationStore.fetchMemoryItems()) ?? [])
 
         let physicalRAM = ProcessInfo.processInfo.physicalMemory
         let initialProfile = MemoryBudgetGuard.evaluateDeviceMemory(
@@ -115,6 +217,19 @@ public final class AppViewModel {
             audioPipeline: audioPipeline,
             store: conversationStore,
             preferencesProvider: { coordinatorBox.value?.preferences ?? loadedPrefs },
+            resolvedChatModelProvider: { coordinatorBox.value?.resolvedChatModel ?? loadedPrefs.resolvedChatModel },
+            resolvedContextTokensProvider: {
+                coordinatorBox.value?.resolvedContextWindowPreset().tokenCount ?? loadedPrefs.contextWindow.tokenCount
+            },
+            webSearchRuntime: webSearchRuntime,
+            knowledgeRuntime: knowledgeRuntime,
+            isOfflineProvider: { coordinatorBox.value?.isOffline ?? false },
+            onWebSearchModeChanged: { mode in
+                coordinatorBox.value?.preferences.webSearchMode = mode
+            },
+            onMemoryChanged: {
+                coordinatorBox.value?.refreshMemory()
+            },
             onStatsUpdated: {
                 await coordinatorBox.value?.refreshDiagnostics()
             }
@@ -183,11 +298,31 @@ public final class AppViewModel {
             }
         )
 
+        let evalCtrl = SalkEvalController(
+            llmRuntime: llmRuntime,
+            downloadRuntime: downloadRuntime,
+            preferencesProvider: { coordinatorBox.value?.preferences ?? loadedPrefs },
+            resolvedContextTokensProvider: {
+                coordinatorBox.value?.resolvedContextWindowPreset().tokenCount ?? loadedPrefs.contextWindow.tokenCount
+            },
+            onBeforeEval: {
+                await coordinatorBox.value?.chatViewModel.cancelGeneration()
+            },
+            onAfterEval: {
+                await coordinatorBox.value?.refreshDiagnostics()
+            }
+        )
+
         self.chatViewModel = chatVM
         self.modelManagerViewModel = modelVM
         self.voiceLoopViewModel = voiceVM
+        self.evalController = evalCtrl
 
         coordinatorBox.value = self
+
+        Task {
+            await llmRuntime.setHardwareBackendMode(loadedPrefs.hardwareBackendMode)
+        }
 
         if startSystemObservers {
             configureNetworkMonitor()
@@ -233,8 +368,11 @@ public final class AppViewModel {
             // Keep UI responsive offline even if worklet startup defers.
         }
 
+        await refreshCustomModels()
         await modelManagerViewModel.refresh()
         await refreshDiagnostics()
+        await refreshKnowledgePacks()
+        refreshMemory()
 
         // Apply sensible RAM-tailored defaults on first launch for constrained devices.
         if !preferences.hasCompletedOnboarding && diagnostics.memoryProfile.isBelowRecommendedRAM {
@@ -245,10 +383,418 @@ public final class AppViewModel {
         // If user already has an installed chat model from an earlier session, let them skip onboarding smoothly.
         if modelManagerViewModel.hasInstalledChatModel && preferences.hasCompletedOnboarding {
             showOnboarding = false
+            isFeatureTourPresented = !preferences.hasSeenFeatureTour
         }
 
         await chatViewModel.refreshContextBudget()
         await modelManagerViewModel.resumePendingDownloads()
+
+        if !showOnboarding {
+            launchStartupPreload()
+        }
+    }
+
+    // MARK: - Context Window, Backend Routing, Voice & Tour Controls
+
+    public func resolvedContextWindowPreset() -> ContextWindowPreset {
+        let profile = diagnostics.memoryProfile
+        if preferences.contextWindowAuto {
+            return MemoryBudgetGuard.optimalContextWindow(
+                physicalMemoryBytes: profile.physicalMemoryBytes,
+                availableMemoryBytes: profile.availableMemoryBytes,
+                model: resolvedChatModel,
+                kvCacheMode: preferences.kvCacheMode,
+                modelAlreadyLoaded: diagnostics.activeChatModelID != nullOrEmpty,
+                allowDiskExtension: preferences.diskAssistedContext,
+                freeDiskSpaceBytes: profile.freeDiskSpaceBytes
+            )
+        }
+        return preferences.contextWindow.clamped(
+            forPhysicalMemoryBytes: profile.physicalMemoryBytes,
+            allowDiskExtension: preferences.diskAssistedContext,
+            freeDiskSpaceBytes: profile.freeDiskSpaceBytes
+        )
+    }
+
+    private var nullOrEmpty: String? { nil }
+
+    public func setHardwareBackendMode(_ mode: HardwareBackendMode) {
+        preferences.hardwareBackendMode = mode
+    }
+
+    public func setContextMemoryMode(_ mode: ContextMemoryMode) {
+        preferences.contextMemoryMode = mode
+    }
+
+    public func setVoicePace(_ pace: VoicePacePreset) {
+        preferences.voicePace = pace
+        preferences.ttsSpeed = pace.speedMultiplier
+    }
+
+    public func setVoicePauseTolerance(_ tolerance: VoicePauseTolerance) {
+        preferences.voicePauseTolerance = tolerance
+    }
+
+    public func openFeatureTour() {
+        isFeatureTourPresented = true
+    }
+
+    public func completeFeatureTour() {
+        preferences.hasSeenFeatureTour = true
+        isFeatureTourPresented = false
+    }
+
+    // MARK: - On-Device Phone Check & Startup Preload
+
+    public func runDeviceCheck() async {
+        guard !isRunningDeviceCheck else { return }
+        isRunningDeviceCheck = true
+        defer { isRunningDeviceCheck = false }
+        let result: DeviceBenchmarkResult
+        if let runner = deviceBenchmarkRunner {
+            result = await runner()
+        } else {
+            let profile = diagnostics.memoryProfile
+            result = DeviceRecommender.evaluate(
+                physicalMemoryBytes: profile.physicalMemoryBytes,
+                freeDiskSpaceBytes: profile.freeDiskSpaceBytes,
+                cpuCores: ProcessInfo.processInfo.processorCount,
+                acceleratorClass: .fastGpu
+            )
+        }
+        deviceBenchmark = result
+        preferences.hasRunDeviceCheck = true
+    }
+
+    public func dismissStartupPreloadOverlay() {
+        startupPreload.isOverlayDismissed = true
+    }
+
+    public func launchStartupPreload() {
+        startupPreloadTask?.cancel()
+        startupPreloadTask = Task { @MainActor [weak self] in
+            await self?.runStartupPreload()
+        }
+    }
+
+    private func runStartupPreload() async {
+        let prefs = preferences
+        let profile = diagnostics.memoryProfile
+        let tightMemory = MemoryBudgetGuard.isTightMemory(availableMemoryBytes: profile.availableMemoryBytes)
+
+        var steps: [(String, () async throws -> Void)] = []
+        if prefs.preloadTTSOnLaunch {
+            let ttsModel = prefs.resolvedTTSModel
+            if await downloadRuntime.isInstalled(modelID: ttsModel.id),
+               await ttsRuntime.loadedTTSModelID() != ttsModel.id
+            {
+                steps.append(("Warming up voice playback…", { [ttsRuntime] in
+                    try await ttsRuntime.loadTTSModel(ttsModel, voice: prefs.selectedVoice)
+                }))
+            }
+        }
+        if prefs.preloadSTTOnLaunch && !tightMemory {
+            let sttModel = prefs.resolvedSTTModel
+            if await downloadRuntime.isInstalled(modelID: sttModel.id),
+               await sttRuntime.loadedSTTModelID() != sttModel.id
+            {
+                steps.append(("Warming up speech recognition…", { [sttRuntime] in
+                    try await sttRuntime.loadSTTModel(sttModel)
+                }))
+            }
+        }
+        if prefs.preloadLLMOnLaunch && !tightMemory && !profile.isBelowRecommendedRAM {
+            let chatModel = resolvedChatModel
+            let isChatInstalled: Bool
+            if chatModel.isCustom {
+                isChatInstalled = true
+            } else {
+                isChatInstalled = await downloadRuntime.isInstalled(modelID: chatModel.id)
+            }
+            if isChatInstalled, await llmRuntime.loadedChatModelID() != chatModel.id {
+                let ctx = resolvedContextWindowPreset().tokenCount
+                steps.append(("Warming up \(chatModel.friendlyName)…", { [llmRuntime] in
+                    _ = try await llmRuntime.loadChatModel(chatModel, contextSize: ctx, kvPolicy: prefs.kvCachePolicy)
+                }))
+            }
+        }
+
+        guard !steps.isEmpty else {
+            startupPreload = StartupPreloadState()
+            return
+        }
+
+        startupPreload = StartupPreloadState(
+            isRunning: true,
+            isOverlayDismissed: false,
+            currentStepLabel: steps[0].0,
+            completedSteps: 0,
+            totalSteps: steps.count
+        )
+
+        for (index, step) in steps.enumerated() {
+            if Task.isCancelled { break }
+            startupPreload.currentStepLabel = step.0
+            try? await step.1()
+            startupPreload.completedSteps = index + 1
+        }
+        startupPreload.isRunning = false
+        await refreshDiagnostics()
+    }
+
+    // MARK: - Voice Preview Audition (All 10 Voices Without Closing Settings)
+
+    public func toggleVoicePreview(_ voice: SupertonicVoice) {
+        if playingPreviewVoice == voice || loadingPreviewVoice == voice {
+            stopVoicePreview()
+            return
+        }
+        stopVoicePreview()
+        loadingPreviewVoice = voice
+        let prefs = preferences
+        let ttsModel = prefs.resolvedTTSModel
+
+        voicePreviewTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.loadingPreviewVoice == voice { self.loadingPreviewVoice = nil }
+                if self.playingPreviewVoice == voice { self.playingPreviewVoice = nil }
+            }
+            do {
+                guard await self.downloadRuntime.isInstalled(modelID: ttsModel.id) else { return }
+                if await self.ttsRuntime.loadedTTSModelID() != ttsModel.id {
+                    try await self.ttsRuntime.loadTTSModel(ttsModel, voice: voice)
+                }
+                let sampleText = "Hi, I'm \(voice.firstName). Everything I say stays privately on your iPhone."
+                let audio = try await self.ttsRuntime.synthesize(
+                    text: sampleText,
+                    voice: voice,
+                    speed: prefs.ttsSpeed
+                )
+                try Task.checkCancellation()
+                self.loadingPreviewVoice = nil
+                self.playingPreviewVoice = voice
+                try await self.audioPipeline.enqueuePlayback(audio)
+                await self.audioPipeline.waitForPlaybackCompletion()
+            } catch {
+                // Cancelled or unavailable voice model; fail silently without disrupting settings.
+            }
+        }
+    }
+
+    public func stopVoicePreview() {
+        voicePreviewTask?.cancel()
+        voicePreviewTask = nil
+        loadingPreviewVoice = nil
+        playingPreviewVoice = nil
+        Task { await audioPipeline.stopPlaybackImmediately() }
+    }
+
+    // MARK: - Personal Memory Management
+
+    public func refreshMemory() {
+        let items = (try? conversationStore.fetchMemoryItems()) ?? []
+        memorySections = UserMemoryFormatter.groupBySection(items)
+    }
+
+    public func deleteMemoryItem(id: UUID) {
+        try? conversationStore.deleteMemoryItem(id: id)
+        refreshMemory()
+    }
+
+    public func deleteMemorySection(title: String) {
+        try? conversationStore.deleteMemorySection(title: title)
+        refreshMemory()
+    }
+
+    public func deleteAllMemory() {
+        try? conversationStore.deleteAllMemoryItems()
+        refreshMemory()
+    }
+
+    // MARK: - Offline Knowledge Packs & Portable `.salkpack` Share
+
+    public func refreshKnowledgePacks() async {
+        guard let knowledgeRuntime else {
+            knowledgePacks = []
+            return
+        }
+        knowledgePacks = await knowledgeRuntime.listPacks()
+    }
+
+    public func importKnowledgePack(from url: URL) async {
+        guard let importer = knowledgeFileImporter else { return }
+        isImportingKnowledgePack = true
+        knowledgeImportError = nil
+        defer { isImportingKnowledgePack = false }
+        do {
+            _ = try await importer(url)
+            await refreshKnowledgePacks()
+        } catch {
+            knowledgeImportError = error.localizedDescription
+        }
+    }
+
+    public func toggleKnowledgePack(packId: String, enabled: Bool) async {
+        await knowledgeRuntime?.setPackEnabled(packId: packId, enabled: enabled)
+        await refreshKnowledgePacks()
+    }
+
+    public func deleteKnowledgePack(packId: String) async {
+        await knowledgeRuntime?.deletePack(packId: packId)
+        await refreshKnowledgePacks()
+    }
+
+    public func chunksForKnowledgePack(packId: String) async -> [KnowledgeChunk] {
+        await knowledgeRuntime?.chunksForPack(packId: packId) ?? []
+    }
+
+    public func exportKnowledgePackShareURL(packId: String) async throws -> URL {
+        if let exporter = knowledgeShareExporter {
+            return try await exporter(packId)
+        }
+        guard let knowledgeRuntime else {
+            throw DocumentImportError.invalidSalkPack("Knowledge service unavailable.")
+        }
+        let (filename, json) = try await knowledgeRuntime.exportPackToSalkPack(packId: packId)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("salk-shared-packs", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(filename)
+        try Data(json.utf8).write(to: url, options: [.atomic])
+        return url
+    }
+
+    // MARK: - Experimental Custom GGUF Models
+
+    public func refreshCustomModels() async {
+        guard let customModelManager else {
+            customChatModels = []
+            modelManagerViewModel.syncCustomChatModels([])
+            return
+        }
+        let models = await customModelManager.listCustomDescriptors()
+        customChatModels = models
+        modelManagerViewModel.syncCustomChatModels(models)
+    }
+
+    public func clearCustomModelPrecheck() {
+        customModelPrecheck = nil
+        customModelError = nil
+    }
+
+    public func precheckCustomModelURL(_ rawUrl: String) async {
+        guard let customModelManager else {
+            customModelError = "Custom model manager is unavailable."
+            return
+        }
+        isCheckingCustomModel = true
+        customModelError = nil
+        defer { isCheckingCustomModel = false }
+        customModelPrecheck = await customModelManager.precheckCustomModelURL(rawUrl)
+    }
+
+    public func precheckCustomModelFile(url: URL) async {
+        guard let customModelManager else {
+            customModelError = "Custom model manager is unavailable."
+            return
+        }
+        isCheckingCustomModel = true
+        customModelError = nil
+        defer { isCheckingCustomModel = false }
+        customModelPrecheck = await customModelManager.precheckCustomModelFile(url: url)
+    }
+
+    @discardableResult
+    public func downloadCustomModel(customDisplayName: String? = nil) async -> Bool {
+        guard let customModelManager, let precheck = customModelPrecheck else { return false }
+        guard precheck.canProceed else {
+            customModelError = precheck.blockingReasons.first ?? "Model is incompatible."
+            return false
+        }
+
+        isDownloadingCustomModel = true
+        customModelError = nil
+        customModelDownloadProgress = 0
+        customModelDownloadBytes = 0
+        customModelDownloadTotalBytes = precheck.fileSizeBytes
+
+        do {
+            let descriptor = try await customModelManager.downloadCustomModel(
+                precheck: precheck,
+                customDisplayName: customDisplayName
+            ) { [weak self] fraction, written, total in
+                Task { @MainActor [weak self] in
+                    self?.customModelDownloadProgress = fraction
+                    self?.customModelDownloadBytes = written
+                    self?.customModelDownloadTotalBytes = total
+                }
+            }
+            isDownloadingCustomModel = false
+            customModelPrecheck = nil
+            await refreshCustomModels()
+            await modelManagerViewModel.refresh()
+            preferences.selectedChatModelID = descriptor.id
+            return true
+        } catch {
+            isDownloadingCustomModel = false
+            customModelError = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    public func importCustomModelFile(url: URL, customDisplayName: String? = nil) async -> Bool {
+        guard let customModelManager else { return false }
+        isDownloadingCustomModel = true
+        customModelError = nil
+        defer { isDownloadingCustomModel = false }
+        do {
+            let descriptor = try await customModelManager.importCustomModelFile(
+                url: url,
+                customDisplayName: customDisplayName
+            )
+            customModelPrecheck = nil
+            await refreshCustomModels()
+            await modelManagerViewModel.refresh()
+            preferences.selectedChatModelID = descriptor.id
+            return true
+        } catch {
+            customModelError = error.localizedDescription
+            return false
+        }
+    }
+
+    public func cancelCustomModelDownload() {
+        customModelDownloadTask?.cancel()
+        customModelDownloadTask = nil
+        Task { await customModelManager?.cancelDownload() }
+        isDownloadingCustomModel = false
+    }
+
+    public func selectCustomModel(_ model: ModelDescriptor) {
+        preferences.selectedChatModelID = model.id
+        modelManagerViewModel.syncSelectedModels(
+            chatID: model.id,
+            sttID: preferences.selectedSTTModelID,
+            ttsID: preferences.selectedTTSModelID
+        )
+    }
+
+    public func deleteCustomModel(id: String) async {
+        guard let customModelManager else { return }
+        if let existing = customChatModels.first(where: { $0.id == id }) {
+            await stopUsing(existing)
+            if await llmRuntime.loadedChatModelID() == id {
+                await llmRuntime.unloadChatModel()
+            }
+        }
+        try? await customModelManager.deleteCustomModel(id: id)
+        if preferences.selectedChatModelID == id {
+            preferences.selectedChatModelID = ModelCatalog.defaultChatModel.id
+        }
+        await refreshCustomModels()
+        await modelManagerViewModel.refresh()
+        await refreshDiagnostics()
     }
 
     /// Locking and unlocking quickly must never let "wake up" overtake "go to sleep", so changes run one at a time

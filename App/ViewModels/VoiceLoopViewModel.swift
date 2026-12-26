@@ -398,7 +398,7 @@ public final class VoiceLoopViewModel {
 
             let session = try await sttRuntime.startStreamingSession(
                 language: "en",
-                endOfTurnSilenceMs: 1200
+                endOfTurnSilenceMs: prefs.voicePauseTolerance.silenceMs
             )
             activeSTTSession = session
 
@@ -477,11 +477,19 @@ public final class VoiceLoopViewModel {
             // Summing up a long chat can take a moment, and the person may interrupt meanwhile.
             let context = await self.conversationContextProvider()
             guard !Task.isCancelled else { return }
+            let baseVoice = ConversationCompactor.systemPrompt(prefs.voiceSystemPrompt, memory: context.memory)
+            var fullVoicePrompt = baseVoice
+            if let mem = context.userMemoryPrompt, !mem.isEmpty {
+                fullVoicePrompt += "\n\n\(mem)"
+            }
+            if let kb = context.knowledgePromptIndex, !kb.isEmpty {
+                fullVoicePrompt += "\n\n\(kb)"
+            }
             let request = LLMGenerationRequest(
                 conversationID: context.conversationID,
                 modelID: chatModel.id,
                 messages: context.history + [userTurn],
-                systemPrompt: ConversationCompactor.systemPrompt(prefs.voiceSystemPrompt, memory: context.memory),
+                systemPrompt: fullVoicePrompt,
                 maxTokens: min(prefs.maxResponseTokens, 768),
                 temperature: prefs.temperature,
                 topP: prefs.topP,
@@ -575,6 +583,8 @@ public final class VoiceLoopViewModel {
                                 try? await ttsSession.writeText(sentence)
                             }
                         }
+                    case .toolStatus:
+                        break
                     case .completed(let stats):
                         finalStats = stats
                     }

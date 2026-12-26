@@ -68,6 +68,7 @@ class GenieXNpuLLMService(
     private val modelStore: QvacModelStore,
     private val memoryObserver: DeviceMemoryObserver,
     private val fallbackLlm: QvacLLMService,
+    private val customModelResolver: (String) -> ModelDescriptor? = { null },
 ) : LLMTelemetryRuntime {
 
     private val appContext = context.applicationContext
@@ -306,6 +307,7 @@ class GenieXNpuLLMService(
         }
         if (needsLoad) {
             val descriptor = ModelCatalog.model(request.modelID)
+                ?: customModelResolver(request.modelID)
                 ?: throw SalkRuntimeError.ModelNotInstalled(request.modelID)
             val policy = mutex.withLock { currentKVPolicy }
             loadChatModel(descriptor, request.contextSize, policy)
@@ -720,6 +722,14 @@ class GenieXNpuLLMService(
      * QVAC-downloaded GGUF directly with zero extra download.
      */
     private fun resolveLocalGguf(model: ModelDescriptor): Pair<File, String>? {
+        model.customLocalPath?.let { path ->
+            val customFile = File(path)
+            if (customFile.isFile) {
+                val quant = model.quantization.uppercase(Locale.ROOT).ifEmpty { "GGUF" }
+                return customFile to quant
+            }
+        }
+
         val npuDir = File(runtimeManager.homeDirectory, "npu-models")
         if (npuDir.isDirectory) {
             val paramToken = model.parameterCount.lowercase(Locale.ROOT)

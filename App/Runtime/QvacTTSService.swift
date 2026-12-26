@@ -14,6 +14,7 @@ public actor QvacTTSService: TTSRuntimeProtocol {
     private var loadedCatalogModelID: String?
     private var loadedRuntimeModelID: String?
     private var loadedVoice: SupertonicVoice = .f1
+    private var loadedSpeed: Double = 1.0
 
     public init(
         runtimeActor: QvacRuntimeActor,
@@ -30,11 +31,19 @@ public actor QvacTTSService: TTSRuntimeProtocol {
     }
 
     public func loadTTSModel(_ model: ModelDescriptor, voice: SupertonicVoice) async throws {
+        try await loadTTSModel(model, voice: voice, speed: loadedSpeed)
+    }
+
+    public func loadTTSModel(_ model: ModelDescriptor, voice: SupertonicVoice, speed: Double) async throws {
         guard await modelStore.isInstalled(modelID: model.id) else {
             throw SalkRuntimeError.modelNotInstalled(modelID: model.id)
         }
 
-        if loadedCatalogModelID == model.id, loadedRuntimeModelID != nil {
+        let clampedSpeed = min(1.4, max(0.75, speed))
+        if loadedCatalogModelID == model.id,
+           loadedRuntimeModelID != nil,
+           abs(loadedSpeed - clampedSpeed) < 0.02
+        {
             loadedVoice = voice
             return
         }
@@ -48,6 +57,8 @@ public actor QvacTTSService: TTSRuntimeProtocol {
             ttsEngine: model.ttsEngine ?? "supertonic",
             language: .en,
             voice: voice.voiceCode,
+            ttsSpeed: clampedSpeed,
+            ttsNumInferenceSteps: 6,
             useGpu: true
         )
         let loadRequest = LoadModelRequest.loadModelSrcRequest(
@@ -68,6 +79,7 @@ public actor QvacTTSService: TTSRuntimeProtocol {
             loadedCatalogModelID = model.id
             loadedRuntimeModelID = runtimeModelID
             loadedVoice = voice
+            loadedSpeed = clampedSpeed
             await runtimeActor.recordError(nil)
         } catch {
             let mapped = QvacErrorMapper.map(error, context: .modelLoad(modelID: model.id))
@@ -95,7 +107,7 @@ public actor QvacTTSService: TTSRuntimeProtocol {
             return TTSAudioChunk(samples: [], sampleRate: 24_000, channels: 1, isFinal: true)
         }
 
-        let runtimeModelID = try await ensureLoadedRuntimeModelID(preferredVoice: voice)
+        let runtimeModelID = try await ensureLoadedRuntimeModelID(preferredVoice: voice, speed: speed)
         let client = try await runtimeActor.ensureClient()
         let voiceOptions = QvacVoiceOptions(
             voice: voice.voiceCode,
@@ -128,7 +140,7 @@ public actor QvacTTSService: TTSRuntimeProtocol {
         speed: Double,
         accumulateSentences: Bool
     ) async throws -> any TTSStreamingSessionProtocol {
-        let runtimeModelID = try await ensureLoadedRuntimeModelID(preferredVoice: voice)
+        let runtimeModelID = try await ensureLoadedRuntimeModelID(preferredVoice: voice, speed: speed)
         let client = try await runtimeActor.ensureClient()
         let voiceOptions = QvacVoiceOptions(
             voice: voice.voiceCode,
@@ -150,14 +162,15 @@ public actor QvacTTSService: TTSRuntimeProtocol {
 
     // MARK: - Internal Helpers
 
-    private func ensureLoadedRuntimeModelID(preferredVoice: SupertonicVoice) async throws -> String {
-        if let loadedRuntimeModelID {
+    private func ensureLoadedRuntimeModelID(preferredVoice: SupertonicVoice, speed: Double) async throws -> String {
+        let clampedSpeed = min(1.4, max(0.75, speed))
+        if let loadedRuntimeModelID, abs(loadedSpeed - clampedSpeed) < 0.02 {
             return loadedRuntimeModelID
         }
-        let defaultModel = ModelCatalog.defaultTTSModel
-        try await loadTTSModel(defaultModel, voice: preferredVoice)
+        let targetModel = loadedCatalogModelID.flatMap { ModelCatalog.model(id: $0) } ?? ModelCatalog.defaultTTSModel
+        try await loadTTSModel(targetModel, voice: preferredVoice, speed: clampedSpeed)
         guard let runtimeModelID = loadedRuntimeModelID else {
-            throw SalkRuntimeError.modelNotInstalled(modelID: defaultModel.id)
+            throw SalkRuntimeError.modelNotInstalled(modelID: targetModel.id)
         }
         return runtimeModelID
     }

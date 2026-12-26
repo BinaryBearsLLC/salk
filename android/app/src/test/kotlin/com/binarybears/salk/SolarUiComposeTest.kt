@@ -3,6 +3,7 @@ package com.binarybears.salk
 import android.app.Application
 import android.provider.Settings
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -14,7 +15,15 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.CustomModelCompatibility
+import com.binarybears.salk.core.domain.CustomModelEntry
+import com.binarybears.salk.core.domain.CustomModelPrecheckResult
 import com.binarybears.salk.core.domain.HardwareBackendMode
+import com.binarybears.salk.core.domain.KnowledgeChunk
+import com.binarybears.salk.core.domain.KnowledgePack
+import com.binarybears.salk.core.domain.KnowledgeSearchResponse
+import com.binarybears.salk.core.domain.VoicePacePreset
+import com.binarybears.salk.core.domain.VoicePauseTolerance
 import com.binarybears.salk.core.eval.EvalCaseResult
 import com.binarybears.salk.core.eval.EvalCategory
 import com.binarybears.salk.core.eval.EvalCategorySummary
@@ -23,13 +32,16 @@ import com.binarybears.salk.core.eval.EvalRunReport
 import com.binarybears.salk.core.eval.EvalSpeedSummary
 import com.binarybears.salk.core.eval.SALK_EVAL_SCHEMA_VERSION
 import com.binarybears.salk.core.eval.SALK_EVAL_SUITE_VERSION
+import com.binarybears.salk.core.protocols.KnowledgeRuntime
 import com.binarybears.salk.core.protocols.MockSalkRuntime
 import com.binarybears.salk.persistence.InMemoryConversationStore
 import com.binarybears.salk.persistence.InMemoryPreferencesStore
 import com.binarybears.salk.runtime.EvalRunUiState
 import com.binarybears.salk.ui.RootScreen
 import com.binarybears.salk.ui.models.ModelManagerScreen
+import com.binarybears.salk.ui.settings.CustomModelSheetContent
 import com.binarybears.salk.ui.settings.DiagnosticsScreen
+import com.binarybears.salk.ui.settings.KnowledgePacksScreen
 import com.binarybears.salk.ui.settings.SalkEvalSheet
 import com.binarybears.salk.ui.settings.SettingsScreen
 import com.binarybears.salk.ui.theme.SalkTheme
@@ -67,6 +79,7 @@ class SolarUiComposeTest {
         onboardingDone: Boolean = true,
         isNpuHardwareAvailable: Boolean = false,
         diskAssistedContext: Boolean = false,
+        knowledgeRuntime: KnowledgeRuntime? = null,
         replyTokens: List<String> = listOf(
             "## Offline Result\n\n",
             "Salk works **100% locally**.\n\n",
@@ -97,6 +110,7 @@ class SolarUiComposeTest {
                     diskAssistedContext = diskAssistedContext,
                 ),
             ),
+            knowledgeRuntime = knowledgeRuntime,
             isNpuHardwareAvailable = isNpuHardwareAvailable,
         )
         runBlocking { app.bootstrap() }
@@ -523,6 +537,163 @@ class SolarUiComposeTest {
         composeRule.onNodeWithText("PER-CASE DETAILS (24/28)").performScrollTo().performClick()
         composeRule.onNodeWithText("Alpine safety channel lookup").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("• Response contained raw Markdown formatting.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun voiceSettingsSpeakingSpeedAndListeningPauseUpdatePreferences() {
+        val app = makeApp(preinstalled = true, onboardingDone = true)
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                SettingsScreen(
+                    appViewModel = app,
+                    onClose = {},
+                    onOpenModels = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Voice & Speech").performClick()
+        composeRule.onNodeWithText("Speaking speed").assertIsDisplayed()
+        composeRule.onNodeWithText("Listening pause").assertIsDisplayed()
+
+        // Pick Brisk speaking speed
+        composeRule.onNodeWithText("Speaking speed").performClick()
+        composeRule.onNodeWithText("Relaxed").assertIsDisplayed()
+        composeRule.onNodeWithText("Normal").assertIsDisplayed()
+        composeRule.onNodeWithText("Brisk").performClick()
+        assertEquals(VoicePacePreset.BRISK, app.uiState.value.preferences.voicePace)
+
+        // Pick Patient listening pause
+        composeRule.onNodeWithText("Listening pause").performClick()
+        composeRule.onNodeWithText("Quick").assertIsDisplayed()
+        composeRule.onNodeWithText("Balanced").assertIsDisplayed()
+        composeRule.onNodeWithText("Patient").performClick()
+        assertEquals(VoicePauseTolerance.PATIENT, app.uiState.value.preferences.voicePauseTolerance)
+    }
+
+    @Test
+    fun knowledgePacksScreenShowsShareSalkPackButton() {
+        val stubKnowledge = object : KnowledgeRuntime {
+            private val pack = KnowledgePack(
+                id = "pack-1",
+                title = "Alpine Field Guide",
+                sourceType = "pdf",
+                enabled = true,
+                chunkCount = 4,
+                sizeBytes = 4096L,
+                sectionTitles = listOf("Fire Starting", "Shelter"),
+            )
+
+            override suspend fun listPacks(): List<KnowledgePack> = listOf(pack)
+            override suspend fun listChunks(packId: String): List<KnowledgeChunk> = emptyList()
+            override suspend fun importTextDocument(
+                title: String,
+                rawText: String,
+                sourceType: String,
+                description: String,
+            ): KnowledgePack = pack
+
+            override suspend fun setPackEnabled(packId: String, enabled: Boolean) = Unit
+            override suspend fun deletePack(packId: String) = Unit
+            override suspend fun search(
+                query: String,
+                packTitleFilter: String?,
+                maxResults: Int,
+            ): KnowledgeSearchResponse = KnowledgeSearchResponse(query = query, hits = emptyList())
+        }
+        val app = makeApp(preinstalled = true, onboardingDone = true, knowledgeRuntime = stubKnowledge)
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                KnowledgePacksScreen(appViewModel = app, onBack = {})
+            }
+        }
+
+        composeRule.onNodeWithText("Alpine Field Guide").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Share Alpine Field Guide").assertIsDisplayed()
+    }
+
+    @Test
+    fun customModelRequiresExperimentalWarningBeforeOpeningSheet() {
+        val app = makeApp(preinstalled = true, onboardingDone = true)
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                SettingsScreen(
+                    appViewModel = app,
+                    onClose = {},
+                    onOpenModels = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Advanced").performScrollTo().performClick()
+        composeRule.onNodeWithText("Custom model (Experimental)").performScrollTo().performClick()
+
+        // Mandatory warning popup appears first; Cancel blocks access to the Custom Model sheet
+        composeRule.onNodeWithText("Experimental feature").assertIsDisplayed()
+        composeRule.onNodeWithText("Cancel").performClick()
+        assertEquals(0, composeRule.onAllNodesWithText("From link (URL)").fetchSemanticsNodes().size)
+
+        // Confirming "I understand, continue" opens the Custom Model sheet
+        composeRule.onNodeWithText("Custom model (Experimental)").performScrollTo().performClick()
+        composeRule.onNodeWithText("I understand, continue").performClick()
+        composeRule.onNodeWithText("From link (URL)").assertIsDisplayed()
+        composeRule.onNodeWithText("Local file (.gguf)").assertIsDisplayed()
+    }
+
+    @Test
+    fun customModelSheetRendersIncompatiblePrecheckDisabledAndCustomModelsList() {
+        val incompatible = CustomModelPrecheckResult(
+            compatibility = CustomModelCompatibility.INCOMPATIBLE,
+            normalizedUrl = "https://huggingface.co/example/huge-q4.gguf",
+            fileName = "huge-q4.gguf",
+            suggestedName = "Huge Model 70B",
+            quantization = "Q4_K_M",
+            parameterEstimate = "70B",
+            fileSizeBytes = 40_000_000_000L,
+            estimatedActiveRamBytes = 46_000_000_000L,
+            requiredFreeDiskBytes = 42_000_000_000L,
+            hasGgufHeader = true,
+            freeDiskOk = false,
+            ramSummary = "Exceeds device RAM",
+            blockingReasons = listOf("Model is too large for this phone's memory."),
+        )
+        val installedCustom = CustomModelEntry(
+            id = "custom-tiny",
+            displayName = "Tiny Field Model",
+            localFileName = "tiny.gguf",
+            fileSizeBytes = 650_000_000L,
+            quantization = "Q4_K_M",
+            parameterEstimate = "1B",
+        )
+        composeRule.setContent {
+            SalkTheme(darkTheme = false) {
+                CustomModelSheetContent(
+                    customModels = listOf(installedCustom),
+                    selectedModelId = ModelCatalog.qwen35_4B.id,
+                    precheck = incompatible,
+                    isPrechecking = false,
+                    downloadProgress = null,
+                    isImporting = false,
+                    errorMessage = null,
+                    hasSelectedLocalFile = false,
+                    onCheckUrl = {},
+                    onPickLocalFile = {},
+                    onDownloadPrechecked = { _, _ -> },
+                    onImportLocalFile = {},
+                    onCancelDownload = {},
+                    onSelectModel = {},
+                    onDeleteModel = {},
+                    onClearPrecheck = {},
+                    onDismissError = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Too large / Incompatible").assertIsDisplayed()
+        composeRule.onNodeWithText("Download & add model").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithText("Tiny Field Model").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Experimental").performScrollTo().assertIsDisplayed()
     }
 
     @Test

@@ -52,6 +52,7 @@ public enum ContextWindowPreset: Int, Codable, Sendable, CaseIterable, Hashable,
     case standard8K = 8192
     case extended16K = 16384
     case large32K = 32768
+    case ultra64K = 65536
 
     public var id: Int { rawValue }
 
@@ -63,6 +64,7 @@ public enum ContextWindowPreset: Int, Codable, Sendable, CaseIterable, Hashable,
         case .standard8K: "8K"
         case .extended16K: "16K"
         case .large32K: "32K"
+        case .ultra64K: "64K"
         }
     }
 
@@ -72,6 +74,7 @@ public enum ContextWindowPreset: Int, Codable, Sendable, CaseIterable, Hashable,
         case .standard8K: "Balanced default for 8 GB iPhones"
         case .extended16K: "Longer chats · Best with Q8/Q4 KV cache"
         case .large32K: "Extended context · Recommended for 12 GB+ RAM"
+        case .ultra64K: "Ultra-long context · Requires Extended SSD mode"
         }
     }
 
@@ -81,6 +84,7 @@ public enum ContextWindowPreset: Int, Codable, Sendable, CaseIterable, Hashable,
         case .standard8K: 8
         case .extended16K: 8
         case .large32K: 12
+        case .ultra64K: 12
         }
     }
 
@@ -99,26 +103,50 @@ public enum ContextWindowPreset: Int, Codable, Sendable, CaseIterable, Hashable,
         }
     }
 
-    /// Maximum safe context window preset for the given physical RAM.
-    public static func maximumSafe(forPhysicalMemoryBytes bytes: UInt64) -> ContextWindowPreset {
+    /// Maximum safe context window preset for the given physical RAM (and optional SSD disk extension).
+    public static func maximumSafe(
+        forPhysicalMemoryBytes bytes: UInt64,
+        allowDiskExtension: Bool = false,
+        freeDiskSpaceBytes: Int64 = 0
+    ) -> ContextWindowPreset {
+        let ssdUnlocked = allowDiskExtension && freeDiskSpaceBytes >= 6_000_000_000
         if bytes >= MemoryBudgetGuard.highMemoryTierThresholdBytes {
-            return .large32K
+            return ssdUnlocked ? .ultra64K : .large32K
         } else if bytes >= MemoryBudgetGuard.recommendedMinimumPhysicalRAMBytes {
-            return .extended16K
+            return ssdUnlocked ? .large32K : .extended16K
         } else {
-            return .standard8K
+            return ssdUnlocked ? .extended16K : .standard8K
         }
     }
 
     /// Returns all context presets safe to expose for the device's physical memory.
-    public static func safePresets(forPhysicalMemoryBytes bytes: UInt64) -> [ContextWindowPreset] {
-        let ceiling = maximumSafe(forPhysicalMemoryBytes: bytes)
+    public static func safePresets(
+        forPhysicalMemoryBytes bytes: UInt64,
+        allowDiskExtension: Bool = false,
+        freeDiskSpaceBytes: Int64 = 0
+    ) -> [ContextWindowPreset] {
+        let ceiling = maximumSafe(
+            forPhysicalMemoryBytes: bytes,
+            allowDiskExtension: allowDiskExtension,
+            freeDiskSpaceBytes: freeDiskSpaceBytes
+        )
         return allCases.filter { $0 <= ceiling }
     }
 
     /// Clamps this preset so it does not exceed the safe ceiling for the device's physical RAM.
-    public func clamped(forPhysicalMemoryBytes bytes: UInt64) -> ContextWindowPreset {
-        min(self, Self.maximumSafe(forPhysicalMemoryBytes: bytes))
+    public func clamped(
+        forPhysicalMemoryBytes bytes: UInt64,
+        allowDiskExtension: Bool = false,
+        freeDiskSpaceBytes: Int64 = 0
+    ) -> ContextWindowPreset {
+        min(
+            self,
+            Self.maximumSafe(
+                forPhysicalMemoryBytes: bytes,
+                allowDiskExtension: allowDiskExtension,
+                freeDiskSpaceBytes: freeDiskSpaceBytes
+            )
+        )
     }
 }
 
@@ -208,6 +236,15 @@ public struct HybridCheckpointConfig: Codable, Sendable, Hashable {
     }
 
     public static let diskBackedDefault = HybridCheckpointConfig()
+
+    public static let diskExtended = HybridCheckpointConfig(
+        cacheCheckpointStorage: "disk",
+        cacheCheckpoints: 3,
+        cacheRamMib: 0,
+        cacheCheckpointsMaxBytes: 1_073_741_824,
+        fit: true,
+        fitCtx: 4096
+    )
 }
 
 /// Resilient KV-cache loading policy producing an ordered fallback ladder and Qwen3.5 checkpoint config.

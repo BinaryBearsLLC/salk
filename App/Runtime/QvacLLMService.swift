@@ -17,7 +17,10 @@ public actor QvacLLMService: LLMRuntimeProtocol {
     private var currentKVFormat: String = "Not Loaded"
     private var currentBackendDevice: String = "Not Loaded"
     private var currentContextSize: Int = ContextWindowPreset.standard8K.tokenCount
+    private var requestedContextSize: Int = ContextWindowPreset.standard8K.tokenCount
     private var currentKVPolicy: KVCachePolicy = .default
+    private var currentDiskAssisted: Bool = false
+    private var hardwareBackendMode: HardwareBackendMode = .auto
     private var lastLoadResult: LLMLoadResult?
 
     private var activeRun: QvacCompletionRun?
@@ -53,6 +56,22 @@ public actor QvacLLMService: LLMRuntimeProtocol {
 
     public func backendDevice() async -> String {
         loadedCatalogModelID == nil ? "Not Loaded" : currentBackendDevice
+    }
+
+    public func activeContextSize() async -> Int? {
+        loadedRuntimeModelID == nil ? nil : currentContextSize
+    }
+
+    public func didContextFallback() async -> Bool {
+        loadedRuntimeModelID != nil && currentContextSize < requestedContextSize
+    }
+
+    public func isDiskAssistedMemory() async -> Bool {
+        loadedRuntimeModelID != nil && currentDiskAssisted
+    }
+
+    public func setHardwareBackendMode(_ mode: HardwareBackendMode) async {
+        hardwareBackendMode = mode
     }
 
     public func assessModelFit(model: ModelDescriptor, contextSize: Int) async throws -> LLMModelFitAssessment {
@@ -142,12 +161,25 @@ public actor QvacLLMService: LLMRuntimeProtocol {
         contextSize: Int,
         kvPolicy: KVCachePolicy
     ) async throws -> LLMLoadResult {
-        guard await modelStore.isInstalled(modelID: model.id) else {
+        let isCustomAvailable = model.isCustom && (model.customLocalPath.map { FileManager.default.fileExists(atPath: $0) } ?? false)
+        let isAvailable: Bool
+        if isCustomAvailable {
+            isAvailable = true
+        } else {
+            isAvailable = await modelStore.isInstalled(modelID: model.id)
+        }
+        guard isAvailable else {
             throw SalkRuntimeError.modelNotInstalled(modelID: model.id)
         }
 
         let physicalMemory = memoryObserver.currentPhysicalMemoryBytes()
-        let maxSafeContext = ContextWindowPreset.maximumSafe(forPhysicalMemoryBytes: physicalMemory).tokenCount
+        let freeDisk = memoryObserver.currentFreeDiskBytes()
+        let allowDiskExt = kvPolicy.checkpointConfig.cacheCheckpoints > 1
+        let maxSafeContext = ContextWindowPreset.maximumSafe(
+            forPhysicalMemoryBytes: physicalMemory,
+            allowDiskExtension: allowDiskExt,
+            freeDiskSpaceBytes: freeDisk
+        ).tokenCount
         let resolvedContext = max(2048, min(contextSize, maxSafeContext))
 
         if loadedCatalogModelID == model.id,
@@ -175,6 +207,12 @@ public actor QvacLLMService: LLMRuntimeProtocol {
         let checkpointStorage: LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage =
             kvPolicy.checkpointConfig.cacheCheckpointStorage == "memory" ? .memory : .disk
 
+        let isCpuMode = hardwareBackendMode == .cpu
+        let backendSelection: [LoadModelSrcRequestLlamacppCompletionModelConfigBackendItem] =
+            isCpuMode ? [.auto] : [.metal, .auto]
+        let gpuLayersValue: Double = isCpuMode ? 0.0 : 999.0
+        let kvOffloadValue: Bool = !isCpuMode
+
         var lastFailure: Error?
 
         for (index, attempt) in attempts.enumerated() {
@@ -189,9 +227,11 @@ public actor QvacLLMService: LLMRuntimeProtocol {
             }
 
             let config = LoadModelSrcRequestLlamacppCompletionModelConfig(
-                backend: [.metal, .auto],
+                backend: backendSelection,
                 ctxSize: Double(resolvedContext),
+                gpuLayers: gpuLayersValue,
                 loadMode: .mmap,
+                tools: true,
                 cacheCheckpoints: kvPolicy.checkpointConfig.cacheCheckpoints,
                 cacheCheckpointsMaxBytes: kvPolicy.checkpointConfig.cacheCheckpointsMaxBytes,
                 cacheCheckpointStorage: checkpointStorage,
@@ -200,17 +240,19 @@ public actor QvacLLMService: LLMRuntimeProtocol {
                 cacheTypeK: attempt.cacheTypeK,
                 cacheTypeV: attempt.cacheTypeV,
                 flashAttention: flashAttn,
+                kvOffload: kvOffloadValue,
                 fit: kvPolicy.checkpointConfig.fit,
                 fitCtx: min(kvPolicy.checkpointConfig.fitCtx, resolvedContext)
             )
 
+            let resolvedModelSrc = model.isCustom ? (model.customLocalPath ?? model.src) : model.src
             let loadRequest = LoadModelRequest.loadModelSrcRequest(
                 .llamacppCompletion(
                     LoadModelSrcRequestLlamacppCompletion(
-                        modelSrc: model.src,
-                        modelName: model.qvacConstantName,
-                        sha256Checksum: model.sha256Checksum.isEmpty ? nil : model.sha256Checksum,
-                        requireSecureTransport: true,
+                        modelSrc: resolvedModelSrc,
+                        modelName: model.isCustom ? nil : model.qvacConstantName,
+                        sha256Checksum: (model.isCustom || model.sha256Checksum.isEmpty) ? nil : model.sha256Checksum,
+                        requireSecureTransport: !model.isCustom,
                         modelFitPolicy: .log,
                         modelConfig: config
                     )
@@ -222,9 +264,11 @@ public actor QvacLLMService: LLMRuntimeProtocol {
                 loadedCatalogModelID = model.id
                 loadedRuntimeModelID = runtimeModelID
                 currentKVFormat = attempt.displayLabel
-                currentBackendDevice = "Metal"
+                currentBackendDevice = isCpuMode ? "CPU" : "Metal (GPU)"
+                requestedContextSize = contextSize
                 currentContextSize = resolvedContext
                 currentKVPolicy = kvPolicy
+                currentDiskAssisted = allowDiskExt
                 await runtimeActor.recordError(nil)
 
                 let result = LLMLoadResult(
@@ -232,7 +276,8 @@ public actor QvacLLMService: LLMRuntimeProtocol {
                     resolvedContextSize: resolvedContext,
                     appliedAttempt: attempt,
                     backendDevice: currentBackendDevice,
-                    usedFallback: index > 0
+                    usedFallback: index > 0 || resolvedContext < contextSize,
+                    isDiskAssistedMemory: allowDiskExt
                 )
                 lastLoadResult = result
                 return result
@@ -400,11 +445,23 @@ public actor QvacLLMService: LLMRuntimeProtocol {
                 requestId: qvacRequestId()
             )
 
-            let run = try client.completion.run(
-                modelId: runtimeModelID,
-                history: history,
-                options: options
-            )
+            let tools = Self.buildTools(request: request, continuation: continuation)
+            let run: QvacCompletionRun
+            if tools.isEmpty {
+                run = try client.completion.run(
+                    modelId: runtimeModelID,
+                    history: history,
+                    options: options
+                )
+            } else {
+                run = try client.completion.orchestrate(
+                    modelId: runtimeModelID,
+                    history: history,
+                    tools: tools,
+                    maxToolTurns: 4,
+                    options: options
+                )
+            }
             activeRun = run
             defer {
                 if activeRun?.requestId == run.requestId {
@@ -497,9 +554,8 @@ public actor QvacLLMService: LLMRuntimeProtocol {
             }
 
             let promptEvalTps: Double
-            let uncachedPrompt = max(0, promptTokens - cachedTokens)
-            if uncachedPrompt > 0, ttftMs > 0 {
-                promptEvalTps = Double(uncachedPrompt) / (ttftMs / 1000.0)
+            if promptTokens > 0, ttftMs > 0 {
+                promptEvalTps = Double(promptTokens) / (ttftMs / 1000.0)
             } else {
                 promptEvalTps = 0
             }
@@ -538,6 +594,155 @@ public actor QvacLLMService: LLMRuntimeProtocol {
                 await runtimeActor.recordError(mapped.localizedDescription)
                 continuation.finish(throwing: mapped)
             }
+        }
+    }
+
+    // MARK: - Tool Orchestration Builders
+
+    private static func buildTools(
+        request: LLMGenerationRequest,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) -> [QvacTool] {
+        var tools: [QvacTool] = []
+
+        if request.enableWebSearch, let handler = request.webSearchHandler {
+            tools.append(
+                QvacTool(
+                    name: "web_search",
+                    description: "Search the live internet for current real-time facts, news, weather, or recent events.",
+                    parameters: [
+                        "query": QvacToolParameter(.string, description: "Focused web search query")
+                    ],
+                    required: ["query"],
+                    handler: { args in
+                        let query = args["query"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !query.isEmpty else {
+                            return .object(["status": .string("error"), "error": .string("Search query must not be empty.")])
+                        }
+                        continuation.yield(.toolStatus("Searching the web…"))
+                        let outcome = await handler(query)
+                        continuation.yield(.toolStatus(nil))
+                        return encodeWebSearchOutcome(query: query, outcome: outcome)
+                    }
+                )
+            )
+        }
+
+        if request.enableUserMemory, let handler = request.saveMemoryHandler {
+            tools.append(
+                QvacTool(
+                    name: "remember_fact",
+                    description: "Save a durable personal fact, preference, or ongoing project strictly on this device.",
+                    parameters: [
+                        "section": QvacToolParameter(.string, description: "Short section title such as Profile, Preferences, Work, Projects, Interests, Goals"),
+                        "fact": QvacToolParameter(.string, description: "Concise durable fact to remember"),
+                    ],
+                    required: ["section", "fact"],
+                    handler: { args in
+                        let section = args["section"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "General"
+                        let fact = args["fact"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !fact.isEmpty else {
+                            return .object(["status": .string("error"), "error": .string("Fact must not be empty.")])
+                        }
+                        continuation.yield(.toolStatus("Saving to memory…"))
+                        let outcome = await handler(section.isEmpty ? "General" : section, fact)
+                        continuation.yield(.toolStatus(nil))
+                        return encodeSaveMemoryOutcome(outcome)
+                    }
+                )
+            )
+        }
+
+        if request.enableKnowledgeSearch, let handler = request.knowledgeSearchHandler {
+            tools.append(
+                QvacTool(
+                    name: "search_knowledge",
+                    description: "Search the user's active offline Knowledge Packs (PDFs, manuals, guides) on this iPhone.",
+                    parameters: [
+                        "query": QvacToolParameter(.string, description: "Focused search keywords"),
+                        "pack": QvacToolParameter(.string, description: "Optional Knowledge Pack title filter"),
+                    ],
+                    required: ["query"],
+                    handler: { args in
+                        let query = args["query"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let pack = args["pack"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !query.isEmpty else {
+                            return .object(["status": .string("error"), "error": .string("Query must not be empty.")])
+                        }
+                        continuation.yield(.toolStatus("Searching knowledge packs…"))
+                        let outcome = await handler(query, pack?.isEmpty == true ? nil : pack)
+                        continuation.yield(.toolStatus(nil))
+                        return encodeKnowledgeOutcome(query: query, outcome: outcome)
+                    }
+                )
+            )
+        }
+
+        return tools
+    }
+
+    private static func encodeWebSearchOutcome(query: String, outcome: WebSearchToolOutcome) -> JSONValue {
+        switch outcome {
+        case .results(let response):
+            let items: [JSONValue] = response.results.map { item in
+                .object([
+                    "title": .string(item.title),
+                    "url": .string(item.url),
+                    "snippet": .string(item.snippet),
+                ])
+            }
+            return .object([
+                "status": .string("ok"),
+                "query": .string(query),
+                "results": .array(items),
+                "instruction": .string("Synthesize a clear, direct, accurate answer grounded in these results."),
+            ])
+        case .denied:
+            return .object(["status": .string("denied"), "message": .string("The user declined live web search. Answer offline or state clearly that live data is unavailable.")])
+        case .offline:
+            return .object(["status": .string("offline"), "message": .string("This iPhone is offline. State clearly that live internet data is unavailable.")])
+        case .error(let msg):
+            return .object(["status": .string("error"), "message": .string(msg)])
+        }
+    }
+
+    private static func encodeSaveMemoryOutcome(_ outcome: SaveMemoryToolOutcome) -> JSONValue {
+        switch outcome {
+        case .saved(let section, let fact):
+            return .object(["status": .string("saved"), "section": .string(section), "fact": .string(fact)])
+        case .duplicate(let section, let fact):
+            return .object(["status": .string("already_saved"), "section": .string(section), "fact": .string(fact)])
+        case .disabled:
+            return .object(["status": .string("disabled"), "message": .string("Personal memory is turned off.")])
+        case .error(let msg):
+            return .object(["status": .string("error"), "message": .string(msg)])
+        }
+    }
+
+    private static func encodeKnowledgeOutcome(query: String, outcome: KnowledgeToolOutcome) -> JSONValue {
+        switch outcome {
+        case .results(let response):
+            let hits: [JSONValue] = response.hits.map { hit in
+                var obj: [String: JSONValue] = [
+                    "pack": .string(hit.packTitle),
+                    "section": .string(hit.sectionTitle),
+                    "excerpt": .string(hit.excerpt),
+                ]
+                if let page = hit.pageNumber {
+                    obj["page"] = .number(Double(page))
+                }
+                return .object(obj)
+            }
+            return .object([
+                "status": .string(hits.isEmpty ? "no_matches" : "ok"),
+                "query": .string(query),
+                "results": .array(hits),
+                "instruction": .string("Cite matching passages inline as [Pack · Section]. Add appropriate safety caution on medical or foraging topics."),
+            ])
+        case .noPacksEnabled:
+            return .object(["status": .string("no_packs_enabled"), "message": .string("No offline Knowledge Packs are currently enabled.")])
+        case .error(let msg):
+            return .object(["status": .string("error"), "message": .string(msg)])
         }
     }
 

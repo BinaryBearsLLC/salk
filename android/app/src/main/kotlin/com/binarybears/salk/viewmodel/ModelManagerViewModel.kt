@@ -49,6 +49,7 @@ data class DownloadPackProgress(
 data class ModelManagerUiState(
     val stateMachine: DownloadStateMachine = DownloadStateMachine(),
     val storageSummary: StorageSummary = StorageSummary(),
+    val customChatModels: List<ModelDescriptor> = emptyList(),
     val activeChatModelID: String = ModelCatalog.defaultChatModel.id,
     val activeSTTModelID: String = ModelCatalog.defaultSTTModel.id,
     val activeTTSModelID: String = ModelCatalog.defaultTTSModel.id,
@@ -72,8 +73,11 @@ data class ModelManagerUiState(
         ModelCategory.TTS -> activeTTSModelID == model.id
     }
 
+    val allChatModels: List<ModelDescriptor>
+        get() = ModelCatalog.chatModels + customChatModels
+
     val hasInstalledChatModel: Boolean
-        get() = ModelCatalog.chatModels.any { stateMachine.state(it.id).isInstalled }
+        get() = allChatModels.any { stateMachine.state(it.id).isInstalled }
 
     val isMissingChatModel: Boolean
         get() = hasCheckedFiles && !hasInstalledChatModel
@@ -88,10 +92,10 @@ data class ModelManagerUiState(
         get() = hasInstalledSTTModel && hasInstalledTTSModel
 
     val anyActiveDownload: Boolean
-        get() = ModelCatalog.all.any { stateMachine.state(it.id).isActive }
+        get() = (ModelCatalog.all + customChatModels).any { stateMachine.state(it.id).isActive }
 
     val installedModels: List<ModelDescriptor>
-        get() = ModelCatalog.all.filter { stateMachine.state(it.id).isInstalled }
+        get() = (ModelCatalog.all + customChatModels).filter { stateMachine.state(it.id).isInstalled }
 
     val isWaitingForWiFi: Boolean
         get() = pendingDownloadIDs.isNotEmpty() && isOnMobileData && !allowsMobileData && !isOffline
@@ -154,6 +158,7 @@ class ModelManagerViewModel(
     private val onModelsChanged: (suspend () -> Unit)? = null,
     private val onPendingDownloadsChanged: ((List<String>) -> Unit)? = null,
     private val onWillDelete: (suspend (ModelDescriptor) -> Unit)? = null,
+    private val customModelsProvider: () -> List<ModelDescriptor> = { emptyList() },
 ) {
     private val _uiState = MutableStateFlow(
         ModelManagerUiState(
@@ -177,6 +182,7 @@ class ModelManagerViewModel(
         }
 
     suspend fun refresh() {
+        val customChat = customModelsProvider()
         val installed = downloadRuntime.installedModels()
         val storage = downloadRuntime.storageSummary()
         val loadedChat = llmRuntime.loadedChatModelID()
@@ -186,6 +192,7 @@ class ModelManagerViewModel(
         _uiState.update { state ->
             state.copy(
                 stateMachine = state.stateMachine.syncInstalledRecords(installed),
+                customChatModels = customChat,
                 hasCheckedFiles = true,
                 storageSummary = storage,
                 loadedChatModelID = loadedChat,
@@ -200,7 +207,11 @@ class ModelManagerViewModel(
 
     private suspend fun switchAwayFromMissingModel(category: ModelCategory) {
         val s = _uiState.value
-        val models = ModelCatalog.models(category)
+        val models = if (category == ModelCategory.CHAT) {
+            ModelCatalog.chatModels + s.customChatModels
+        } else {
+            ModelCatalog.models(category)
+        }
         val current = models.firstOrNull { s.isSelected(it) }
         if (current != null && s.isInstalled(current)) return
         val replacement = models.firstOrNull { s.isInstalled(it) } ?: return

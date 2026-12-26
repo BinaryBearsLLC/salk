@@ -56,6 +56,12 @@ struct SalkApp: App {
                 downloadRuntime: runtime.downloads,
                 audioPipeline: runtime.audio,
                 lifecycleRuntime: runtime.lifecycle,
+                webSearchRuntime: runtime.webSearch,
+                knowledgeRuntime: runtime.knowledge,
+                knowledgeFileImporter: { url in try await runtime.knowledgeService.importFileURL(url) },
+                knowledgeShareExporter: { packId in try await runtime.knowledgeService.exportPackToTempFileURL(packId: packId) },
+                deviceBenchmarkRunner: { await runtime.deviceBenchmarkService.runBenchmark() },
+                customModelManager: runtime.customModelManager,
                 modelContainer: container,
                 preferencesStore: SalkPreferencesStore(),
                 startSystemObservers: true

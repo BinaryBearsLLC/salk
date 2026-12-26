@@ -5,6 +5,7 @@ import SwiftUI
 public struct RootView: View {
     @Bindable public var appViewModel: AppViewModel
 
+    @State private var isDiskInfoPresented = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(appViewModel: AppViewModel) {
@@ -21,6 +22,11 @@ public struct RootView: View {
                 OnboardingView(
                     modelManager: appViewModel.modelManagerViewModel,
                     recommendedChatModel: appViewModel.preferences.resolvedChatModel,
+                    deviceBenchmark: appViewModel.deviceBenchmark,
+                    isRunningDeviceCheck: appViewModel.isRunningDeviceCheck,
+                    contextMemoryMode: appViewModel.preferences.contextMemoryMode,
+                    onRunDeviceCheck: { await appViewModel.runDeviceCheck() },
+                    onSelectContextMode: { appViewModel.setContextMemoryMode($0) },
                     onComplete: { question in
                         appViewModel.completeOnboarding(firstQuestion: question)
                     }
@@ -28,6 +34,15 @@ public struct RootView: View {
                 .transition(.opacity)
             } else {
                 main
+                    .overlay {
+                        if appViewModel.startupPreload.showSplashOverlay {
+                            StartupPreloadOverlayView(
+                                state: appViewModel.startupPreload,
+                                onDismiss: { appViewModel.dismissStartupPreloadOverlay() }
+                            )
+                            .transition(.opacity)
+                        }
+                    }
                     .transition(.opacity)
             }
         }
@@ -45,14 +60,31 @@ public struct RootView: View {
                 onOpenModels: { appViewModel.isModelManagerPresented = true }
             )
         }
+        .fullScreenCover(isPresented: $appViewModel.isFeatureTourPresented) {
+            FeatureTourView(appViewModel: appViewModel)
+        }
         .sheet(isPresented: $appViewModel.isModelManagerPresented) {
             NavigationStack {
-                ModelManagerView(viewModel: appViewModel.modelManagerViewModel)
-                    .salkSheetToolbar()
+                ModelManagerView(
+                    viewModel: appViewModel.modelManagerViewModel,
+                    onSelectCustomModel: { appViewModel.selectCustomModel($0) },
+                    onDeleteCustomModel: { await appViewModel.deleteCustomModel(id: $0) }
+                )
+                .salkSheetToolbar()
             }
         }
         .sheet(isPresented: $appViewModel.isSettingsPresented) {
             SettingsView(appViewModel: appViewModel)
+        }
+        .sheet(isPresented: $isDiskInfoPresented) {
+            SalkSheet("Extra-long chats active") {
+                Text("Salk is using disk-assisted storage on this iPhone to keep longer conversations and manuals in context.")
+                Text("You can switch back to Fast & responsive anytime in Settings → AI & Speed.")
+                    .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                Button("Got it") { isDiskInfoPresented = false }
+                    .buttonStyle(SalkFilledButtonStyle(.neutral))
+                    .padding(.top, 14)
+            }
         }
     }
 
@@ -67,6 +99,7 @@ public struct RootView: View {
                     voiceLoopViewModel: appViewModel.voiceLoopViewModel,
                     modelManager: appViewModel.modelManagerViewModel,
                     preferences: appViewModel.preferences,
+                    starterPool: appViewModel.starterPrompts,
                     onToggleThinking: { appViewModel.toggleThinking() },
                     onOpenVoiceMode: { appViewModel.isVoiceSheetPresented = true },
                     onOpenModels: { appViewModel.isModelManagerPresented = true }
@@ -115,22 +148,61 @@ public struct RootView: View {
         }
     }
 
+    private var isDiskContextActive: Bool {
+        appViewModel.preferences.diskAssistedContext || appViewModel.diagnostics.isDiskAssistedMemory
+    }
+
     private var header: some View {
-        HStack {
-            Button { showDrawer(true) } label: { MenuGlyph() }
+        let activeChat = appViewModel.chatViewModel.activeConversation
+        let projectSubtitle = activeChat?.projectName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasTag = activeChat != nil && (activeChat?.tagColor != .none || activeChat?.tagIcon != .none)
+
+        return HStack(spacing: 4) {
+            Button {
+                SalkHaptics.tap()
+                showDrawer(true)
+            } label: { MenuGlyph() }
                 .accessibilityLabel("Your chats")
+
+            if isDiskContextActive {
+                Button {
+                    SalkHaptics.tap()
+                    isDiskInfoPresented = true
+                } label: {
+                    Image(systemName: "internaldrive")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                }
+                .accessibilityLabel("Disk-assisted context active")
+            }
+
             Spacer()
-            VStack(spacing: 0) {
-                Text("Salk")
-                    .font(.system(.body, weight: .semibold))
-                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                Text("On this iPhone")
+            VStack(spacing: 1) {
+                HStack(spacing: 6) {
+                    if hasTag, let chat = activeChat {
+                        if let symbol = chat.tagIcon.sfSymbolName {
+                            Image(systemName: symbol)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(chat.tagColor == .none ? SalkTheme.Colors.accent : chat.tagColor.solarColor)
+                        } else if chat.tagColor != .none {
+                            Circle()
+                                .fill(chat.tagColor.solarColor)
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+                    Text("Salk")
+                        .font(.system(.body, weight: .semibold))
+                        .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                }
+                Text((projectSubtitle?.isEmpty == false) ? projectSubtitle! : "On this iPhone")
                     .font(.system(.footnote))
                     .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                    .lineLimit(1)
             }
             .accessibilityElement(children: .combine)
             Spacer()
             Button {
+                SalkHaptics.tap()
                 _ = appViewModel.chatViewModel.createNewConversation()
             } label: {
                 Image(systemName: "square.and.pencil")

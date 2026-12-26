@@ -96,6 +96,7 @@ class QvacLLMService(
     private val runtimeManager: QvacRuntimeManager,
     private val modelStore: QvacModelStore,
     private val memoryObserver: DeviceMemoryObserver,
+    private val customModelResolver: (String) -> ModelDescriptor? = { null },
 ) : LLMTelemetryRuntime {
 
     private val mutex = Mutex()
@@ -178,7 +179,9 @@ class QvacLLMService(
         return try {
             val client = runtimeManager.ensureClient()
             val fitItem = AssessModelFitRequestModelsItem(
-                modelSrc = AssessModelFitRequestModelsItemModelSrc.Variant1(model.src),
+                modelSrc = AssessModelFitRequestModelsItemModelSrc.Variant1(
+                    if (model.isCustom) model.customLocalPath ?: model.src else model.src,
+                ),
                 modelType = AssessModelFitRequestModelsItemModelType.LLAMACPPCOMPLETION,
                 modelConfig = mapOf(
                     "ctxSize" to JsonPrimitive(targetContext),
@@ -507,13 +510,19 @@ class QvacLLMService(
                 openclCacheDir = runtimeManager.openclCacheDirectory.absolutePath,
             )
 
+            val resolvedModelSrc = if (model.isCustom) {
+                model.customLocalPath ?: model.src
+            } else {
+                model.src
+            }
             val loadRequest = LoadModelRequest.LoadModelSrcRequest(
                 LoadModelSrcRequest.LlamacppCompletion(
                     LoadModelSrcRequestLlamacppCompletion(
-                        modelSrc = model.src,
-                        modelName = model.qvacConstantName,
-                        sha256Checksum = model.sha256Checksum.ifEmpty { null },
-                        requireSecureTransport = true,
+                        modelSrc = resolvedModelSrc,
+                        modelName = if (model.isCustom) null else model.qvacConstantName,
+                        sha256Checksum = if (model.isCustom) null else model.sha256Checksum.ifEmpty { null },
+                        requireHttpChecksum = if (model.isCustom) false else null,
+                        requireSecureTransport = !model.isCustom,
                         modelFitPolicy = LoadModelSrcRequestLlamacppCompletionModelFitPolicy.LOG,
                         modelConfig = config,
                     ),
@@ -718,6 +727,7 @@ class QvacLLMService(
             }
             if (needsLoad) {
                 val descriptor = ModelCatalog.model(request.modelID)
+                    ?: customModelResolver(request.modelID)
                     ?: throw SalkRuntimeError.ModelNotInstalled(request.modelID)
                 val policy = mutex.withLock { currentKVPolicy }
                 loadChatModel(descriptor, request.contextSize, policy)

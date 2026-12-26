@@ -32,14 +32,30 @@ class SalkRuntimeContainer(
 
     val runtimeManager = QvacRuntimeManager(context.applicationContext)
     val memoryObserver = DeviceMemoryObserver(context.applicationContext, runtimeManager.homeDirectory)
-    val modelStore = QvacModelStore(runtimeManager, memoryObserver)
-    val llmService = QvacLLMService(runtimeManager, modelStore, memoryObserver)
+    val customModelManager = CustomModelManager(
+        context = context.applicationContext,
+        baseDir = runtimeManager.homeDirectory,
+        memoryObserver = memoryObserver,
+    )
+    val modelStore = QvacModelStore(
+        engine = runtimeManager,
+        memoryObserver = memoryObserver,
+        customModelsProvider = { customModelManager.customModelDescriptors() },
+        onDeleteCustomModel = { id -> customModelManager.deleteCustomModel(id) },
+    )
+    val llmService = QvacLLMService(
+        runtimeManager = runtimeManager,
+        modelStore = modelStore,
+        memoryObserver = memoryObserver,
+        customModelResolver = { id -> customModelManager.descriptorFor(id) },
+    )
     val npuLlmService: LLMTelemetryRuntime? = NpuBackendFactory.createOrNull(
         context = context.applicationContext,
         runtimeManager = runtimeManager,
         modelStore = modelStore,
         memoryObserver = memoryObserver,
         fallbackLlm = llmService,
+        customModelResolver = { id -> customModelManager.descriptorFor(id) },
     )
     val isNpuHardwareAvailable: Boolean get() = npuLlmService != null
     val routingLlmService = RoutingLLMService(
@@ -146,7 +162,8 @@ class SalkRuntimeContainer(
 
         val storage = modelStore.storageSummary()
         val installed = modelStore.installedModels()
-        val hasInstalledChatModel = ModelCatalog.chatModels.any { installed[it.id] != null }
+        val allChatModels = ModelCatalog.chatModels + customModelManager.customModelDescriptors()
+        val hasInstalledChatModel = allChatModels.any { installed[it.id] != null }
 
         val memoryProfile = memoryObserver.currentMemoryProfile()
         val pressure = memoryObserver.currentPressureLevel()

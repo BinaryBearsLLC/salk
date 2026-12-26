@@ -5,6 +5,9 @@ import SwiftUI
 public struct DiagnosticsView: View {
     public let diagnostics: RuntimeDiagnostics
     public let preferences: AppPreferences
+    public let memoryFactCount: Int?
+    public let knowledgePacks: [KnowledgePack]
+    public let resolvedContextPreset: ContextWindowPreset?
     public let onRefresh: @MainActor () async -> Void
 
     @State private var isRefreshing = false
@@ -12,10 +15,16 @@ public struct DiagnosticsView: View {
     public init(
         diagnostics: RuntimeDiagnostics,
         preferences: AppPreferences,
+        memoryFactCount: Int? = nil,
+        knowledgePacks: [KnowledgePack] = [],
+        resolvedContextPreset: ContextWindowPreset? = nil,
         onRefresh: @escaping @MainActor () async -> Void
     ) {
         self.diagnostics = diagnostics
         self.preferences = preferences
+        self.memoryFactCount = memoryFactCount
+        self.knowledgePacks = knowledgePacks
+        self.resolvedContextPreset = resolvedContextPreset
         self.onRefresh = onRefresh
     }
 
@@ -41,6 +50,24 @@ public struct DiagnosticsView: View {
                     title: "Airplane Mode Ready",
                     value: diagnostics.offlineCapable ? "Ready" : "Download a Chat Model",
                     tint: diagnostics.offlineCapable ? SalkTheme.Colors.inkPrimary : SalkTheme.Colors.danger
+                )
+                diagnosticRow(
+                    title: "Personal Memory",
+                    value: preferences.enableUserMemory
+                        ? (memoryFactCount.map { "On (\($0) local facts)" } ?? "On (Local)")
+                        : "Off"
+                )
+                diagnosticRow(
+                    title: "Knowledge Packs",
+                    value: {
+                        let active = knowledgePacks.filter(\.isEnabled).count
+                        let passages = knowledgePacks.reduce(0) { $0 + $1.chunkCount }
+                        return knowledgePacks.isEmpty ? "None" : "\(active) active · \(passages) passages"
+                    }()
+                )
+                diagnosticRow(
+                    title: "Internet Lookup",
+                    value: preferences.webSearchMode.displayName
                 )
             }
 
@@ -88,8 +115,8 @@ public struct DiagnosticsView: View {
                         : SalkTheme.Colors.inkSecondary
                 )
                 diagnosticRow(
-                    title: "Active Chat Backend",
-                    value: diagnostics.llmBackendDevice
+                    title: "Hardware Backend",
+                    value: "\(preferences.hardwareBackendMode.displayName) · \(diagnostics.llmBackendDevice)"
                 )
                 diagnosticRow(
                     title: "Active KV-Cache Mode",
@@ -104,7 +131,10 @@ public struct DiagnosticsView: View {
                 )
                 diagnosticRow(
                     title: "Context Window",
-                    value: "\(preferences.contextWindow.displayName) (\(preferences.contextWindow.tokenCount) tok)"
+                    value: {
+                        let effective = resolvedContextPreset ?? preferences.contextWindow
+                        return "\(preferences.contextMemoryMode.displayName) · \(effective.displayName) (\(effective.tokenCount) tok)"
+                    }()
                 )
             }
 

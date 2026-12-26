@@ -45,5 +45,16 @@
             android:name=".runtime.SalkBackgroundService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <!-- Local-only FileProvider for sharing exported .salkpack bundles via Android Share Sheet. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/salk_file_paths" />
+        </provider>
     </application>
 </manifest>

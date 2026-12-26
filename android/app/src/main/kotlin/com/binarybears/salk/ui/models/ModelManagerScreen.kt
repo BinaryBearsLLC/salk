@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +41,7 @@ import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.catalog.ModelCategory
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.downloads.DownloadState
+import com.binarybears.salk.ui.settings.ExperimentalTagBadge
 import com.binarybears.salk.ui.theme.SalkButtonStyle
 import com.binarybears.salk.ui.theme.SalkCardContainer
 import com.binarybears.salk.ui.theme.SalkFilledButton
@@ -178,7 +181,11 @@ fun ModelManagerScreen(
                 Column {
                     SalkSectionHeader(title = category.displayName)
                     SalkCardContainer {
-                        val models = ModelCatalog.models(category)
+                        val models = if (category == ModelCategory.CHAT) {
+                            state.allChatModels
+                        } else {
+                            ModelCatalog.models(category)
+                        }
                         models.forEachIndexed { idx, model ->
                             ModelRow(
                                 model = model,
@@ -199,7 +206,15 @@ fun ModelManagerScreen(
                                     }
                                 },
                                 onCancel = { scope.launch { appViewModel.modelManagerViewModel.cancelDownload(model) } },
-                                onUse = { scope.launch { appViewModel.modelManagerViewModel.selectModel(model) } },
+                                onUse = {
+                                    scope.launch {
+                                        if (model.isCustom) {
+                                            appViewModel.selectCustomModel(model.id)
+                                        } else {
+                                            appViewModel.modelManagerViewModel.selectModel(model)
+                                        }
+                                    }
+                                },
                                 onDelete = { pendingDeleteModel = model },
                             )
                             if (idx < models.lastIndex) SalkHairline()
@@ -265,7 +280,13 @@ fun ModelManagerScreen(
                 TextButton(
                     onClick = {
                         pendingDeleteModel = null
-                        scope.launch { appViewModel.modelManagerViewModel.deleteModel(model) }
+                        scope.launch {
+                            if (model.isCustom) {
+                                appViewModel.deleteCustomModel(model.id)
+                            } else {
+                                appViewModel.modelManagerViewModel.deleteModel(model)
+                            }
+                        }
                     },
                 ) {
                     Text("Remove", color = c.danger)
@@ -308,6 +329,7 @@ fun ModelManagerScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelRow(
     model: ModelDescriptor,
@@ -337,14 +359,20 @@ private fun ModelRow(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = model.friendlyName,
                         style = SalkType.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = c.inkPrimary,
                     )
+                    if (model.isCustom) {
+                        ExperimentalTagBadge()
+                    }
                     if (isSelected && dlState.isInstalled) {
-                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (isLoaded) "In memory" else "Active",
                             style = SalkType.overline,

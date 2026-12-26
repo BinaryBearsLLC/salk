@@ -1,5 +1,6 @@
 package com.binarybears.salk.viewmodel
 
+import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.AppPreferences
 import com.binarybears.salk.core.domain.ChatTurn
 import com.binarybears.salk.core.domain.GenerationStats
@@ -70,6 +71,7 @@ class VoiceLoopViewModel(
     private val onVoiceTurnCompleted: ((String, String, String?, GenerationStats?) -> Unit)? = null,
     private val onDictationCompleted: ((String) -> Unit)? = null,
     private val onDiagnosticsChanged: (suspend () -> Unit)? = null,
+    private val chatModelResolver: (AppPreferences) -> ModelDescriptor = { it.resolvedChatModel },
 ) {
     private val _uiState = MutableStateFlow(VoiceLoopUiState())
     val uiState: StateFlow<VoiceLoopUiState> = _uiState.asStateFlow()
@@ -202,7 +204,7 @@ class VoiceLoopViewModel(
         }
 
         val prefs = preferencesProvider()
-        val chatModel = prefs.resolvedChatModel
+        val chatModel = chatModelResolver(prefs)
         val sttModel = prefs.resolvedSTTModel
         val ttsModel = prefs.resolvedTTSModel
 
@@ -372,7 +374,8 @@ class VoiceLoopViewModel(
                 sttRuntime.loadSTTModel(sttModel)
             }
 
-            val session = sttRuntime.startStreamingSession(language = "en", endOfTurnSilenceMs = 1_150)
+            val silenceMs = prefs.voicePauseTolerance.silenceMs.toInt()
+            val session = sttRuntime.startStreamingSession(language = "en", endOfTurnSilenceMs = silenceMs)
             activeSTTSession = session
 
             sttEventsJob = scope.launch {
@@ -439,7 +442,7 @@ class VoiceLoopViewModel(
         }
 
         val prefs = preferencesProvider()
-        val chatModel = prefs.resolvedChatModel
+        val chatModel = chatModelResolver(prefs)
         val ttsModel = prefs.resolvedTTSModel
         val userTurn = ChatTurn(role = MessageRole.USER, content = transcript, isVoiceOrigin = true)
 

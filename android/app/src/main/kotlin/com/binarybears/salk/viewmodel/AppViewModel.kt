@@ -5,6 +5,9 @@ import com.binarybears.salk.core.catalog.ModelCategory
 import com.binarybears.salk.core.catalog.ModelDescriptor
 import com.binarybears.salk.core.domain.AcceleratorClass
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.CustomModelCompatibility
+import com.binarybears.salk.core.domain.CustomModelEntry
+import com.binarybears.salk.core.domain.CustomModelPrecheckResult
 import com.binarybears.salk.core.domain.DeviceBenchmarkResult
 import com.binarybears.salk.core.domain.DeviceRecommender
 import com.binarybears.salk.core.domain.HardwareBackendMode
@@ -14,12 +17,15 @@ import com.binarybears.salk.core.domain.RuntimeDiagnostics
 import com.binarybears.salk.core.domain.SupertonicVoice
 import com.binarybears.salk.core.domain.UserMemoryFormatter
 import com.binarybears.salk.core.domain.UserMemorySection
+import com.binarybears.salk.core.domain.VoicePacePreset
+import com.binarybears.salk.core.domain.VoicePauseTolerance
 import com.binarybears.salk.core.memory.MemoryBudgetGuard
 import com.binarybears.salk.core.memory.MemoryPressureLevel
 import com.binarybears.salk.core.memory.MemoryRecoveryAction
 import com.binarybears.salk.core.protocols.AudioPipeline
 import com.binarybears.salk.core.protocols.KnowledgeRuntime
 import com.binarybears.salk.core.protocols.LLMRuntime
+import com.binarybears.salk.core.protocols.ModelDownloadProgress
 import com.binarybears.salk.core.protocols.ModelDownloadRuntime
 import com.binarybears.salk.core.protocols.RuntimeLifecycle
 import com.binarybears.salk.core.protocols.STTRuntime
@@ -28,6 +34,7 @@ import com.binarybears.salk.core.protocols.WebSearchRuntime
 import com.binarybears.salk.persistence.ConversationStore
 import com.binarybears.salk.persistence.PreferencesStore
 import com.binarybears.salk.runtime.BackgroundReplyNotifier
+import com.binarybears.salk.runtime.CustomModelManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +47,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 
 /** Progress state for customizable startup preloading of on-device services. */
 data class StartupPreloadState(
@@ -63,6 +71,12 @@ data class AppUiState(
     val knowledgePacks: List<KnowledgePack> = emptyList(),
     val isImportingKnowledgePack: Boolean = false,
     val knowledgeImportError: String? = null,
+    val customModels: List<CustomModelEntry> = emptyList(),
+    val customModelPrecheck: CustomModelPrecheckResult? = null,
+    val isPrecheckingCustomModel: Boolean = false,
+    val customModelDownloadProgress: ModelDownloadProgress? = null,
+    val isImportingCustomModel: Boolean = false,
+    val customModelError: String? = null,
     val deviceBenchmark: DeviceBenchmarkResult? = null,
     val isRunningDeviceCheck: Boolean = false,
     val isNpuHardwareAvailable: Boolean = false,
@@ -104,6 +118,7 @@ class AppViewModel(
     private val deviceBenchmarkRunner: (suspend () -> DeviceBenchmarkResult)? = null,
     private val isNpuHardwareAvailable: Boolean = false,
     private val onHardwareRoutingChanged: ((HardwareBackendMode, Boolean) -> Unit)? = null,
+    private val customModelManager: CustomModelManager? = null,
 ) {
     private val initialPrefs = preferencesStore.load()
     private val initialProfile = MemoryBudgetGuard.evaluateDeviceMemory(
@@ -121,6 +136,7 @@ class AppViewModel(
             preferences = initialPrefs,
             diagnostics = RuntimeDiagnostics(memoryProfile = initialProfile),
             memorySections = UserMemoryFormatter.groupBySection(conversationStore.fetchMemoryItems()),
+            customModels = customModelManager?.listCustomModels().orEmpty(),
             isNpuHardwareAvailable = isNpuHardwareAvailable,
             showOnboarding = !initialPrefs.hasCompletedOnboarding,
             isVoiceHintDismissed = preferencesStore.isVoiceHintDismissed(),
@@ -147,6 +163,7 @@ class AppViewModel(
         clipboardCopy = clipboardCopy,
         onStatsUpdated = { refreshDiagnostics() },
         knowledgeRuntime = knowledgeRuntime,
+        chatModelResolver = { prefs -> resolvedChatModel(prefs) },
     )
 
     val modelManagerViewModel: ModelManagerViewModel = ModelManagerViewModel(
@@ -168,11 +185,15 @@ class AppViewModel(
                 }
             }
         },
-        onModelsChanged = { refreshDiagnostics() },
+        onModelsChanged = {
+            refreshCustomModels()
+            refreshDiagnostics()
+        },
         onPendingDownloadsChanged = { ids ->
             updatePreferences { it.copy(pendingDownloadIDs = ids) }
         },
         onWillDelete = { model -> stopUsing(model) },
+        customModelsProvider = { customModelManager?.customModelDescriptors().orEmpty() },
     )
 
     val voiceLoopViewModel: VoiceLoopViewModel = VoiceLoopViewModel(
@@ -194,6 +215,7 @@ class AppViewModel(
             chatViewModel.setDraftText(updated)
         },
         onDiagnosticsChanged = { refreshDiagnostics() },
+        chatModelResolver = { prefs -> resolvedChatModel(prefs) },
     )
 
     private val lifecycleMutex = Mutex()
@@ -201,6 +223,13 @@ class AppViewModel(
     private var isContinuingInBackground: Boolean = false
     private var startupPreloadJob: Job? = null
     private var voicePreviewJob: Job? = null
+    private var customModelDownloadJob: Job? = null
+
+    /** Resolves the active chat model including installed experimental custom GGUF models. */
+    fun resolvedChatModel(prefs: AppPreferences = _uiState.value.preferences): ModelDescriptor {
+        val customDescriptors = customModelManager?.customModelDescriptors().orEmpty()
+        return prefs.resolvedChatModel(customDescriptors)
+    }
 
     fun updatePreferences(transform: (AppPreferences) -> AppPreferences) {
         val oldValue = _uiState.value.preferences
@@ -240,6 +269,14 @@ class AppViewModel(
         updatePreferences { it.copy(hardwareBackendMode = mode) }
     }
 
+    fun setVoicePace(pace: VoicePacePreset) {
+        updatePreferences { it.copy(voicePace = pace, ttsSpeed = pace.speedMultiplier) }
+    }
+
+    fun setVoicePauseTolerance(tolerance: VoicePauseTolerance) {
+        updatePreferences { it.copy(voicePauseTolerance = tolerance) }
+    }
+
     /**
      * Resolves the target context window preset: when `contextWindowAuto` is enabled,
      * dynamically measures physical + live available RAM for the selected model & KV cache;
@@ -254,7 +291,7 @@ class AppViewModel(
             MemoryBudgetGuard.optimalContextWindow(
                 physicalMemoryBytes = profile.physicalMemoryBytes,
                 availableMemoryBytes = profile.availableMemoryBytes,
-                model = prefs.resolvedChatModel,
+                model = resolvedChatModel(prefs),
                 kvCacheMode = prefs.kvCacheMode,
                 modelAlreadyLoaded = diag.activeChatModelID != null,
                 allowDiskExtension = prefs.diskAssistedContext,
@@ -369,7 +406,7 @@ class AppViewModel(
             }
         }
         if (prefs.preloadLLMOnLaunch && !criticalMemory && !belowRecommendedPhysicalRam) {
-            val chatModel = prefs.resolvedChatModel
+            val chatModel = resolvedChatModel(prefs)
             if (downloadRuntime.isInstalled(chatModel.id) && llmRuntime.loadedChatModelID() != chatModel.id) {
                 val targetContext = resolvedContextWindowPreset(prefs, diag).tokenCount
                 steps.add(
@@ -705,6 +742,21 @@ class AppViewModel(
         return runCatching { runtime.listChunks(packId) }.getOrDefault(emptyList())
     }
 
+    suspend fun exportKnowledgePack(packId: String): Result<Pair<String, String>> {
+        val runtime = knowledgeRuntime
+            ?: return Result.failure(IllegalStateException("Knowledge packs are unavailable right now."))
+        return runtime.exportPackToSalkPack(packId)
+    }
+
+    suspend fun exportKnowledgePackFile(packId: String, cacheDir: File): Result<File> {
+        return exportKnowledgePack(packId).mapCatching { (filename, payload) ->
+            val dir = File(cacheDir, "shared-packs").apply { mkdirs() }
+            val outFile = File(dir, filename)
+            outFile.writeText(payload, Charsets.UTF_8)
+            outFile
+        }
+    }
+
     fun dismissKnowledgeImportError() {
         _uiState.update { it.copy(knowledgeImportError = null) }
     }
@@ -755,5 +807,221 @@ class AppViewModel(
             preferencesStore.setVoiceHintDismissed(true)
             _uiState.update { it.copy(isVoiceHintDismissed = true) }
         }
+    }
+
+    // MARK: - Experimental Custom GGUF Models
+
+    fun refreshCustomModels() {
+        val manager = customModelManager ?: return
+        _uiState.update { it.copy(customModels = manager.listCustomModels()) }
+    }
+
+    suspend fun precheckCustomModelUrl(rawUrl: String): CustomModelPrecheckResult {
+        val manager = customModelManager ?: return CustomModelPrecheckResult(
+            compatibility = CustomModelCompatibility.INCOMPATIBLE,
+            fileName = "",
+            suggestedName = "Custom Model",
+            quantization = "GGUF",
+            parameterEstimate = "",
+            fileSizeBytes = 0L,
+            estimatedActiveRamBytes = 0L,
+            requiredFreeDiskBytes = 0L,
+            hasGgufHeader = false,
+            freeDiskOk = true,
+            ramSummary = "Custom models are unavailable right now.",
+            blockingReasons = listOf("Custom model loader is unavailable."),
+        )
+        _uiState.update {
+            it.copy(
+                isPrecheckingCustomModel = true,
+                customModelPrecheck = null,
+                customModelError = null,
+            )
+        }
+        return try {
+            val result = manager.precheckCustomModelUrl(rawUrl)
+            _uiState.update { it.copy(customModelPrecheck = result) }
+            result
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val msg = error.message ?: "Couldn't check model URL."
+            _uiState.update { it.copy(customModelError = msg) }
+            CustomModelPrecheckResult(
+                compatibility = CustomModelCompatibility.INCOMPATIBLE,
+                fileName = rawUrl,
+                suggestedName = "Custom Model",
+                quantization = "GGUF",
+                parameterEstimate = "",
+                fileSizeBytes = 0L,
+                estimatedActiveRamBytes = 0L,
+                requiredFreeDiskBytes = 0L,
+                hasGgufHeader = false,
+                freeDiskOk = true,
+                ramSummary = "Unable to verify model memory fit",
+                blockingReasons = listOf(msg),
+            )
+        } finally {
+            _uiState.update { it.copy(isPrecheckingCustomModel = false) }
+        }
+    }
+
+    suspend fun precheckCustomModelLocalFile(uri: Uri): CustomModelPrecheckResult {
+        val manager = customModelManager ?: return CustomModelPrecheckResult(
+            compatibility = CustomModelCompatibility.INCOMPATIBLE,
+            fileName = "",
+            suggestedName = "Custom Model",
+            quantization = "GGUF",
+            parameterEstimate = "",
+            fileSizeBytes = 0L,
+            estimatedActiveRamBytes = 0L,
+            requiredFreeDiskBytes = 0L,
+            hasGgufHeader = false,
+            freeDiskOk = true,
+            ramSummary = "Custom models are unavailable right now.",
+            blockingReasons = listOf("Custom model loader is unavailable."),
+        )
+        _uiState.update {
+            it.copy(
+                isPrecheckingCustomModel = true,
+                customModelPrecheck = null,
+                customModelError = null,
+            )
+        }
+        return try {
+            val result = manager.precheckCustomModelLocalFile(uri)
+            _uiState.update { it.copy(customModelPrecheck = result) }
+            result
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val msg = error.message ?: "Couldn't check selected file."
+            _uiState.update { it.copy(customModelError = msg) }
+            CustomModelPrecheckResult(
+                compatibility = CustomModelCompatibility.INCOMPATIBLE,
+                fileName = uri.lastPathSegment ?: "model.gguf",
+                suggestedName = "Custom Model",
+                quantization = "GGUF",
+                parameterEstimate = "",
+                fileSizeBytes = 0L,
+                estimatedActiveRamBytes = 0L,
+                requiredFreeDiskBytes = 0L,
+                hasGgufHeader = false,
+                freeDiskOk = true,
+                ramSummary = "Unable to verify model memory fit",
+                blockingReasons = listOf(msg),
+            )
+        } finally {
+            _uiState.update { it.copy(isPrecheckingCustomModel = false) }
+        }
+    }
+
+    fun startCustomModelDownload(
+        precheck: CustomModelPrecheckResult,
+        customDisplayName: String? = null,
+    ) {
+        val manager = customModelManager ?: run {
+            _uiState.update { it.copy(customModelError = "Custom model loader is unavailable.") }
+            return
+        }
+        if (!precheck.isAllowedToInstall) {
+            _uiState.update {
+                it.copy(customModelError = precheck.blockingReasons.firstOrNull() ?: "Model is not compatible.")
+            }
+            return
+        }
+        customModelDownloadJob?.cancel()
+        customModelDownloadJob = scope.launch {
+            _uiState.update {
+                it.copy(
+                    customModelError = null,
+                    customModelDownloadProgress = ModelDownloadProgress(
+                        modelID = "custom-pending",
+                        bytesDownloaded = 0L,
+                        totalBytes = precheck.fileSizeBytes,
+                        fractionCompleted = 0.0,
+                        bytesPerSecond = 0.0,
+                        isVerifying = false,
+                    ),
+                )
+            }
+            try {
+                manager.downloadCustomModel(precheck, customDisplayName).collect { progress ->
+                    _uiState.update { it.copy(customModelDownloadProgress = progress) }
+                }
+                refreshCustomModels()
+                modelManagerViewModel.refresh()
+                refreshDiagnostics()
+                _uiState.update { it.copy(customModelPrecheck = null) }
+            } catch (_: CancellationException) {
+                // Cancelled cleanly by user
+            } catch (error: Throwable) {
+                _uiState.update {
+                    it.copy(customModelError = error.message ?: "Custom model download failed.")
+                }
+            } finally {
+                _uiState.update { it.copy(customModelDownloadProgress = null) }
+                customModelDownloadJob = null
+            }
+        }
+    }
+
+    fun cancelCustomModelDownload() {
+        customModelDownloadJob?.cancel()
+        customModelDownloadJob = null
+        _uiState.update { it.copy(customModelDownloadProgress = null) }
+    }
+
+    suspend fun importCustomModelLocalFile(
+        uri: Uri,
+        customDisplayName: String? = null,
+    ): CustomModelEntry? {
+        val manager = customModelManager ?: run {
+            _uiState.update { it.copy(customModelError = "Custom model loader is unavailable.") }
+            return null
+        }
+        _uiState.update { it.copy(isImportingCustomModel = true, customModelError = null) }
+        return try {
+            val entry = manager.importCustomModelLocalFile(uri, customDisplayName)
+            refreshCustomModels()
+            modelManagerViewModel.refresh()
+            refreshDiagnostics()
+            _uiState.update { it.copy(customModelPrecheck = null) }
+            entry
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            _uiState.update {
+                it.copy(customModelError = error.message ?: "Couldn't import selected GGUF file.")
+            }
+            null
+        } finally {
+            _uiState.update { it.copy(isImportingCustomModel = false) }
+        }
+    }
+
+    suspend fun selectCustomModel(modelId: String) {
+        val descriptor = customModelManager?.descriptorFor(modelId) ?: return
+        modelManagerViewModel.refresh()
+        modelManagerViewModel.selectModel(descriptor)
+    }
+
+    suspend fun deleteCustomModel(modelId: String) {
+        val descriptor = customModelManager?.descriptorFor(modelId)
+        if (descriptor != null) {
+            modelManagerViewModel.deleteModel(descriptor)
+        }
+        customModelManager?.deleteCustomModel(modelId)
+        refreshCustomModels()
+        modelManagerViewModel.refresh()
+        refreshDiagnostics()
+    }
+
+    fun clearCustomModelPrecheck() {
+        _uiState.update { it.copy(customModelPrecheck = null, customModelError = null) }
+    }
+
+    fun dismissCustomModelError() {
+        _uiState.update { it.copy(customModelError = null) }
     }
 }

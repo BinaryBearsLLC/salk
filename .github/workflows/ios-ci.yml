@@ -6,15 +6,17 @@ on:
       runner:
         description: "GitHub Actions macOS runner label"
         required: false
-        default: "macos-26-intel"
+        default: "macos-15"
         type: choice
         options:
-          - macos-26-intel
-          - macos-15-intel
+          - macos-15
           - macos-latest
+          - macos-15-intel
+          - macos-26-intel
   push:
     branches:
       - main
+      - "feat/**"
   pull_request:
 
 concurrency:
@@ -24,7 +26,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test (iOS Simulator)
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
 
     steps:
@@ -75,6 +77,23 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           echo "Available iPhone Simulators:"
           xcrun simctl list devices available | grep -E "iOS|iPhone" || true
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Build shared KMP framework (SalkShared.xcframework)
+        run: |
+          set -euo pipefail
+          ./scripts/build-ios-shared.sh
+          test -d ios-shared/SalkShared.xcframework
 
       - name: Static Privacy & Zero-Cloud Guardrail
         run: |
@@ -192,7 +211,7 @@ jobs:
       - name: Install XcodeGen & generate Salk.xcodeproj
         run: |
           set -euo pipefail
-          export PATH="/usr/local/bin:$PATH"
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
           if ! command -v xcodegen >/dev/null 2>&1; then
             echo "Installing prebuilt universal XcodeGen binary..."
             rm -rf /tmp/xcodegen.zip /tmp/xcodegen-dist

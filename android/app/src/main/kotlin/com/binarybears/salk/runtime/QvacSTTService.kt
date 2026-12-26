@@ -288,8 +288,8 @@ private class QvacSTTStreamingSession(
     @Volatile private var audioFinished: Boolean = false
     @Volatile private var finalizingByTimeout: Boolean = false
 
-    private val openClauseSilenceMs = maxOf(950L, request.endOfTurnSilenceMs ?: DEFAULT_OPEN_CLAUSE_SILENCE_MS)
-    private val terminalSilenceMs = TERMINAL_PUNCTUATION_SILENCE_MS
+    private val openClauseSilenceMs = maxOf(650L, request.endOfTurnSilenceMs ?: DEFAULT_OPEN_CLAUSE_SILENCE_MS)
+    private val terminalSilenceMs = minOf(TERMINAL_PUNCTUATION_SILENCE_MS, openClauseSilenceMs)
 
     private val pumpJob: Job
     private var silenceWatchdogJob: Job? = null

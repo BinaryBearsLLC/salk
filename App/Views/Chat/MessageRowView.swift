@@ -34,6 +34,7 @@ struct AssistantMessageRow: View, Equatable {
     let canTryAgain: Bool
     let preparation: ReplyPreparation?
     let thinkingStartedAt: Date?
+    var isLoadingReadAloud: Bool = false
     let isReadingAloud: Bool
     let readingBlockID: String?
     let isCopied: Bool
@@ -47,6 +48,7 @@ struct AssistantMessageRow: View, Equatable {
             && lhs.canTryAgain == rhs.canTryAgain
             && lhs.preparation == rhs.preparation
             && lhs.thinkingStartedAt == rhs.thinkingStartedAt
+            && lhs.isLoadingReadAloud == rhs.isLoadingReadAloud
             && lhs.isReadingAloud == rhs.isReadingAloud
             && lhs.readingBlockID == rhs.readingBlockID
             && lhs.isCopied == rhs.isCopied
@@ -131,7 +133,26 @@ struct AssistantMessageRow: View, Equatable {
 
     @ViewBuilder
     private var actions: some View {
-        if isReadingAloud {
+        if isLoadingReadAloud {
+            Button(action: onReadAloud) {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .tint(SalkTheme.Colors.loadingYellow)
+                        .controlSize(.small)
+                    Text("Loading")
+                        .font(SalkTheme.Typography.caption.weight(.medium))
+                        .foregroundStyle(SalkTheme.Colors.loadingYellow)
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 16)
+                .frame(minHeight: SalkTheme.Layout.touchTarget)
+                .background(Capsule().fill(SalkTheme.Colors.loadingYellow.opacity(0.16)))
+                .overlay(Capsule().strokeBorder(SalkTheme.Colors.loadingYellow.opacity(0.45), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 10)
+            .accessibilityLabel("Loading read aloud. Tap to cancel.")
+        } else if isReadingAloud {
             Button(action: onReadAloud) {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 2.5)

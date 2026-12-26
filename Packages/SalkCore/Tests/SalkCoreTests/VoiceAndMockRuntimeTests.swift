@@ -217,6 +217,7 @@ final class VoiceAndMockRuntimeTests: XCTestCase {
             switch event {
             case .thinkingDelta(let d): thinking += d
             case .textDelta(let d): text += d
+            case .toolStatus: break
             case .completed(let s): completedStats = s
             }
         }

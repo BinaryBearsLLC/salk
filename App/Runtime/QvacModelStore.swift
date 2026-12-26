@@ -55,6 +55,7 @@ public actor QvacModelStore: ModelDownloadRuntimeProtocol {
     /// Models with some blocks already on disk: being downloaded, paused or interrupted.
     private var partialModelIDs: Set<String> = []
     private var beforeDeleteHandler: (@Sendable (ModelDescriptor) async -> Void)?
+    private var customModelManager: CustomModelManager?
 
     public init(runtimeActor: QvacRuntimeActor, memoryObserver: DeviceMemoryObserver) {
         self.init(engine: runtimeActor, memoryObserver: memoryObserver)
@@ -69,6 +70,10 @@ public actor QvacModelStore: ModelDownloadRuntimeProtocol {
         self.records = Self.loadManifest(from: manifestURL)
     }
 
+    public func attachCustomModelManager(_ manager: CustomModelManager) {
+        customModelManager = manager
+    }
+
     /// Registers a hook invoked before deleting a model from disk so loaded engines can unload it first.
     public func setBeforeDeleteHandler(_ handler: (@Sendable (ModelDescriptor) async -> Void)?) {
         beforeDeleteHandler = handler
@@ -78,12 +83,22 @@ public actor QvacModelStore: ModelDownloadRuntimeProtocol {
 
     public func installedModels() async -> [String: InstalledModelRecord] {
         checkDisk()
-        return records
+        var merged = records
+        if let customModelManager {
+            for (id, record) in await customModelManager.installedRecords() {
+                merged[id] = record
+            }
+        }
+        return merged
     }
 
     public func isInstalled(modelID: String) async -> Bool {
         checkDisk()
-        return records[modelID] != nil
+        if records[modelID] != nil { return true }
+        if let customModelManager {
+            return await customModelManager.descriptor(id: modelID) != nil
+        }
+        return false
     }
 
     /// Makes the list say what the disk says: forgets models whose files are missing or cut short,
@@ -314,6 +329,10 @@ public actor QvacModelStore: ModelDownloadRuntimeProtocol {
         // Unload active engine holds before removing model files from cache.
         if let beforeDeleteHandler {
             await beforeDeleteHandler(model)
+        }
+        if model.isCustom, let customModelManager {
+            try await customModelManager.deleteCustomModel(id: model.id)
+            return
         }
         await cancelDownload(modelID: model.id, clearPartialData: true)
 

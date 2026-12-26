@@ -54,12 +54,15 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_USER_SCRIPT_SANDBOXING: YES
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
       configs:
         Debug:
           ENABLE_TESTABILITY: YES
     dependencies:
       - package: SalkCore
         product: SalkCore
+      - framework: ios-shared/SalkShared.xcframework
+        embed: false
       - package: QvacSDK
         product: QvacSDK
       - package: QvacSDK
@@ -85,10 +88,13 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Salk.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Salk"
         BUNDLE_LOADER: "$(TEST_HOST)"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
     dependencies:
       - target: Salk
       - package: SalkCore
         product: SalkCore
+      - framework: ios-shared/SalkShared.xcframework
+        embed: false
 
 schemes:
   Salk:

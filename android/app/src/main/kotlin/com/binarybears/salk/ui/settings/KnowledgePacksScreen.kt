@@ -1,7 +1,9 @@
 package com.binarybears.salk.ui.settings
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,9 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.binarybears.salk.BuildConfig
 import com.binarybears.salk.core.catalog.ByteFormatting
 import com.binarybears.salk.core.domain.KnowledgeChunk
 import com.binarybears.salk.core.domain.KnowledgePack
@@ -84,6 +89,7 @@ fun KnowledgePacksScreen(
     modifier: Modifier = Modifier,
 ) {
     val c = SalkTheme.colors
+    val context = LocalContext.current
     val haptics = rememberSalkHaptics()
     val scope = rememberCoroutineScope()
     val appState by appViewModel.uiState.collectAsState()
@@ -95,6 +101,7 @@ fun KnowledgePacksScreen(
     var inspectedChunks by remember { mutableStateOf<List<KnowledgeChunk>>(emptyList()) }
     var isLoadingChunks by remember { mutableStateOf(false) }
     var packPendingDelete by remember { mutableStateOf<KnowledgePack?>(null) }
+    var shareError by remember { mutableStateOf<String?>(null) }
 
     val documentPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -178,7 +185,7 @@ fun KnowledgePacksScreen(
                 text = if (appState.isImportingKnowledgePack) {
                     "Preparing manual…"
                 } else {
-                    "Add manual (.pdf, .md, .txt)"
+                    "Add manual (.pdf, .md, .txt, .salkpack)"
                 },
                 icon = Icons.Rounded.UploadFile,
                 enabled = !appState.isImportingKnowledgePack,
@@ -232,6 +239,18 @@ fun KnowledgePacksScreen(
                 )
             }
 
+            if (!shareError.isNullOrBlank()) {
+                SalkNoticeCard(
+                    title = "Couldn't share manual",
+                    body = shareError!!,
+                    isDanger = true,
+                    onDismiss = {
+                        haptics.tap()
+                        shareError = null
+                    },
+                )
+            }
+
             if (packs.isEmpty()) {
                 SalkCardContainer {
                     Column(
@@ -273,6 +292,33 @@ fun KnowledgePacksScreen(
                                 onInspect = {
                                     haptics.tap()
                                     inspectingPack = pack
+                                },
+                                onShare = {
+                                    haptics.tap()
+                                    shareError = null
+                                    scope.launch {
+                                        val exported = appViewModel.exportKnowledgePackFile(pack.id, context.cacheDir)
+                                        exported.onSuccess { file ->
+                                            runCatching {
+                                                val authority = "${BuildConfig.APPLICATION_ID}.fileprovider"
+                                                val uri = FileProvider.getUriForFile(context, authority, file)
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "application/octet-stream"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    putExtra(Intent.EXTRA_SUBJECT, "${pack.title} (.salkpack)")
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                val chooser = Intent.createChooser(shareIntent, "Share ${pack.title}").apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                context.startActivity(chooser)
+                                            }.onFailure { err ->
+                                                shareError = err.message ?: "Unable to open Android share sheet."
+                                            }
+                                        }.onFailure { err ->
+                                            shareError = err.message ?: "Couldn't export this manual."
+                                        }
+                                    }
                                 },
                                 onRequestDelete = {
                                     haptics.warning()
@@ -439,6 +485,7 @@ private fun KnowledgePackRow(
     pack: KnowledgePack,
     onToggleEnabled: (Boolean) -> Unit,
     onInspect: () -> Unit,
+    onShare: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
     val c = SalkTheme.colors
@@ -521,14 +568,27 @@ private fun KnowledgePackRow(
                 text = "Inspect sections",
                 onClick = onInspect,
             )
-            SalkIconButton(
-                icon = Icons.Rounded.DeleteOutline,
-                contentDescription = "Delete ${pack.title}",
-                onClick = onRequestDelete,
-                tint = c.danger,
-                size = 36.dp,
-                iconSize = 19.dp,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SalkIconButton(
+                    icon = Icons.Rounded.Share,
+                    contentDescription = "Share ${pack.title}",
+                    onClick = onShare,
+                    tint = c.inkSecondary,
+                    size = 36.dp,
+                    iconSize = 19.dp,
+                )
+                SalkIconButton(
+                    icon = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete ${pack.title}",
+                    onClick = onRequestDelete,
+                    tint = c.danger,
+                    size = 36.dp,
+                    iconSize = 19.dp,
+                )
+            }
         }
     }
 }

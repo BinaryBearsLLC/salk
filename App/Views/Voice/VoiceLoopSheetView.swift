@@ -67,6 +67,7 @@ struct VoiceLoopSheetView: View {
     }
 
     private func tapSun() {
+        SalkHaptics.tap()
         Task {
             if canInterrupt {
                 await voiceLoopViewModel.bargeIn()
@@ -173,6 +174,7 @@ struct VoiceLoopSheetView: View {
     private var controls: some View {
         HStack(spacing: 28) {
             Button {
+                SalkHaptics.tap()
                 Task { await voiceLoopViewModel.toggleMicMute() }
             } label: {
                 Image(systemName: voiceLoopViewModel.isMicMuted ? "mic.slash" : "mic.fill")
@@ -181,6 +183,7 @@ struct VoiceLoopSheetView: View {
             .accessibilityLabel(voiceLoopViewModel.isMicMuted ? "Turn the microphone on" : "Turn the microphone off")
 
             Button {
+                SalkHaptics.tap()
                 Task {
                     await voiceLoopViewModel.stopSession()
                     dismiss()

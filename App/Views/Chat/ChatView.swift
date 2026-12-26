@@ -8,12 +8,14 @@ struct ChatView: View {
     @Bindable var voiceLoopViewModel: VoiceLoopViewModel
     @Bindable var modelManager: ModelManagerViewModel
     let preferences: AppPreferences
+    var starterPool: [StarterPrompt] = StarterPromptsCatalog.fallbackPrompts
     let onToggleThinking: @MainActor () -> Void
     let onOpenVoiceMode: @MainActor () -> Void
     let onOpenModels: @MainActor () -> Void
 
     @State private var followsAnswer = true
     @State private var sheet: ChatSheet?
+    @State private var visibleStarters: [StarterPrompt] = []
     /// What the person wanted to do when a sheet had to come first.
     @State private var pendingVoiceAction: VoiceAction?
     /// Set only by the button that says yes: closing the sheet any other way means no.
@@ -71,11 +73,15 @@ struct ChatView: View {
 
     // MARK: - New chat
 
-    private static let starters = [
-        "Write a message I've been putting off",
-        "Explain a letter I received",
-        "Help me choose between two things"
-    ]
+    private var displayedStarters: [StarterPrompt] {
+        if !visibleStarters.isEmpty { return visibleStarters }
+        return Array(starterPool.prefix(4))
+    }
+
+    private func refreshStarters() {
+        SalkHaptics.tap()
+        visibleStarters = StarterPromptsCatalog.sample(from: starterPool, count: 4)
+    }
 
     private var newChat: some View {
         GeometryReader { proxy in
@@ -85,20 +91,40 @@ struct ChatView: View {
                     SunView(mode: .idle, radius: min(108, proxy.size.height * 0.2))
                         .frame(maxWidth: .infinity)
                     Spacer(minLength: 24)
-                    Text("What's on your mind?")
-                        .salkTitle(32)
-                        .padding(.bottom, 18)
-                    ForEach(Self.starters, id: \.self) { starter in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("What's on your mind?")
+                            .salkTitle(30)
+                        Spacer(minLength: 4)
+                        Button(action: refreshStarters) {
+                            Label("More ideas", systemImage: "arrow.clockwise")
+                                .font(SalkTheme.Typography.caption.weight(.medium))
+                                .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(SalkTheme.Colors.surface))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("More ideas")
+                    }
+                    .padding(.bottom, 16)
+
+                    ForEach(displayedStarters) { starter in
                         Button {
-                            chatViewModel.draftText = starter
+                            SalkHaptics.tap()
+                            chatViewModel.draftText = starter.prompt
                         } label: {
-                            Text(starter)
-                                .font(SalkTheme.Typography.messageBody)
-                                .foregroundStyle(SalkTheme.Colors.inkPrimary)
-                                .multilineTextAlignment(.leading)
-                                .padding(.vertical, 10)
-                                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-                                .contentShape(Rectangle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(starter.title)
+                                    .font(SalkTheme.Typography.messageBody)
+                                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                                    .multilineTextAlignment(.leading)
+                                Text(starter.category)
+                                    .font(SalkTheme.Typography.microBadge)
+                                    .foregroundStyle(SalkTheme.Colors.inkTertiary)
+                            }
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .overlay(alignment: .top) { SalkHairline() }
@@ -110,6 +136,11 @@ struct ChatView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
+            .onAppear {
+                if visibleStarters.isEmpty {
+                    visibleStarters = StarterPromptsCatalog.sample(from: starterPool, count: 4)
+                }
+            }
         }
     }
 
@@ -185,6 +216,7 @@ struct ChatView: View {
                 canTryAgain: isLast && modelManager.hasInstalledChatModel && !chatViewModel.isGenerating,
                 preparation: turn.isStreaming ? chatViewModel.preparation : nil,
                 thinkingStartedAt: turn.isStreaming ? chatViewModel.thinkingStartedAt : nil,
+                isLoadingReadAloud: chatViewModel.loadingReadAloudMessageID == turn.id,
                 isReadingAloud: chatViewModel.speakingMessageID == turn.id,
                 readingBlockID: chatViewModel.speakingMessageID == turn.id ? chatViewModel.speakingBlockID : nil,
                 isCopied: chatViewModel.copiedMessageID == turn.id,
@@ -220,7 +252,42 @@ struct ChatView: View {
 
     @ViewBuilder
     private var notice: some View {
-        if let error = chatViewModel.errorBannerMessage ?? voiceLoopViewModel.dictationErrorMessage,
+        if let webRequest = chatViewModel.pendingWebSearchPermission {
+            SalkNoticeCard(
+                title: "Search the web?",
+                message: "Salk wants to look up \"\(webRequest.query)\" online. Your chat stays on this iPhone; only the search query is sent."
+            ) {
+                Button("Allow once") {
+                    SalkHaptics.tap()
+                    chatViewModel.respondToWebSearchPermission(allow: true, alwaysAllow: false)
+                }
+                .buttonStyle(SalkInlineButtonStyle(weight: .semibold))
+
+                Button("Always allow") {
+                    SalkHaptics.confirm()
+                    chatViewModel.respondToWebSearchPermission(allow: true, alwaysAllow: true)
+                }
+
+                Button("Keep offline") {
+                    SalkHaptics.tap()
+                    chatViewModel.respondToWebSearchPermission(allow: false)
+                }
+            }
+        } else if let toolStatus = chatViewModel.activeToolStatus, !toolStatus.isEmpty {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .tint(SalkTheme.Colors.accent)
+                    .controlSize(.small)
+                Text(toolStatus)
+                    .font(SalkTheme.Typography.caption)
+                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Capsule().fill(SalkTheme.Colors.bubble))
+        } else if let error = chatViewModel.errorBannerMessage ?? voiceLoopViewModel.dictationErrorMessage,
            modelManager.hasInstalledChatModel {
             SalkNoticeCard(title: nil, message: error) {
                 if chatViewModel.isLastMessageUnanswered {

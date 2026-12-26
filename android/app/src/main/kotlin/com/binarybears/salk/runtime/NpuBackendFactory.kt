@@ -60,6 +60,7 @@ object NpuBackendFactory {
         modelStore: QvacModelStore,
         memoryObserver: DeviceMemoryObserver,
         fallbackLlm: QvacLLMService,
+        customModelResolver: (String) -> com.binarybears.salk.core.catalog.ModelDescriptor? = { null },
     ): LLMTelemetryRuntime? {
         if (!QvacLLMService.isQualcommSoC() || !hasHexagonFastRpc() || !isGenieXAvailable()) {
             return null
@@ -71,6 +72,7 @@ object NpuBackendFactory {
                 modelStore = modelStore,
                 memoryObserver = memoryObserver,
                 fallbackLlm = fallbackLlm,
+                customModelResolver = customModelResolver,
             )
         }.onFailure { error ->
             Log.w(TAG, "Unable to initialize Hexagon NPU backend; falling back to QVAC GPU: ${error.message}")

@@ -6,10 +6,15 @@ struct OnboardingView: View {
     @Bindable var modelManager: ModelManagerViewModel
     /// The best chat model for this iPhone.
     let recommendedChatModel: ModelDescriptor
+    let deviceBenchmark: DeviceBenchmarkResult?
+    let isRunningDeviceCheck: Bool
+    let contextMemoryMode: ContextMemoryMode
+    let onRunDeviceCheck: @MainActor () async -> Void
+    let onSelectContextMode: @MainActor (ContextMemoryMode) -> Void
     /// Receives the question picked during the download, if any.
     let onComplete: @MainActor (String?) -> Void
 
-    private enum Step { case welcome, move, sunrise, ready }
+    private enum Step { case welcome, phoneCheck, move, sunrise, ready }
 
     private enum InfoSheet: Identifiable {
         case whyFree, contents
@@ -29,10 +34,20 @@ struct OnboardingView: View {
     init(
         modelManager: ModelManagerViewModel,
         recommendedChatModel: ModelDescriptor,
+        deviceBenchmark: DeviceBenchmarkResult? = nil,
+        isRunningDeviceCheck: Bool = false,
+        contextMemoryMode: ContextMemoryMode = .autoFastRam,
+        onRunDeviceCheck: @escaping @MainActor () async -> Void = {},
+        onSelectContextMode: @escaping @MainActor (ContextMemoryMode) -> Void = { _ in },
         onComplete: @escaping @MainActor (String?) -> Void
     ) {
         self.modelManager = modelManager
         self.recommendedChatModel = recommendedChatModel
+        self.deviceBenchmark = deviceBenchmark
+        self.isRunningDeviceCheck = isRunningDeviceCheck
+        self.contextMemoryMode = contextMemoryMode
+        self.onRunDeviceCheck = onRunDeviceCheck
+        self.onSelectContextMode = onSelectContextMode
         self.onComplete = onComplete
 
         // The app may have been closed halfway through the download.
@@ -62,6 +77,7 @@ struct OnboardingView: View {
                 Group {
                     switch step {
                     case .welcome: welcome
+                    case .phoneCheck: phoneCheck(top: 292 * scale - proxy.safeAreaInsets.top)
                     case .move: move(top: 318 * scale - proxy.safeAreaInsets.top)
                     case .sunrise: sunrise(top: 340 * scale - proxy.safeAreaInsets.top)
                     case .ready: ready
@@ -107,6 +123,11 @@ struct OnboardingView: View {
         case .welcome:
             mode = .idle
             y = 291
+        case .phoneCheck:
+            mode = isRunningDeviceCheck ? .thinking : .idle
+            y = 185
+            radius = 86
+            glow = isRunningDeviceCheck ? 0.65 : 0.35
         case .move:
             mode = .idle
             y = 351
@@ -147,13 +168,139 @@ struct OnboardingView: View {
                 .padding(.bottom, 14)
             lead("Ask, write, talk. It's free, there's no account, and what you say stays on this iPhone.")
                 .padding(.bottom, 30)
-            Button("Get started") { go(to: .move) }
+            Button("Get started") {
+                SalkHaptics.tap()
+                go(to: .phoneCheck)
+            }
                 .buttonStyle(SalkFilledButtonStyle())
             Button("Why is it free?") { sheet = .whyFree }
                 .buttonStyle(SalkQuietButtonStyle())
                 .padding(.top, 4)
         }
         .padding(.horizontal, 28)
+    }
+
+    // MARK: - 1b. Phone Check
+
+    private func phoneCheck(top: CGFloat) -> some View {
+        StepLayout(top: top) {
+            if isRunningDeviceCheck || deviceBenchmark == nil {
+                Text("Checking your iPhone")
+                    .salkTitle(32)
+                lead("Taking a quick look at your chip, memory, and storage so Salk picks the smoothest offline setup.")
+                HStack(spacing: 10) {
+                    ProgressView().tint(SalkTheme.Colors.accent)
+                    Text("Running quick local check…")
+                        .font(SalkTheme.Typography.caption)
+                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                }
+                .padding(.top, 8)
+            } else if let bench = deviceBenchmark {
+                HStack(spacing: 8) {
+                    Text(bench.tier.displayName)
+                        .font(SalkTheme.Typography.microBadge)
+                        .foregroundStyle(SalkTheme.Colors.onAccent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(SalkTheme.Colors.accent))
+                    Text(bench.acceleratorClass.displayName)
+                        .font(SalkTheme.Typography.microBadge)
+                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(SalkTheme.Colors.surface))
+                }
+                Text(bench.summaryHeadline)
+                    .salkTitle(28)
+                lead(bench.summaryBody)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Chat style")
+                        .font(SalkTheme.Typography.caption.weight(.semibold))
+                        .foregroundStyle(SalkTheme.Colors.inkSecondary)
+                        .padding(.top, 4)
+
+                    HStack(spacing: 10) {
+                        contextOptionPill(
+                            title: "Fast & responsive",
+                            subtitle: "Recommended",
+                            isSelected: contextMemoryMode != .autoExtendedSsd
+                        ) {
+                            SalkHaptics.select()
+                            onSelectContextMode(.autoFastRam)
+                        }
+                        contextOptionPill(
+                            title: "Extra-long chats",
+                            subtitle: "Disk-assisted",
+                            isSelected: contextMemoryMode == .autoExtendedSsd
+                        ) {
+                            SalkHaptics.select()
+                            onSelectContextMode(.autoExtendedSsd)
+                        }
+                    }
+                }
+            }
+        } footer: {
+            Button("Continue") {
+                SalkHaptics.tap()
+                if let bench = deviceBenchmark {
+                    pack = [bench.recommendedModel] + ModelCatalog.voicePack
+                }
+                go(to: .move)
+            }
+            .buttonStyle(SalkFilledButtonStyle())
+            .disabled(isRunningDeviceCheck)
+
+            Button("Skip for now") {
+                SalkHaptics.tap()
+                go(to: .move)
+            }
+            .buttonStyle(SalkQuietButtonStyle())
+        }
+        .overlay(alignment: .topLeading) {
+            Button { go(to: .welcome) } label: {
+                Image(systemName: "chevron.left").fontWeight(.semibold)
+            }
+            .buttonStyle(SalkIconButtonStyle())
+            .accessibilityLabel("Back")
+            .padding(.leading, 12)
+        }
+        .task {
+            if deviceBenchmark == nil {
+                await onRunDeviceCheck()
+            }
+        }
+    }
+
+    private func contextOptionPill(
+        title: String,
+        subtitle: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(.footnote, weight: .semibold))
+                    .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(SalkTheme.Typography.microBadge)
+                    .foregroundStyle(isSelected ? SalkTheme.Colors.accent : SalkTheme.Colors.inkSecondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(SalkTheme.Colors.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(isSelected ? SalkTheme.Colors.accent : SalkTheme.Colors.hairline, lineWidth: isSelected ? 2 : 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 2. The download, explained

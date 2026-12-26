@@ -98,23 +98,78 @@ public struct LLMLoadResult: Codable, Sendable, Hashable {
     public let appliedAttempt: KVCacheLoadAttempt
     public let backendDevice: String
     public let usedFallback: Bool
+    public let isDiskAssistedMemory: Bool
 
     public init(
         modelID: String,
         resolvedContextSize: Int,
         appliedAttempt: KVCacheLoadAttempt,
         backendDevice: String,
-        usedFallback: Bool
+        usedFallback: Bool,
+        isDiskAssistedMemory: Bool = false
     ) {
         self.modelID = modelID
         self.resolvedContextSize = resolvedContextSize
         self.appliedAttempt = appliedAttempt
         self.backendDevice = backendDevice
         self.usedFallback = usedFallback
+        self.isDiskAssistedMemory = isDiskAssistedMemory
     }
 }
 
-public struct LLMGenerationRequest: Sendable, Hashable {
+/// One live web search snippet returned by the strictly opt-in `web_search` tool.
+public struct WebSearchResultItem: Codable, Sendable, Hashable {
+    public let title: String
+    public let url: String
+    public let snippet: String
+
+    public init(title: String, url: String, snippet: String) {
+        self.title = title
+        self.url = url
+        self.snippet = snippet
+    }
+}
+
+public struct WebSearchResponse: Codable, Sendable, Hashable {
+    public let query: String
+    public let results: [WebSearchResultItem]
+
+    public init(query: String, results: [WebSearchResultItem] = []) {
+        self.query = query
+        self.results = results
+    }
+}
+
+public enum WebSearchToolOutcome: Sendable, Hashable {
+    case results(WebSearchResponse)
+    case denied
+    case offline
+    case error(String)
+}
+
+public enum SaveMemoryToolOutcome: Sendable, Hashable {
+    case saved(section: String, fact: String)
+    case duplicate(section: String, fact: String)
+    case disabled
+    case error(String)
+}
+
+public protocol WebSearchRuntimeProtocol: Sendable {
+    func search(query: String, maxResults: Int) async throws -> WebSearchResponse
+}
+
+public protocol KnowledgeRuntimeProtocol: Sendable {
+    func listPacks() async -> [KnowledgePack]
+    func listActivePacks() async -> [KnowledgePack]
+    func chunksForPack(packId: String) async -> [KnowledgeChunk]
+    func setPackEnabled(packId: String, enabled: Bool) async
+    func deletePack(packId: String) async
+    func search(query: String, packTitleFilter: String?, limit: Int) async -> KnowledgeSearchResponse
+    func importText(title: String, rawText: String, sourceType: String, description: String) async throws -> KnowledgePack
+    func exportPackToSalkPack(packId: String) async throws -> (filename: String, json: String)
+}
+
+public struct LLMGenerationRequest: Sendable {
     public let conversationID: UUID
     public let modelID: String
     public let messages: [ChatTurn]
@@ -125,6 +180,12 @@ public struct LLMGenerationRequest: Sendable, Hashable {
     public let captureThinking: Bool
     public let reasoningBudget: Int?
     public let contextSize: Int
+    public let enableWebSearch: Bool
+    public let webSearchHandler: (@Sendable (String) async -> WebSearchToolOutcome)?
+    public let enableUserMemory: Bool
+    public let saveMemoryHandler: (@Sendable (String, String) async -> SaveMemoryToolOutcome)?
+    public let enableKnowledgeSearch: Bool
+    public let knowledgeSearchHandler: (@Sendable (String, String?) async -> KnowledgeToolOutcome)?
 
     public init(
         conversationID: UUID,
@@ -136,7 +197,13 @@ public struct LLMGenerationRequest: Sendable, Hashable {
         topP: Double = 0.9,
         captureThinking: Bool = false,
         reasoningBudget: Int? = nil,
-        contextSize: Int = ContextWindowPreset.standard8K.tokenCount
+        contextSize: Int = ContextWindowPreset.standard8K.tokenCount,
+        enableWebSearch: Bool = false,
+        webSearchHandler: (@Sendable (String) async -> WebSearchToolOutcome)? = nil,
+        enableUserMemory: Bool = false,
+        saveMemoryHandler: (@Sendable (String, String) async -> SaveMemoryToolOutcome)? = nil,
+        enableKnowledgeSearch: Bool = false,
+        knowledgeSearchHandler: (@Sendable (String, String?) async -> KnowledgeToolOutcome)? = nil
     ) {
         self.conversationID = conversationID
         self.modelID = modelID
@@ -148,12 +215,19 @@ public struct LLMGenerationRequest: Sendable, Hashable {
         self.captureThinking = captureThinking
         self.reasoningBudget = reasoningBudget
         self.contextSize = contextSize
+        self.enableWebSearch = enableWebSearch
+        self.webSearchHandler = webSearchHandler
+        self.enableUserMemory = enableUserMemory
+        self.saveMemoryHandler = saveMemoryHandler
+        self.enableKnowledgeSearch = enableKnowledgeSearch
+        self.knowledgeSearchHandler = knowledgeSearchHandler
     }
 }
 
 public enum LLMStreamEvent: Sendable, Hashable {
     case thinkingDelta(String)
     case textDelta(String)
+    case toolStatus(String?)
     case completed(GenerationStats)
 }
 
@@ -161,6 +235,10 @@ public protocol LLMRuntimeProtocol: Sendable {
     func loadedChatModelID() async -> String?
     func activeKVCacheFormat() async -> String
     func backendDevice() async -> String
+    func activeContextSize() async -> Int?
+    func didContextFallback() async -> Bool
+    func isDiskAssistedMemory() async -> Bool
+    func setHardwareBackendMode(_ mode: HardwareBackendMode) async
     func assessModelFit(model: ModelDescriptor, contextSize: Int) async throws -> LLMModelFitAssessment
     func loadChatModel(_ model: ModelDescriptor, contextSize: Int, kvPolicy: KVCachePolicy) async throws -> LLMLoadResult
     func unloadChatModel() async
@@ -169,6 +247,13 @@ public protocol LLMRuntimeProtocol: Sendable {
     func cancelActiveGeneration() async
     func clearKVCache(conversationID: UUID) async
     func clearAllAutoKVCaches() async
+}
+
+public extension LLMRuntimeProtocol {
+    func activeContextSize() async -> Int? { nil }
+    func didContextFallback() async -> Bool { false }
+    func isDiskAssistedMemory() async -> Bool { false }
+    func setHardwareBackendMode(_ mode: HardwareBackendMode) async {}
 }
 
 // MARK: - STT Runtime Types & Protocol

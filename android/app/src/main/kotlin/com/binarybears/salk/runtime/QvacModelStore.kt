@@ -57,6 +57,8 @@ class QvacModelStore(
     private val memoryObserver: DeviceMemoryObserver,
     private val stallTimeoutMs: Long = 40_000L,
     private val catalog: List<ModelDescriptor> = ModelCatalog.all,
+    private val customModelsProvider: () -> List<ModelDescriptor> = { emptyList() },
+    private val onDeleteCustomModel: (suspend (String) -> Boolean)? = null,
 ) : ModelDownloadRuntime {
 
     private data class ActiveDownload(
@@ -101,6 +103,7 @@ class QvacModelStore(
 
     private fun checkDiskLocked() {
         val before = records.toMap()
+        val catalogIds = catalog.mapTo(HashSet()) { it.id }
         for (model in catalog) {
             val existing = records[model.id]
             if (existing != null && !disk.hold(existing, model)) {
@@ -112,6 +115,30 @@ class QvacModelStore(
                     records[model.id] = buildRecord(model, files)
                 }
             }
+        }
+        val customModels = customModelsProvider()
+        val activeCustomIds = customModels.mapTo(HashSet()) { it.id }
+        for (model in customModels) {
+            val localFile = model.customLocalPath?.let(::File)
+            if (localFile != null && localFile.isFile && localFile.length() > 0L) {
+                val size = localFile.length()
+                val existing = records[model.id]
+                if (existing == null || existing.installedSizeBytes != size) {
+                    records[model.id] = InstalledModelRecord(
+                        modelID = model.id,
+                        installedSizeBytes = size,
+                        sha256Verified = false,
+                        installedAtEpochMs = existing?.installedAtEpochMs ?: System.currentTimeMillis(),
+                        files = mapOf(localFile.name to size),
+                    )
+                }
+            } else {
+                records.remove(model.id)
+            }
+        }
+        val staleIds = records.keys.filter { it !in catalogIds && it !in activeCustomIds }
+        for (stale in staleIds) {
+            records.remove(stale)
         }
         if (records != before) saveManifestLocked()
     }
@@ -348,6 +375,21 @@ class QvacModelStore(
     override suspend fun deleteModel(model: ModelDescriptor) {
         beforeDeleteHandler?.invoke(model)
         cancelDownload(model.id, clearPartialData = true)
+
+        if (model.isCustom) {
+            val deleted = onDeleteCustomModel?.invoke(model.id) ?: run {
+                val file = model.customLocalPath?.let(::File)
+                file == null || !file.exists() || file.delete()
+            }
+            if (!deleted && model.customLocalPath?.let(::File)?.exists() == true) {
+                throw SalkRuntimeError.DeletionFailed(model.id)
+            }
+            mutex.withLock {
+                records.remove(model.id)
+                saveManifestLocked()
+            }
+            return
+        }
 
         if (disk.containAnything(model)) {
             engine.removeFiles(model)

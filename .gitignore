@@ -1,6 +1,9 @@
 # XcodeGen generated project (project.yml is the source of truth)
 Salk.xcodeproj/
 
+# Built KMP XCFramework for iOS (regenerated via ./scripts/build-ios-shared.sh)
+ios-shared/
+
 # Xcode build & derived data
 .derivedData/
 DerivedData/

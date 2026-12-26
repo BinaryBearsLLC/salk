@@ -75,6 +75,8 @@ import com.binarybears.salk.core.catalog.ByteFormatting
 import com.binarybears.salk.core.domain.DeviceBenchmarkResult
 import com.binarybears.salk.core.domain.HardwareBackendMode
 import com.binarybears.salk.core.domain.SupertonicVoice
+import com.binarybears.salk.core.domain.VoicePacePreset
+import com.binarybears.salk.core.domain.VoicePauseTolerance
 import com.binarybears.salk.core.domain.WebSearchPermissionMode
 import com.binarybears.salk.core.eval.SALK_EVAL_SUITE_VERSION
 import com.binarybears.salk.core.eval.SalkEvalSuite
@@ -144,11 +146,15 @@ fun SettingsScreen(
     var showSimpleSpeedPicker by remember { mutableStateOf(false) }
     var showEnginePicker by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
+    var showVoicePacePicker by remember { mutableStateOf(false) }
+    var showVoicePausePicker by remember { mutableStateOf(false) }
     var showWebSearchPicker by remember { mutableStateOf(false) }
     var showPreloadPicker by remember { mutableStateOf(false) }
     var showContextPicker by remember { mutableStateOf(false) }
     var showKVPicker by remember { mutableStateOf(false) }
     var showEvalSheet by remember { mutableStateOf(false) }
+    var showCustomModelWarning by remember { mutableStateOf(false) }
+    var showCustomModelSheet by remember { mutableStateOf(false) }
     var showWhyFree by remember { mutableStateOf(false) }
     var confirmDeleteChats by remember { mutableStateOf(false) }
     var recommendationsApplied by remember { mutableStateOf(false) }
@@ -245,10 +251,11 @@ fun SettingsScreen(
         HardwareBackendMode.CPU -> HardwareBackendMode.CPU.displayName
     }
 
+    val activeChatModel = appViewModel.resolvedChatModel(prefs)
     val aiHomeSubtitle = if (prefs.hardwareBackendMode == HardwareBackendMode.AUTO) {
-        "${prefs.resolvedChatModel.friendlyName} · $speedModeSummary"
+        "${activeChatModel.friendlyName} · $speedModeSummary"
     } else {
-        "${prefs.resolvedChatModel.friendlyName} · ${prefs.hardwareBackendMode.shortLabel} · $speedModeSummary"
+        "${activeChatModel.friendlyName} · ${prefs.hardwareBackendMode.shortLabel} · $speedModeSummary"
     }
 
     val internetShortLabel = when (prefs.webSearchMode) {
@@ -326,7 +333,7 @@ fun SettingsScreen(
                                 IconNavigationSettingRow(
                                     icon = Icons.Rounded.RecordVoiceOver,
                                     title = "Voice & Speech",
-                                    subtitle = "${prefs.selectedVoice.firstName} · ${String.format(Locale.US, "%.2fx", prefs.ttsSpeed)}",
+                                    subtitle = "${prefs.selectedVoice.firstName} · ${prefs.voicePace.displayName}",
                                     onClick = {
                                         haptics.tap()
                                         destination = SettingsDestination.VOICE_AND_SPEECH
@@ -394,7 +401,7 @@ fun SettingsScreen(
                         SalkCardContainer {
                             NavigationSettingRow(
                                 title = "Models",
-                                subtitle = "${prefs.resolvedChatModel.friendlyName} · ${ByteFormatting.formatShort(modelState.storageSummary.modelsBytes)} on phone",
+                                subtitle = "${activeChatModel.friendlyName} · ${ByteFormatting.formatShort(modelState.storageSummary.modelsBytes)} on phone",
                                 onClick = {
                                     haptics.tap()
                                     onOpenModels()
@@ -488,32 +495,23 @@ fun SettingsScreen(
                                 },
                             )
                             SalkHairline()
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(text = "Speaking speed", style = SalkType.body, color = c.inkPrimary)
-                                    Text(
-                                        text = String.format(Locale.US, "%.2fx", prefs.ttsSpeed),
-                                        style = SalkType.subbody.copy(fontWeight = FontWeight.Medium),
-                                        color = c.inkSecondary,
-                                    )
-                                }
-                                Slider(
-                                    value = prefs.ttsSpeed.toFloat(),
-                                    onValueChange = { v ->
-                                        val stepped = ((v * 20f).roundToInt() / 20.0).coerceIn(0.75, 1.40)
-                                        appViewModel.updatePreferences { it.copy(ttsSpeed = stepped) }
-                                    },
-                                    valueRange = 0.75f..1.40f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = c.accent,
-                                        activeTrackColor = c.accent,
-                                        inactiveTrackColor = c.surfaceSecondary,
-                                    ),
-                                )
-                            }
+                            NavigationSettingRow(
+                                title = "Speaking speed",
+                                subtitle = "${prefs.voicePace.displayName} (${String.format(Locale.US, "%.2fx", prefs.voicePace.speedMultiplier)})",
+                                onClick = {
+                                    haptics.tap()
+                                    showVoicePacePicker = true
+                                },
+                            )
+                            SalkHairline()
+                            NavigationSettingRow(
+                                title = "Listening pause",
+                                subtitle = "${prefs.voicePauseTolerance.displayName} · Wait before replying in voice chat",
+                                onClick = {
+                                    haptics.tap()
+                                    showVoicePausePicker = true
+                                },
+                            )
                             SalkHairline()
                             ToggleSettingRow(
                                 title = "Save memory after talking",
@@ -625,6 +623,20 @@ fun SettingsScreen(
                                 onClick = {
                                     haptics.tap()
                                     showEvalSheet = true
+                                },
+                            )
+                            SalkHairline()
+                            val customModelSubtitle = when (val count = appState.customModels.size) {
+                                0 -> "Import or download a third-party GGUF model"
+                                1 -> "1 custom GGUF model installed"
+                                else -> "$count custom GGUF models installed"
+                            }
+                            NavigationSettingRow(
+                                title = "Custom model (Experimental)",
+                                subtitle = customModelSubtitle,
+                                onClick = {
+                                    haptics.tap()
+                                    showCustomModelWarning = true
                                 },
                             )
                             SalkHairline()
@@ -1014,6 +1026,103 @@ fun SettingsScreen(
             onDismiss = { showEvalSheet = false },
             latestJsonProvider = { resolvedEvalController?.latestReportJson() },
             latestMarkdownProvider = { resolvedEvalController?.latestReportMarkdown() },
+        )
+    }
+
+    if (showVoicePacePicker) {
+        SalkSheet(onDismissRequest = { showVoicePacePicker = false }, title = "Speaking speed") {
+            VoicePacePreset.entries.forEachIndexed { idx, pace ->
+                val selected = prefs.voicePace == pace
+                val subtitle = when (pace) {
+                    VoicePacePreset.RELAXED -> "Calm, unhurried pace (0.88x)"
+                    VoicePacePreset.NORMAL -> "Natural everyday pace (1.00x)"
+                    VoicePacePreset.BRISK -> "Faster, energetic pace (1.15x)"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.tick()
+                            appViewModel.setVoicePace(pace)
+                            showVoicePacePicker = false
+                        }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = pace.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
+                        Text(text = subtitle, style = SalkType.caption, color = c.inkSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (idx < VoicePacePreset.entries.lastIndex) SalkHairline()
+            }
+        }
+    }
+
+    if (showVoicePausePicker) {
+        SalkSheet(onDismissRequest = { showVoicePausePicker = false }, title = "Listening pause") {
+            VoicePauseTolerance.entries.forEachIndexed { idx, tolerance ->
+                val selected = prefs.voicePauseTolerance == tolerance
+                val subtitle = when (tolerance) {
+                    VoicePauseTolerance.QUICK -> "Replies quickly after short pauses"
+                    VoicePauseTolerance.BALANCED -> "Natural pause for breathing mid-thought"
+                    VoicePauseTolerance.PATIENT -> "Extra time to think before Salk answers"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.tick()
+                            appViewModel.setVoicePauseTolerance(tolerance)
+                            showVoicePausePicker = false
+                        }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = tolerance.displayName, style = SalkType.bodyMedium, color = c.inkPrimary)
+                        Text(text = subtitle, style = SalkType.caption, color = c.inkSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (idx < VoicePauseTolerance.entries.lastIndex) SalkHairline()
+            }
+        }
+    }
+
+    if (showCustomModelWarning) {
+        CustomModelExperimentalWarningDialog(
+            onCancel = { showCustomModelWarning = false },
+            onContinue = {
+                showCustomModelWarning = false
+                showCustomModelSheet = true
+            },
+        )
+    }
+
+    if (showCustomModelSheet) {
+        CustomModelSheet(
+            appViewModel = appViewModel,
+            onDismiss = { showCustomModelSheet = false },
         )
     }
 

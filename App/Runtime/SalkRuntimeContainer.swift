@@ -14,6 +14,12 @@ public final class SalkRuntimeContainer: RuntimeLifecycleProtocol, Sendable {
     public let sttService: QvacSTTService
     public let ttsService: QvacTTSService
     public let audioPipeline: AudioPipelineService
+    public let webSearchService: WebSearchService
+    public let knowledgeStore: SqliteKnowledgeStore
+    public let documentImporter: DocumentImporter
+    public let knowledgeService: KnowledgeService
+    public let deviceBenchmarkService: DeviceBenchmarkService
+    public let customModelManager: CustomModelManager
 
     // Protocol-typed convenience accessors for ViewModel dependency injection.
     public var llm: any LLMRuntimeProtocol { llmService }
@@ -21,6 +27,8 @@ public final class SalkRuntimeContainer: RuntimeLifecycleProtocol, Sendable {
     public var tts: any TTSRuntimeProtocol { ttsService }
     public var downloads: any ModelDownloadRuntimeProtocol { modelStore }
     public var audio: any AudioPipelineProtocol { audioPipeline }
+    public var webSearch: any WebSearchRuntimeProtocol { webSearchService }
+    public var knowledge: any KnowledgeRuntimeProtocol { knowledgeService }
     public var lifecycle: any RuntimeLifecycleProtocol { self }
 
     public init(
@@ -38,6 +46,12 @@ public final class SalkRuntimeContainer: RuntimeLifecycleProtocol, Sendable {
         let stt = QvacSTTService(runtimeActor: actor, modelStore: store)
         let tts = QvacTTSService(runtimeActor: actor, modelStore: store)
         let audio = AudioPipelineService()
+        let webSearch = WebSearchService()
+        let kStore = SqliteKnowledgeStore()
+        let importer = DocumentImporter()
+        let kService = KnowledgeService(store: kStore, importer: importer)
+        let benchmark = DeviceBenchmarkService(memoryObserver: observer)
+        let customModels = CustomModelManager(homeDirectory: actor.homeDirectory, memoryObserver: observer)
 
         self.runtimeActor = actor
         self.memoryObserver = observer
@@ -46,9 +60,16 @@ public final class SalkRuntimeContainer: RuntimeLifecycleProtocol, Sendable {
         self.sttService = stt
         self.ttsService = tts
         self.audioPipeline = audio
+        self.webSearchService = webSearch
+        self.knowledgeStore = kStore
+        self.documentImporter = importer
+        self.knowledgeService = kService
+        self.deviceBenchmarkService = benchmark
+        self.customModelManager = customModels
 
-        // Ensure deleting a model from storage unloads it from memory first.
+        // Ensure deleting a model from storage unloads it from memory first, and expose custom GGUFs.
         Task {
+            await store.attachCustomModelManager(customModels)
             await store.setBeforeDeleteHandler { descriptor in
                 switch descriptor.category {
                 case .chat:
@@ -121,12 +142,17 @@ public final class SalkRuntimeContainer: RuntimeLifecycleProtocol, Sendable {
         let activeTTS = await ttsService.loadedTTSModelID()
         let backendDevice = await llmService.backendDevice()
         let activeKV = await llmService.activeKVCacheFormat()
+        let activeCtx = await llmService.activeContextSize()
+        let didCtxFallback = await llmService.didContextFallback()
+        let diskAssisted = await llmService.isDiskAssistedMemory()
         let lastStats = await llmService.lastGenerationStats()
         let sttCoreML = await sttService.lastCoreMLDiagnostics()
 
         let storage = await modelStore.storageSummary()
         let installed = await modelStore.installedModels()
+        let customDescriptors = await customModelManager.listCustomDescriptors()
         let hasInstalledChatModel = ModelCatalog.chatModels.contains { installed[$0.id] != nil }
+            || !customDescriptors.isEmpty
 
         let memoryProfile = memoryObserver.currentMemoryProfile()
         let pressure = memoryObserver.currentPressureLevel()
@@ -139,6 +165,9 @@ public final class SalkRuntimeContainer: RuntimeLifecycleProtocol, Sendable {
             activeTTSModelID: activeTTS,
             llmBackendDevice: backendDevice,
             activeKVCacheFormat: activeKV,
+            activeContextTokens: activeCtx,
+            didContextFallback: didCtxFallback,
+            isDiskAssistedMemory: diskAssisted,
             sttEncoderUsedCoreML: sttCoreML.encoder,
             sttDecoderUsedCoreML: sttCoreML.decoder,
             lastTokensPerSecond: lastStats?.tokensPerSecond,

@@ -6,6 +6,8 @@ import com.binarybears.salk.core.domain.KnowledgeChunk
 import com.binarybears.salk.core.domain.KnowledgeChunker
 import com.binarybears.salk.core.domain.KnowledgePack
 import com.binarybears.salk.core.domain.KnowledgeSearchResponse
+import com.binarybears.salk.core.domain.SalkPackBundle
+import com.binarybears.salk.core.domain.SalkPackCodec
 import com.binarybears.salk.core.protocols.KnowledgeRuntime
 import com.binarybears.salk.persistence.KnowledgeStore
 import kotlinx.coroutines.CoroutineDispatcher
@@ -23,7 +25,7 @@ import java.util.UUID
  */
 class KnowledgeService(
     private val store: KnowledgeStore,
-    private val documentImporter: DocumentImporter,
+    private val documentImporter: DocumentImporter? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : KnowledgeRuntime {
 
@@ -60,27 +62,55 @@ class KnowledgeService(
 
     /** Imports a PDF, Markdown, text, or `.salkpack` document from an Android SAF [uri]. */
     suspend fun importUri(uri: Uri): KnowledgePack = withContext(ioDispatcher) {
-        val imported = documentImporter.importUri(uri)
+        val importer = requireNotNull(documentImporter) { "Document importer is unavailable." }
+        val imported = importer.importUri(uri)
         persistDocument(
             title = imported.title,
             description = imported.description,
             sourceType = imported.sourceType,
             rawText = imported.rawText,
             sizeBytes = imported.sizeBytes,
+            salkPackBundle = imported.salkPackBundle,
         )
     }
 
     /** Imports a PDF, Markdown, text, or `.salkpack` document from a local [file]. */
     suspend fun importFile(file: File): KnowledgePack = withContext(ioDispatcher) {
-        val imported = documentImporter.importFile(file)
+        val importer = requireNotNull(documentImporter) { "Document importer is unavailable." }
+        val imported = importer.importFile(file)
         persistDocument(
             title = imported.title,
             description = imported.description,
             sourceType = imported.sourceType,
             rawText = imported.rawText,
             sizeBytes = imported.sizeBytes,
+            salkPackBundle = imported.salkPackBundle,
         )
     }
+
+    override suspend fun exportPackToSalkPack(packId: String): Result<Pair<String, String>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val pack = store.fetchPack(packId)
+                    ?: throw IllegalArgumentException("Knowledge pack not found.")
+                val chunks = store.fetchChunks(packId)
+                val filename = SalkPackCodec.suggestedFilename(pack.title)
+                val payload = SalkPackCodec.encode(pack, chunks)
+                Log.i(TAG, "Exported knowledge pack chunks=${chunks.size} bytes=${payload.length}")
+                filename to payload
+            }
+        }
+
+    /** Writes an exported `.salkpack` bundle into `cacheDir/shared-packs/` ready for Android FileProvider sharing. */
+    suspend fun writeExportedPackToCache(packId: String, cacheDir: File): Result<File> =
+        withContext(ioDispatcher) {
+            exportPackToSalkPack(packId).mapCatching { (filename, payload) ->
+                val dir = File(cacheDir, SHARED_PACKS_DIR).apply { mkdirs() }
+                val outFile = File(dir, filename)
+                outFile.writeText(payload, Charsets.UTF_8)
+                outFile
+            }
+        }
 
     override suspend fun setPackEnabled(packId: String, enabled: Boolean): Unit = withContext(ioDispatcher) {
         store.setPackEnabled(packId, enabled)
@@ -133,12 +163,17 @@ class KnowledgeService(
         sourceType: String,
         rawText: String,
         sizeBytes: Long,
+        salkPackBundle: SalkPackBundle? = null,
     ): KnowledgePack {
         val packId = UUID.randomUUID().toString()
-        val chunks = KnowledgeChunker.chunkDocument(
-            packId = packId,
-            rawText = rawText,
-        )
+        val chunks = if (salkPackBundle != null && salkPackBundle.sections.isNotEmpty()) {
+            SalkPackCodec.toChunks(packId = packId, bundle = salkPackBundle)
+        } else {
+            KnowledgeChunker.chunkDocument(
+                packId = packId,
+                rawText = rawText,
+            )
+        }
         if (chunks.isEmpty()) {
             throw DocumentImportException(DocumentImporter.EMPTY_DOCUMENT_MESSAGE)
         }
@@ -211,5 +246,6 @@ class KnowledgeService(
 
     companion object {
         private const val TAG = "SalkKnowledge"
+        const val SHARED_PACKS_DIR = "shared-packs"
     }
 }

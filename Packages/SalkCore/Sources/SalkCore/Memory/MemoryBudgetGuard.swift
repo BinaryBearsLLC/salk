@@ -165,6 +165,42 @@ public enum MemoryBudgetGuard: Sendable {
         availableMemoryBytes > 0 && availableMemoryBytes < tightAvailableRAMThresholdBytes
     }
 
+    /// Picks the largest safe context window automatically given physical RAM, live free RAM,
+    /// and optional SSD disk extension.
+    public static func optimalContextWindow(
+        physicalMemoryBytes: UInt64,
+        availableMemoryBytes: UInt64,
+        model: ModelDescriptor,
+        kvCacheMode: KVCacheCompressionMode = .auto,
+        modelAlreadyLoaded: Bool = false,
+        allowDiskExtension: Bool = false,
+        freeDiskSpaceBytes: Int64 = 0
+    ) -> ContextWindowPreset {
+        let ceiling = ContextWindowPreset.maximumSafe(
+            forPhysicalMemoryBytes: physicalMemoryBytes,
+            allowDiskExtension: allowDiskExtension,
+            freeDiskSpaceBytes: freeDiskSpaceBytes
+        )
+        if allowDiskExtension && freeDiskSpaceBytes >= 6_000_000_000 {
+            if physicalMemoryBytes >= highMemoryTierThresholdBytes {
+                return min(.large32K, ceiling)
+            } else if physicalMemoryBytes >= recommendedMinimumPhysicalRAMBytes {
+                return min(.extended16K, ceiling)
+            }
+        }
+        if isTightMemory(availableMemoryBytes: availableMemoryBytes) && !modelAlreadyLoaded {
+            return .compact4K
+        }
+        let recommended = ContextWindowPreset.recommended(forPhysicalMemoryBytes: physicalMemoryBytes)
+        if kvCacheMode == .f16 && physicalMemoryBytes < highMemoryTierThresholdBytes {
+            return min(.compact4K, ceiling)
+        }
+        if model.estimatedActiveRAMBytes > Int64(physicalMemoryBytes / 2) && !allowDiskExtension {
+            return min(.standard8K, ceiling)
+        }
+        return min(recommended, ceiling)
+    }
+
     public static func evaluateDeviceMemory(
         physicalMemoryBytes: UInt64,
         availableMemoryBytes: UInt64,

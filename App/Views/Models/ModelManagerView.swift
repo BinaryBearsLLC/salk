@@ -4,6 +4,8 @@ import SwiftUI
 /// What Salk has downloaded: use, delete, download again.
 struct ModelManagerView: View {
     @Bindable var viewModel: ModelManagerViewModel
+    var onSelectCustomModel: (@MainActor (ModelDescriptor) -> Void)? = nil
+    var onDeleteCustomModel: (@MainActor (String) async -> Void)? = nil
 
     @State private var modelToDelete: ModelDescriptor?
     @State private var modelForMobileData: ModelDescriptor?
@@ -69,7 +71,15 @@ struct ModelManagerView: View {
             presenting: modelToDelete
         ) { model in
             Button("Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { Task { await viewModel.deleteModel(model) } }
+            Button("Delete", role: .destructive) {
+                Task {
+                    if model.isCustom, let onDeleteCustomModel {
+                        await onDeleteCustomModel(model.id)
+                    } else {
+                        await viewModel.deleteModel(model)
+                    }
+                }
+            }
         } message: { model in
             Text(deletionMessage(for: model))
         }
@@ -124,11 +134,12 @@ struct ModelManagerView: View {
     // MARK: - Sections
 
     private func section(for category: ModelCategory) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let models = category == .chat ? viewModel.availableChatModels : ModelCatalog.models(in: category)
+        return VStack(alignment: .leading, spacing: 4) {
             Text(category.displayName)
                 .salkTitle(20)
                 .padding(.bottom, 8)
-            ForEach(ModelCatalog.models(in: category)) { model in
+            ForEach(models) { model in
                 ModelRow(
                     model: model,
                     state: viewModel.state(for: model),
@@ -139,7 +150,14 @@ struct ModelManagerView: View {
                     onDownload: { download(model) },
                     onPause: { Task { await viewModel.pauseDownload(model) } },
                     onCancel: { Task { await viewModel.cancelDownload(model) } },
-                    onUse: { Task { await viewModel.selectModel(model) } },
+                    onUse: {
+                        SalkHaptics.select()
+                        if model.isCustom, let onSelectCustomModel {
+                            onSelectCustomModel(model)
+                        } else {
+                            Task { await viewModel.selectModel(model) }
+                        }
+                    },
                     onDelete: { modelToDelete = model }
                 )
             }
@@ -173,10 +191,13 @@ private struct ModelRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(model.friendlyName)
                     .font(.system(.body, weight: .semibold))
                     .foregroundStyle(SalkTheme.Colors.inkPrimary)
+                if model.isCustom {
+                    ExperimentalTagBadge()
+                }
                 Spacer(minLength: 0)
                 Text(model.shortSize)
                     .font(SalkTheme.Typography.messageBody)

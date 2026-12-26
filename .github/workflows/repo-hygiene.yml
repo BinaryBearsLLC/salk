@@ -1,0 +1,261 @@
+name: Repo Hygiene
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+
+concurrency:
+  group: repo-hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene-checks:
+    name: Docs, Links, Privacy & Eval Schema Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run repository hygiene checks
+        run: |
+          python3 - <<'PY'
+          import glob
+          import json
+          import os
+          import re
+          import sys
+
+          errors = []
+
+          # Collect repository Markdown documentation files
+          doc_files = [
+              p for p in ["README.md", "android/README.md", "evals/README.md"]
+              if os.path.isfile(p)
+          ]
+          doc_files.extend(sorted(glob.glob("docs/*.md")))
+
+          # -------------------------------------------------------------------
+          # (a) 100% English repository Markdown docs (block Italian leakage)
+          # -------------------------------------------------------------------
+          ITALIAN_TERMS = [
+              # Accented Italian words
+              "perché", "perche", "più", "cioè", "già", "può", "però", "così",
+              "finché", "poiché", "benché", "affinché", "qualità", "velocità",
+              "modalità", "funzionalità", "compatibilità", "velocita",
+              "modalita", "funzionalita", "compatibilita",
+              # High-signal Italian prose & technical nouns/verbs/prepositions
+              "sicurezza", "configurazione", "installazione", "impostazioni",
+              "istruzioni", "requisiti", "dispositivo", "dispositivi",
+              "schermata", "schermate", "cartella", "cartelle",
+              "aggiornamento", "aggiornamenti", "connessione", "condivisione",
+              "architettura", "prestazioni", "esempio", "esempi", "attenzione",
+              "anche", "quindi", "inoltre", "oppure", "senza", "attraverso",
+              "tramite", "dentro", "sopra", "sotto", "dopo", "sempre", "adesso",
+              "oggi", "domani", "questo", "questa", "questi", "queste",
+              "quello", "quella", "tutti", "tutte", "molto", "molti", "poco",
+              "troppo", "ogni", "quale", "quali", "dove", "quando", "quanto",
+              "verificare", "esegui", "eseguire", "avvia", "avviare",
+              "scarica", "scaricare", "abilita", "abilitare", "disabilita",
+              "disabilitare", "seleziona", "selezionare", "apri", "aprire",
+              "chiudi", "chiudere", "salva", "salvare", "elimina", "eliminare",
+              "aggiungi", "aggiungere", "rimuovi", "rimuovere", "crea", "creare",
+              "modifica", "modificare", "utilizza", "utilizzare", "supporta",
+              "supportato", "supportati", "funziona", "funzionamento",
+              "necessario", "necessaria", "obbligatorio", "opzionale",
+              "predefinito", "predefinita", "dati", "dalla", "dalle", "dallo",
+              "dagli", "nella", "nelle", "nello", "negli", "sulla", "sulle",
+              "sullo", "sugli", "della", "delle", "dello", "degli",
+              "per favore", "sul telefono", "dal telefono", "nell'app",
+              "dell'app", "dell'utente", "all'utente",
+          ]
+          ITALIAN_RE = re.compile(
+              r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(t) for t in ITALIAN_TERMS) + r")(?![A-Za-z0-9_])",
+              re.IGNORECASE,
+          )
+          URL_RE = re.compile(r"https?://\S+")
+
+          for doc in doc_files:
+              with open(doc, "r", encoding="utf-8") as f:
+                  for lineno, line in enumerate(f, start=1):
+                      scrubbed = URL_RE.sub("", line)
+                      for match in ITALIAN_RE.finditer(scrubbed):
+                          errors.append(
+                              f"[docs-english] {doc}:{lineno}: non-English (Italian) term '{match.group(0)}' in: {line.strip()}"
+                          )
+
+          # -------------------------------------------------------------------
+          # (b) Relative Markdown links resolve on disk
+          # -------------------------------------------------------------------
+          FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+          LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+
+          for doc in doc_files:
+              doc_dir = os.path.dirname(doc) or "."
+              in_fence = False
+              fence_char = ""
+              fence_len = 0
+              with open(doc, "r", encoding="utf-8") as f:
+                  for lineno, line in enumerate(f, start=1):
+                      fence_match = FENCE_RE.match(line)
+                      if fence_match:
+                          token = fence_match.group(1)
+                          if not in_fence:
+                              in_fence = True
+                              fence_char = token[0]
+                              fence_len = len(token)
+                          elif token[0] == fence_char and len(token) >= fence_len:
+                              in_fence = False
+                          continue
+                      if in_fence:
+                          continue
+
+                      for match in LINK_RE.finditer(line):
+                          raw_target = match.group(1).strip()
+                          if raw_target.startswith("<") and ">" in raw_target:
+                              raw_target = raw_target[1:raw_target.index(">")].strip()
+                          else:
+                              # Strip optional Markdown link title after whitespace
+                              raw_target = raw_target.split()[0]
+
+                          if not raw_target:
+                              continue
+                          lower = raw_target.lower()
+                          if lower.startswith(("http://", "https://", "mailto:", "#")):
+                              continue
+
+                          rel_path = raw_target.split("#", 1)[0].split("?", 1)[0]
+                          if not rel_path:
+                              continue
+
+                          if rel_path.startswith("/"):
+                              resolved = os.path.normpath(rel_path.lstrip("/"))
+                          else:
+                              resolved = os.path.normpath(os.path.join(doc_dir, rel_path))
+
+                          if not os.path.exists(resolved):
+                              errors.append(
+                                  f"[broken-link] {doc}:{lineno}: '{raw_target}' -> '{resolved}' does not exist"
+                              )
+
+          # -------------------------------------------------------------------
+          # (c) Strict open-source privacy & secrets guardrail
+          # -------------------------------------------------------------------
+          PRIVACY_ROOTS = [
+              "docs",
+              "evals",
+              "README.md",
+              "android/README.md",
+              "App",
+              "Packages",
+              "android/app/src",
+              "android/salk-core/src",
+          ]
+          SKIP_DIRS = {".git", ".build", ".swiftpm", ".derivedData", ".gradle", "build", "__pycache__"}
+          PRIVACY_PATTERNS = [
+              ("local macOS path (/Users/)", re.compile(r"(?<![A-Za-z0-9_])/Users/")),
+              ("local Linux path (/home/)", re.compile(r"(?<![A-Za-z0-9_])/home/")),
+              ("private LAN IP (192.168.*)", re.compile(r"\b192\.168\.")),
+              ("API secret key (sk-*)", re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{8,}")),
+              ("GitHub personal token (ghp_*)", re.compile(r"(?<![A-Za-z0-9_-])ghp_[A-Za-z0-9]{10,}")),
+              ("Google API key (AIza*)", re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{10,}")),
+          ]
+
+          def scan_privacy_file(path):
+              try:
+                  with open(path, "r", encoding="utf-8") as f:
+                      lines = f.readlines()
+              except (UnicodeDecodeError, OSError):
+                  return
+              for lineno, line in enumerate(lines, start=1):
+                  for label, regex in PRIVACY_PATTERNS:
+                      if regex.search(line):
+                          errors.append(
+                              f"[privacy] {path}:{lineno}: forbidden {label}: {line.strip()}"
+                          )
+
+          for root in PRIVACY_ROOTS:
+              if os.path.isfile(root):
+                  scan_privacy_file(root)
+              elif os.path.isdir(root):
+                  for dirpath, dirnames, filenames in os.walk(root):
+                      dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+                      for name in sorted(filenames):
+                          scan_privacy_file(os.path.join(dirpath, name))
+
+          # -------------------------------------------------------------------
+          # (d) Eval results JSON schema & privacy-safe environment validation
+          # -------------------------------------------------------------------
+          REQUIRED_EVAL_KEYS = {
+              "schemaVersion",
+              "suiteVersion",
+              "environment",
+              "overallScorePercent",
+              "passedCases",
+              "totalCases",
+              "categories",
+              "speed",
+              "cases",
+          }
+          FORBIDDEN_ENV_KEYS = {
+              "serial", "deviceserial", "adbserial", "imei", "udid", "uuid",
+              "devicename", "devicemodel", "modelname", "modelnumber",
+              "manufacturer", "brand", "product", "hardwareid", "fingerprint",
+              "buildfingerprint", "hostname", "username", "user", "owner",
+              "email", "ip", "ipaddress", "macaddress", "androidid",
+              "localpath", "homedir",
+          }
+
+          eval_json_files = sorted(glob.glob("evals/results/*.json"))
+          if not eval_json_files:
+              errors.append("[eval-schema] No evals/results/*.json files found")
+
+          for path in eval_json_files:
+              try:
+                  with open(path, "r", encoding="utf-8") as f:
+                      payload = json.load(f)
+              except Exception as exc:
+                  errors.append(f"[eval-schema] {path}: invalid JSON ({exc})")
+                  continue
+
+              if not isinstance(payload, dict):
+                  errors.append(f"[eval-schema] {path}: top-level JSON value must be an object")
+                  continue
+
+              missing = sorted(REQUIRED_EVAL_KEYS - set(payload.keys()))
+              if missing:
+                  errors.append(f"[eval-schema] {path}: missing required top-level keys: {missing}")
+
+              env = payload.get("environment")
+              if not isinstance(env, dict):
+                  errors.append(f"[eval-schema] {path}: 'environment' must be a JSON object")
+              else:
+                  for key, val in env.items():
+                      normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
+                      if normalized in FORBIDDEN_ENV_KEYS:
+                          errors.append(
+                              f"[eval-privacy] {path}: forbidden environment key '{key}'"
+                          )
+                      if isinstance(val, str):
+                          for label, regex in PRIVACY_PATTERNS:
+                              if regex.search(val):
+                                  errors.append(
+                                      f"[eval-privacy] {path}: environment.{key} matched {label}"
+                                  )
+
+          if errors:
+              print("REPO HYGIENE CHECKS FAILED:", file=sys.stderr)
+              for err in errors:
+                  print(f"  - {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(
+              f"Repo hygiene passed: {len(doc_files)} docs checked (100% English + valid links), "
+              f"privacy guardrail clean, {len(eval_json_files)} eval JSON file(s) validated."
+          )
+          PY

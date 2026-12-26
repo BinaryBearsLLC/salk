@@ -1,4 +1,99 @@
+import SalkCore
 import SwiftUI
+import UIKit
+
+// MARK: - Haptics & Solar Accents
+
+@MainActor
+enum SalkHaptics {
+    static func tap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    static func select() {
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    static func confirm() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    static func warning() {
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    }
+}
+
+extension SalkTheme.Colors {
+    /// Warm amber-yellow used for loading voice/read-aloud states and tight-fit warnings.
+    static let loadingYellow = Color(red: 0.96, green: 0.77, blue: 0.25)
+    /// Soft emerald-sage used for verified compatibility and passing eval checks.
+    static let success = Color(red: 0.24, green: 0.72, blue: 0.48)
+}
+
+extension ChatTagColor {
+    var solarColor: Color {
+        switch self {
+        case .none: return SalkTheme.Colors.inkTertiary
+        case .amber: return Color(red: 0.95, green: 0.68, blue: 0.20)
+        case .coral: return SalkTheme.Colors.accent
+        case .sage: return Color(red: 0.36, green: 0.72, blue: 0.52)
+        case .sky: return Color(red: 0.30, green: 0.65, blue: 0.92)
+        case .violet: return Color(red: 0.64, green: 0.46, blue: 0.92)
+        case .rose: return Color(red: 0.90, green: 0.40, blue: 0.56)
+        }
+    }
+}
+
+/// Circular Solar icon badge matching Android's nested Settings and Tour cards.
+struct SalkIconBadge: View {
+    let systemName: String
+    var tint: Color = SalkTheme.Colors.inkPrimary
+    var background: Color = SalkTheme.Colors.surfaceSecondary
+    var size: CGFloat = 34
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: size * 0.44, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(Circle().fill(background))
+            .accessibilityHidden(true)
+    }
+}
+
+/// Compact pill badge marking experimental custom GGUF models.
+struct ExperimentalTagBadge: View {
+    var label: String = "Experimental"
+
+    var body: some View {
+        Text(label)
+            .font(SalkTheme.Typography.microBadge)
+            .foregroundStyle(SalkTheme.Colors.loadingYellow)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(SalkTheme.Colors.loadingYellow.opacity(0.16))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(SalkTheme.Colors.loadingYellow.opacity(0.45), lineWidth: 1)
+            )
+    }
+}
+
+/// Native iOS UIActivityViewController wrapper for sharing `.salkpack` files or Eval JSON reports.
+struct SalkShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
 
 // MARK: - Titles
 

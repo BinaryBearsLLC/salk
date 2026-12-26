@@ -19,6 +19,11 @@ public final class ConversationEntity {
     public var memoryStartID: UUID?
     public var compactionCount: Int = 0
 
+    // Optional local chat organization (project folder + Solar color/icon tags).
+    public var projectName: String?
+    public var tagColorRaw: String?
+    public var tagIconRaw: String?
+
     @Relationship(deleteRule: .cascade, inverse: \ChatMessageEntity.conversation)
     public var messages: [ChatMessageEntity]
 
@@ -30,6 +35,9 @@ public final class ConversationEntity {
         modelId: String = ModelCatalog.defaultChatModel.id,
         systemPrompt: String = AppPreferences.defaultSystemPrompt,
         estimatedTokens: Int = 0,
+        projectName: String? = nil,
+        tagColorRaw: String? = nil,
+        tagIconRaw: String? = nil,
         messages: [ChatMessageEntity] = []
     ) {
         self.id = id
@@ -39,7 +47,18 @@ public final class ConversationEntity {
         self.modelId = modelId
         self.systemPrompt = systemPrompt
         self.estimatedTokens = estimatedTokens
+        self.projectName = projectName
+        self.tagColorRaw = tagColorRaw
+        self.tagIconRaw = tagIconRaw
         self.messages = messages
+    }
+
+    public var tagColor: ChatTagColor {
+        tagColorRaw.flatMap(ChatTagColor.init(rawValue:)) ?? .none
+    }
+
+    public var tagIcon: ChatTagIcon {
+        tagIconRaw.flatMap(ChatTagIcon.init(rawValue:)) ?? .none
     }
 
     public var memory: ConversationMemory {
@@ -90,7 +109,10 @@ public final class ConversationEntity {
             createdAt: createdAt,
             updatedAt: updatedAt,
             messageCount: messages.count,
-            modelID: modelId
+            modelID: modelId,
+            projectName: projectName,
+            tagColor: tagColor,
+            tagIcon: tagIcon
         )
     }
 }
@@ -190,6 +212,40 @@ public final class ChatMessageEntity {
     }
 }
 
+/// Local-only SwiftData persistence model representing one remembered personal fact.
+@Model
+public final class UserMemoryEntity {
+    @Attribute(.unique) public var id: UUID
+    public var section: String
+    public var fact: String
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        section: String,
+        fact: String,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.section = UserMemoryFormatter.normalizeSection(section)
+        self.fact = UserMemoryFormatter.normalizeFact(fact)
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public func toItem() -> UserMemoryItem {
+        UserMemoryItem(
+            id: id,
+            section: section,
+            fact: fact,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+    }
+}
+
 /// Factory for creating Salk's strictly local SwiftData `ModelContainer`.
 ///
 /// Enforces `cloudKitDatabase: .none` on every configuration so no user prompt
@@ -200,7 +256,8 @@ public enum SalkModelContainerFactory {
     public static func makeSchema() -> Schema {
         Schema([
             ConversationEntity.self,
-            ChatMessageEntity.self
+            ChatMessageEntity.self,
+            UserMemoryEntity.self,
         ])
     }
 
@@ -366,6 +423,83 @@ public final class LocalConversationStore {
         }
         try context.save()
         return ids
+    }
+
+    public func updateOrganization(
+        conversation: ConversationEntity,
+        projectName: String?,
+        tagColor: ChatTagColor,
+        tagIcon: ChatTagIcon
+    ) throws {
+        let cleanProject = projectName?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        let clipped = cleanProject.map { String($0.prefix(28)) }
+        conversation.projectName = (clipped?.isEmpty == false) ? clipped : nil
+        conversation.tagColorRaw = tagColor == .none ? nil : tagColor.rawValue
+        conversation.tagIconRaw = tagIcon == .none ? nil : tagIcon.rawValue
+        conversation.updatedAt = Date()
+        try context.save()
+    }
+
+    // MARK: - Local Personal Memory (100% On-Device)
+
+    public func fetchMemoryItems() throws -> [UserMemoryItem] {
+        let descriptor = FetchDescriptor<UserMemoryEntity>(
+            sortBy: [SortDescriptor(\UserMemoryEntity.updatedAt, order: .reverse)]
+        )
+        return try context.fetch(descriptor).map { $0.toItem() }
+    }
+
+    @discardableResult
+    public func upsertMemoryItem(section: String, fact: String) throws -> SaveMemoryToolOutcome {
+        let cleanSection = UserMemoryFormatter.normalizeSection(section)
+        let cleanFact = UserMemoryFormatter.normalizeFact(fact)
+        guard !cleanFact.isEmpty else {
+            return .error("Fact must not be empty.")
+        }
+
+        let existing = try context.fetch(FetchDescriptor<UserMemoryEntity>())
+        if let duplicate = existing.first(where: {
+            $0.section.caseInsensitiveCompare(cleanSection) == .orderedSame &&
+                $0.fact.caseInsensitiveCompare(cleanFact) == .orderedSame
+        }) {
+            duplicate.updatedAt = Date()
+            try context.save()
+            return .duplicate(section: duplicate.section, fact: duplicate.fact)
+        }
+
+        let entity = UserMemoryEntity(section: cleanSection, fact: cleanFact)
+        context.insert(entity)
+        try context.save()
+        return .saved(section: cleanSection, fact: cleanFact)
+    }
+
+    public func deleteMemoryItem(id: UUID) throws {
+        let descriptor = FetchDescriptor<UserMemoryEntity>(
+            predicate: #Predicate<UserMemoryEntity> { $0.id == id }
+        )
+        if let match = try context.fetch(descriptor).first {
+            context.delete(match)
+            try context.save()
+        }
+    }
+
+    public func deleteMemorySection(title: String) throws {
+        let normalized = UserMemoryFormatter.normalizeSection(title)
+        let all = try context.fetch(FetchDescriptor<UserMemoryEntity>())
+        for item in all where item.section.caseInsensitiveCompare(normalized) == .orderedSame {
+            context.delete(item)
+        }
+        try context.save()
+    }
+
+    public func deleteAllMemoryItems() throws {
+        let all = try context.fetch(FetchDescriptor<UserMemoryEntity>())
+        for item in all {
+            context.delete(item)
+        }
+        try context.save()
     }
 
     public func save() throws {

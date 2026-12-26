@@ -93,6 +93,7 @@ class SalkApplication : Application() {
             onHardwareRoutingChanged = { mode, extendedSsd ->
                 container.routingLlmService.updateRoutingConfig(mode, extendedSsd)
             },
+            customModelManager = container.customModelManager,
             conversationStore = conversationStore,
             preferencesStore = preferencesStore,
             backgroundNotifier = backgroundNotifier,
