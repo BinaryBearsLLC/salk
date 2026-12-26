@@ -21,6 +21,7 @@ public actor QvacLLMService: LLMRuntimeProtocol {
     private var currentKVPolicy: KVCachePolicy = .default
     private var currentDiskAssisted: Bool = false
     private var hardwareBackendMode: HardwareBackendMode = .auto
+    private var loadedBackendMode: HardwareBackendMode = .auto
     private var lastLoadResult: LLMLoadResult?
 
     private var activeRun: QvacCompletionRun?
@@ -173,19 +174,25 @@ public actor QvacLLMService: LLMRuntimeProtocol {
         }
 
         let physicalMemory = memoryObserver.currentPhysicalMemoryBytes()
+        let availableMemory = memoryObserver.currentAvailableMemoryBytes()
         let freeDisk = memoryObserver.currentFreeDiskBytes()
         let allowDiskExt = kvPolicy.checkpointConfig.cacheCheckpoints > 1
-        let maxSafeContext = ContextWindowPreset.maximumSafe(
-            forPhysicalMemoryBytes: physicalMemory,
+        let contextLadder = MemoryBudgetGuard.contextFallbackLadder(
+            requestedTokens: contextSize,
+            physicalMemoryBytes: physicalMemory,
+            availableMemoryBytes: availableMemory,
+            model: model,
+            kvCacheMode: kvPolicy.mode,
             allowDiskExtension: allowDiskExt,
             freeDiskSpaceBytes: freeDisk
-        ).tokenCount
-        let resolvedContext = max(2048, min(contextSize, maxSafeContext))
+        )
+        let targetContext = contextLadder.first ?? max(2048, contextSize)
 
         if loadedCatalogModelID == model.id,
            loadedRuntimeModelID != nil,
-           currentContextSize == resolvedContext,
+           currentContextSize == targetContext,
            currentKVPolicy == kvPolicy,
+           loadedBackendMode == hardwareBackendMode,
            let cached = lastLoadResult
         {
             return cached
@@ -200,9 +207,8 @@ public actor QvacLLMService: LLMRuntimeProtocol {
         let checkpointDir = runtimeActor.checkpointDirectory
         try? FileManager.default.createDirectory(at: checkpointDir, withIntermediateDirectories: true)
 
-        let tightMemory = MemoryBudgetGuard.isTightMemory(
-            availableMemoryBytes: memoryObserver.currentAvailableMemoryBytes()
-        )
+        let tightMemory = MemoryBudgetGuard.isTightMemory(availableMemoryBytes: availableMemory)
+            || (allowDiskExt && physicalMemory < MemoryBudgetGuard.highMemoryTierThresholdBytes)
         let attempts = kvPolicy.loadAttempts(tightMemory: tightMemory)
         let checkpointStorage: LoadModelSrcRequestLlamacppCompletionModelConfigCacheCheckpointStorage =
             kvPolicy.checkpointConfig.cacheCheckpointStorage == "memory" ? .memory : .disk
@@ -215,75 +221,79 @@ public actor QvacLLMService: LLMRuntimeProtocol {
 
         var lastFailure: Error?
 
-        for (index, attempt) in attempts.enumerated() {
-            let flashAttn: LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention
-            switch attempt.flashAttention.lowercased() {
-            case "on":
-                flashAttn = .on
-            case "off":
-                flashAttn = .off
-            default:
-                flashAttn = .auto
-            }
+        for (ctxIndex, candidateCtx) in contextLadder.enumerated() {
+            let useDiskAssisted = allowDiskExt || (candidateCtx >= 16384 && checkpointStorage == .disk)
+            for (attemptIndex, attempt) in attempts.enumerated() {
+                let flashAttn: LoadModelSrcRequestLlamacppCompletionModelConfigFlashAttention
+                switch attempt.flashAttention.lowercased() {
+                case "on":
+                    flashAttn = .on
+                case "off":
+                    flashAttn = .off
+                default:
+                    flashAttn = .auto
+                }
 
-            let config = LoadModelSrcRequestLlamacppCompletionModelConfig(
-                backend: backendSelection,
-                ctxSize: Double(resolvedContext),
-                gpuLayers: gpuLayersValue,
-                loadMode: .mmap,
-                tools: true,
-                cacheCheckpoints: kvPolicy.checkpointConfig.cacheCheckpoints,
-                cacheCheckpointsMaxBytes: kvPolicy.checkpointConfig.cacheCheckpointsMaxBytes,
-                cacheCheckpointStorage: checkpointStorage,
-                cacheCheckpointDir: checkpointDir.path,
-                cacheRamMib: kvPolicy.checkpointConfig.cacheRamMib,
-                cacheTypeK: attempt.cacheTypeK,
-                cacheTypeV: attempt.cacheTypeV,
-                flashAttention: flashAttn,
-                kvOffload: kvOffloadValue,
-                fit: kvPolicy.checkpointConfig.fit,
-                fitCtx: min(kvPolicy.checkpointConfig.fitCtx, resolvedContext)
-            )
+                let config = LoadModelSrcRequestLlamacppCompletionModelConfig(
+                    backend: backendSelection,
+                    ctxSize: Double(candidateCtx),
+                    gpuLayers: gpuLayersValue,
+                    loadMode: .mmap,
+                    tools: true,
+                    cacheCheckpoints: kvPolicy.checkpointConfig.cacheCheckpoints,
+                    cacheCheckpointsMaxBytes: kvPolicy.checkpointConfig.cacheCheckpointsMaxBytes,
+                    cacheCheckpointStorage: checkpointStorage,
+                    cacheCheckpointDir: checkpointDir.path,
+                    cacheRamMib: kvPolicy.checkpointConfig.cacheRamMib,
+                    cacheTypeK: attempt.cacheTypeK,
+                    cacheTypeV: attempt.cacheTypeV,
+                    flashAttention: flashAttn,
+                    kvOffload: kvOffloadValue,
+                    fit: kvPolicy.checkpointConfig.fit,
+                    fitCtx: min(kvPolicy.checkpointConfig.fitCtx, candidateCtx)
+                )
 
-            let resolvedModelSrc = model.isCustom ? (model.customLocalPath ?? model.src) : model.src
-            let loadRequest = LoadModelRequest.loadModelSrcRequest(
-                .llamacppCompletion(
-                    LoadModelSrcRequestLlamacppCompletion(
-                        modelSrc: resolvedModelSrc,
-                        modelName: model.isCustom ? nil : model.qvacConstantName,
-                        sha256Checksum: (model.isCustom || model.sha256Checksum.isEmpty) ? nil : model.sha256Checksum,
-                        requireSecureTransport: !model.isCustom,
-                        modelFitPolicy: .log,
-                        modelConfig: config
+                let resolvedModelSrc = model.isCustom ? (model.customLocalPath ?? model.src) : model.src
+                let loadRequest = LoadModelRequest.loadModelSrcRequest(
+                    .llamacppCompletion(
+                        LoadModelSrcRequestLlamacppCompletion(
+                            modelSrc: resolvedModelSrc,
+                            modelName: model.isCustom ? nil : model.qvacConstantName,
+                            sha256Checksum: (model.isCustom || model.sha256Checksum.isEmpty) ? nil : model.sha256Checksum,
+                            requireSecureTransport: !model.isCustom,
+                            modelFitPolicy: .log,
+                            modelConfig: config
+                        )
                     )
                 )
-            )
 
-            do {
-                let runtimeModelID = try await client.models.load(loadRequest)
-                loadedCatalogModelID = model.id
-                loadedRuntimeModelID = runtimeModelID
-                currentKVFormat = attempt.displayLabel
-                currentBackendDevice = isCpuMode ? "CPU" : "Metal (GPU)"
-                requestedContextSize = contextSize
-                currentContextSize = resolvedContext
-                currentKVPolicy = kvPolicy
-                currentDiskAssisted = allowDiskExt
-                await runtimeActor.recordError(nil)
+                do {
+                    let runtimeModelID = try await client.models.load(loadRequest)
+                    loadedCatalogModelID = model.id
+                    loadedRuntimeModelID = runtimeModelID
+                    currentKVFormat = attempt.displayLabel
+                    currentBackendDevice = isCpuMode ? "CPU" : "Metal (GPU)"
+                    requestedContextSize = contextSize
+                    currentContextSize = candidateCtx
+                    currentKVPolicy = kvPolicy
+                    currentDiskAssisted = useDiskAssisted
+                    loadedBackendMode = hardwareBackendMode
+                    await runtimeActor.recordError(nil)
 
-                let result = LLMLoadResult(
-                    modelID: model.id,
-                    resolvedContextSize: resolvedContext,
-                    appliedAttempt: attempt,
-                    backendDevice: currentBackendDevice,
-                    usedFallback: index > 0 || resolvedContext < contextSize,
-                    isDiskAssistedMemory: allowDiskExt
-                )
-                lastLoadResult = result
-                return result
-            } catch {
-                lastFailure = error
-                // Continue through KV-cache fallback ladder (e.g. TurboQuant -> Metal Q8_0 -> Metal Q4_0 -> FP16).
+                    let result = LLMLoadResult(
+                        modelID: model.id,
+                        resolvedContextSize: candidateCtx,
+                        appliedAttempt: attempt,
+                        backendDevice: currentBackendDevice,
+                        usedFallback: ctxIndex > 0 || attemptIndex > 0 || candidateCtx < contextSize,
+                        isDiskAssistedMemory: useDiskAssisted
+                    )
+                    lastLoadResult = result
+                    return result
+                } catch {
+                    lastFailure = error
+                    // Continue through KV-cache ladder, then step down context window if needed.
+                }
             }
         }
 
@@ -308,6 +318,7 @@ public actor QvacLLMService: LLMRuntimeProtocol {
         loadedRuntimeModelID = nil
         currentKVFormat = "Not Loaded"
         currentBackendDevice = "Not Loaded"
+        currentDiskAssisted = false
         lastLoadResult = nil
 
         if let client = await runtimeActor.currentClientIfRunning() {
@@ -393,8 +404,16 @@ public actor QvacLLMService: LLMRuntimeProtocol {
     }
 
     public func clearAllAutoKVCaches() async {
-        guard await runtimeActor.isRunning() else { return }
-        try? await runtimeActor.deleteCache(.auto)
+        if await runtimeActor.isRunning() {
+            try? await runtimeActor.deleteCache(.auto)
+        }
+        // Also reclaim any stale disk checkpoints stored under checkpointDirectory.
+        let dir = runtimeActor.checkpointDirectory
+        if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for file in files {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     // MARK: - Streaming Execution

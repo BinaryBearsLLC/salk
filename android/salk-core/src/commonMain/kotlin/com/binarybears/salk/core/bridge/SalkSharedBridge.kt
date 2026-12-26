@@ -15,11 +15,15 @@ import com.binarybears.salk.core.domain.SalkPackBundle
 import com.binarybears.salk.core.domain.SalkPackCodec
 import com.binarybears.salk.core.domain.StarterPrompts
 import com.binarybears.salk.core.eval.EvalCase
+import com.binarybears.salk.core.eval.EvalTelemetrySample
+import com.binarybears.salk.core.eval.EvalThermalEnergySummary
 import com.binarybears.salk.core.eval.EvalToolInvocation
+import com.binarybears.salk.core.eval.RawThermalSnapshot
 import com.binarybears.salk.core.eval.SALK_EVAL_SUITE_VERSION
 import com.binarybears.salk.core.eval.SalkEvalExporter
 import com.binarybears.salk.core.eval.SalkEvalRunner
 import com.binarybears.salk.core.eval.SalkEvalSuite
+import com.binarybears.salk.core.eval.SalkEvalThermalCalculator
 import com.binarybears.salk.core.memory.KVCacheCompressionMode
 import com.binarybears.salk.core.memory.MemoryBudgetGuard
 import kotlinx.serialization.Serializable
@@ -63,6 +67,7 @@ object SalkSharedBridge {
     private val evalCaseListSerializer = ListSerializer(EvalCase.serializer())
     private val toolInvocationListSerializer = ListSerializer(EvalToolInvocation.serializer())
     private val customModelListSerializer = ListSerializer(CustomModelEntry.serializer())
+    private val telemetrySampleListSerializer = ListSerializer(EvalTelemetrySample.serializer())
 
     /** Returns all curated starter prompts as a JSON array of strings. */
     fun starterPromptsJson(): String =
@@ -250,5 +255,30 @@ object SalkSharedBridge {
     fun decodeCustomModelRegistryJson(rawJson: String): String {
         val entries = CustomModelRegistryCodec.decode(rawJson)
         return json.encodeToString(customModelListSerializer, entries)
+    }
+
+    /** Computes [EvalThermalEnergySummary] JSON identically across Android and iOS from raw start/end/per-case samples. */
+    fun summarizeThermalEnergyJson(
+        startSnapshotJson: String,
+        endSnapshotJson: String,
+        samplesJson: String,
+        totalDurationMs: Long,
+        totalCompletionTokens: Int,
+    ): String {
+        val start = json.decodeFromString(RawThermalSnapshot.serializer(), startSnapshotJson)
+        val end = json.decodeFromString(RawThermalSnapshot.serializer(), endSnapshotJson)
+        val samples = if (samplesJson.isBlank()) {
+            emptyList()
+        } else {
+            json.decodeFromString(telemetrySampleListSerializer, samplesJson)
+        }
+        val summary = SalkEvalThermalCalculator.summarize(
+            start = start,
+            end = end,
+            samples = samples,
+            totalDurationMs = totalDurationMs,
+            totalCompletionTokens = totalCompletionTokens,
+        )
+        return json.encodeToString(EvalThermalEnergySummary.serializer(), summary)
     }
 }

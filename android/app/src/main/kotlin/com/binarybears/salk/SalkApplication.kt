@@ -132,6 +132,8 @@ class SalkApplication : Application() {
                 viewModel.refreshDiagnostics()
             },
             physicalMemoryBytesProvider = { container.memoryObserver.currentPhysicalMemoryBytes() },
+            context = this,
+            kvCacheFormatProvider = { container.routingLlmService.activeKVCacheFormat() },
         )
 
         // Route memory pressure callbacks through AppViewModel so recovery + UI banner stay in sync.

@@ -766,8 +766,13 @@ class AppViewModel(
         return try {
             val result = deviceBenchmarkRunner?.invoke() ?: run {
                 val profile = _uiState.value.diagnostics.memoryProfile
+                val fallbackAccelerator = if (isNpuHardwareAvailable) {
+                    AcceleratorClass.AI_CHIP
+                } else {
+                    AcceleratorClass.FAST_GPU
+                }
                 DeviceRecommender.evaluate(
-                    accelerator = AcceleratorClass.FAST_GPU,
+                    accelerator = fallbackAccelerator,
                     computeScoreMs = 120L,
                     memoryScoreMs = 80L,
                     physicalRamBytes = profile.physicalMemoryBytes,
@@ -788,8 +793,10 @@ class AppViewModel(
     fun applyDeviceRecommendations(
         result: DeviceBenchmarkResult,
         preferLongerChats: Boolean = false,
+        forceResetBudgets: Boolean = false,
     ) {
         updatePreferences { prefs ->
+            val applyCalibratedBudgets = !prefs.hasUserCustomizedBudgets || forceResetBudgets
             prefs.copy(
                 selectedChatModelID = result.recommendedChatModelID,
                 contextWindowAuto = true,
@@ -797,7 +804,64 @@ class AppViewModel(
                 preloadTTSOnLaunch = result.recommendedPreloadVoice,
                 preloadSTTOnLaunch = result.recommendedPreloadVoice,
                 preloadLLMOnLaunch = result.recommendedPreloadChat,
+                reasoningBudget = if (applyCalibratedBudgets) {
+                    result.recommendedReasoningBudget
+                } else {
+                    prefs.reasoningBudget
+                },
+                maxResponseTokens = if (applyCalibratedBudgets) {
+                    result.recommendedMaxResponseTokens
+                } else {
+                    prefs.maxResponseTokens
+                },
+                hasUserCustomizedBudgets = if (forceResetBudgets) false else prefs.hasUserCustomizedBudgets,
                 hasRunDeviceCheck = true,
+            )
+        }
+    }
+
+    fun setCustomReasoningBudget(tokens: Int) {
+        val clamped = tokens.coerceIn(256, 4096)
+        updatePreferences {
+            it.copy(
+                reasoningBudget = clamped,
+                hasUserCustomizedBudgets = true,
+            )
+        }
+    }
+
+    fun setCustomMaxResponseTokens(tokens: Int) {
+        val clamped = tokens.coerceIn(256, 8192)
+        updatePreferences {
+            it.copy(
+                maxResponseTokens = clamped,
+                hasUserCustomizedBudgets = true,
+            )
+        }
+    }
+
+    fun resetBudgetsToPhoneCheckDefaults() {
+        val benchmark = _uiState.value.deviceBenchmark ?: run {
+            val profile = _uiState.value.diagnostics.memoryProfile
+            val accelerator = if (isNpuHardwareAvailable) {
+                AcceleratorClass.AI_CHIP
+            } else {
+                AcceleratorClass.FAST_GPU
+            }
+            DeviceRecommender.evaluate(
+                accelerator = accelerator,
+                computeScoreMs = 120L,
+                memoryScoreMs = 80L,
+                physicalRamBytes = profile.physicalMemoryBytes,
+                availableRamBytes = profile.availableMemoryBytes,
+                freeStorageBytes = profile.freeDiskSpaceBytes,
+            )
+        }
+        updatePreferences {
+            it.copy(
+                reasoningBudget = benchmark.recommendedReasoningBudget,
+                maxResponseTokens = benchmark.recommendedMaxResponseTokens,
+                hasUserCustomizedBudgets = false,
             )
         }
     }

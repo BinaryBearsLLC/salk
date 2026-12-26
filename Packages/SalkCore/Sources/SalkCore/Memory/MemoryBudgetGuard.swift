@@ -201,6 +201,33 @@ public enum MemoryBudgetGuard: Sendable {
         return min(recommended, ceiling)
     }
 
+    /// Ordered descending context sizes to try when loading an LLM so tight RAM or Jetsam limits
+    /// fall back gracefully instead of failing hard.
+    public static func contextFallbackLadder(
+        requestedTokens: Int,
+        physicalMemoryBytes: UInt64,
+        availableMemoryBytes: UInt64,
+        model: ModelDescriptor,
+        kvCacheMode: KVCacheCompressionMode = .auto,
+        allowDiskExtension: Bool = false,
+        freeDiskSpaceBytes: Int64 = 0
+    ) -> [Int] {
+        let ceiling = ContextWindowPreset.maximumSafe(
+            forPhysicalMemoryBytes: physicalMemoryBytes,
+            allowDiskExtension: allowDiskExtension,
+            freeDiskSpaceBytes: freeDiskSpaceBytes
+        ).tokenCount
+        let clampedStart = max(2048, min(requestedTokens, ceiling))
+        let standardSteps = [65536, 32768, 16384, 8192, 4096, 2048]
+        var ladder: [Int] = [clampedStart]
+        for step in standardSteps where step < clampedStart {
+            if !ladder.contains(step) {
+                ladder.append(step)
+            }
+        }
+        return ladder
+    }
+
     public static func evaluateDeviceMemory(
         physicalMemoryBytes: UInt64,
         availableMemoryBytes: UInt64,

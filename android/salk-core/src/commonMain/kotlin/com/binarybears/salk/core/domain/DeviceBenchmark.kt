@@ -36,6 +36,9 @@ data class DeviceBenchmarkResult(
     val recommendedPreloadChat: Boolean,
     val headline: String,
     val summary: String,
+    val recommendedReasoningBudget: Int = 1024,
+    val recommendedMaxResponseTokens: Int = 2048,
+    val budgetCalibrationReason: String = "Balanced for smooth on-device replies",
 ) {
     val recommendedModelName: String
         get() = ModelCatalog.model(recommendedChatModelID)?.friendlyName ?: ModelCatalog.defaultChatModel.friendlyName
@@ -46,10 +49,83 @@ data class DeviceBenchmarkResult(
  * and micro-benchmark timings to everyday, jargon-free Salk defaults.
  */
 object DeviceRecommender {
+    private const val RAM_16GB_FLOOR_BYTES = 14_500_000_000L
+    private const val RAM_12GB_FLOOR_BYTES = 10_500_000_000L
     private const val RAM_8GB_FLOOR_BYTES = MemoryBudgetGuard.recommendedMinimumPhysicalRAMBytes // 7.5 GB
     private const val RAM_6GB_FLOOR_BYTES = 5_500_000_000L
     private const val FAST_COMPUTE_MAX_MS = 450L
     private const val FAST_MEMORY_MAX_MS = 250L
+
+    private data class BudgetCalibration(
+        val reasoningBudget: Int,
+        val maxResponseTokens: Int,
+        val reason: String,
+    )
+
+    private fun calibrateBudgets(
+        accelerator: AcceleratorClass,
+        physicalRamBytes: Long,
+        isFastCompute: Boolean,
+    ): BudgetCalibration {
+        val has16GBClass = physicalRamBytes >= RAM_16GB_FLOOR_BYTES
+        val has12GBClass = physicalRamBytes >= RAM_12GB_FLOOR_BYTES
+        val has8GBClass = physicalRamBytes >= RAM_8GB_FLOOR_BYTES
+        val has6GBClass = physicalRamBytes >= RAM_6GB_FLOOR_BYTES
+        val hasFastAccelerator = accelerator == AcceleratorClass.AI_CHIP ||
+            (accelerator == AcceleratorClass.FAST_GPU && isFastCompute)
+
+        return when {
+            !has8GBClass || accelerator == AcceleratorClass.STANDARD_CPU -> {
+                val reason = when {
+                    !has6GBClass -> "Compact budgets for lightweight RAM and fast replies"
+                    accelerator == AcceleratorClass.STANDARD_CPU ->
+                        "Compact budgets to keep processor-only replies responsive"
+                    else -> "Compact budgets for 6 GB RAM and reliable 4K context"
+                }
+                BudgetCalibration(
+                    reasoningBudget = 512,
+                    maxResponseTokens = 1024,
+                    reason = reason,
+                )
+            }
+            has16GBClass && hasFastAccelerator -> {
+                val reason = if (accelerator == AcceleratorClass.AI_CHIP) {
+                    "Expanded budgets for flagship AI chip and 16 GB+ RAM"
+                } else {
+                    "Expanded budgets for flagship graphics and 16 GB+ RAM"
+                }
+                BudgetCalibration(
+                    reasoningBudget = 2048,
+                    maxResponseTokens = 3072,
+                    reason = reason,
+                )
+            }
+            has12GBClass && hasFastAccelerator -> {
+                val reason = if (accelerator == AcceleratorClass.AI_CHIP) {
+                    "Balanced for fast AI chip and 12 GB RAM"
+                } else {
+                    "Balanced for fast graphics and 12 GB RAM"
+                }
+                BudgetCalibration(
+                    reasoningBudget = 1536,
+                    maxResponseTokens = 2560,
+                    reason = reason,
+                )
+            }
+            else -> {
+                val reason = if (accelerator == AcceleratorClass.AI_CHIP) {
+                    "Balanced for AI chip and 8 GB RAM"
+                } else {
+                    "Balanced for fast graphics and 8 GB RAM"
+                }
+                BudgetCalibration(
+                    reasoningBudget = 1024,
+                    maxResponseTokens = 2048,
+                    reason = reason,
+                )
+            }
+        }
+    }
 
     fun evaluate(
         accelerator: AcceleratorClass,
@@ -68,6 +144,11 @@ object DeviceRecommender {
         val has8GBClass = safePhysicalRam >= RAM_8GB_FLOOR_BYTES
         val has6GBClass = safePhysicalRam >= RAM_6GB_FLOOR_BYTES
         val isFastCompute = safeCompute <= FAST_COMPUTE_MAX_MS && safeMemory <= FAST_MEMORY_MAX_MS
+        val budgets = calibrateBudgets(
+            accelerator = accelerator,
+            physicalRamBytes = safePhysicalRam,
+            isFastCompute = isFastCompute,
+        )
 
         // Phones with under 6 GB RAM need the compact model so the OS stays responsive.
         if (!has6GBClass) {
@@ -85,6 +166,9 @@ object DeviceRecommender {
                 recommendedPreloadChat = false,
                 headline = "Tiny Salk is the best fit for your phone",
                 summary = "This lighter setup keeps chats quick and leaves plenty of room for your other apps.",
+                recommendedReasoningBudget = budgets.reasoningBudget,
+                recommendedMaxResponseTokens = budgets.maxResponseTokens,
+                budgetCalibrationReason = budgets.reason,
             )
         }
 
@@ -115,6 +199,9 @@ object DeviceRecommender {
                 recommendedPreloadChat = has8GBClass,
                 headline = "Your phone is great for Full Salk",
                 summary = summary,
+                recommendedReasoningBudget = budgets.reasoningBudget,
+                recommendedMaxResponseTokens = budgets.maxResponseTokens,
+                budgetCalibrationReason = budgets.reason,
             )
         }
 
@@ -150,6 +237,9 @@ object DeviceRecommender {
             recommendedPreloadChat = false,
             headline = headline,
             summary = summary,
+            recommendedReasoningBudget = budgets.reasoningBudget,
+            recommendedMaxResponseTokens = budgets.maxResponseTokens,
+            budgetCalibrationReason = budgets.reason,
         )
     }
 }

@@ -45,7 +45,8 @@ class DeviceBenchmarkService(
         Log.i(
             TAG,
             "Phone check completed accelerator=${result.accelerator} tier=${result.speedTier} " +
-                "computeMs=$computeMs memoryMs=$memoryMs model=${result.recommendedChatModelID}",
+                "computeMs=$computeMs memoryMs=$memoryMs model=${result.recommendedChatModelID} " +
+                "reasoningBudget=${result.recommendedReasoningBudget} maxTokens=${result.recommendedMaxResponseTokens}",
         )
         result
     }

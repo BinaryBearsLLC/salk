@@ -1,7 +1,11 @@
 package com.binarybears.salk.runtime
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import com.binarybears.salk.BuildConfig
 import com.binarybears.salk.SalkApplication
@@ -14,11 +18,14 @@ import com.binarybears.salk.core.eval.EvalCase
 import com.binarybears.salk.core.eval.EvalCategory
 import com.binarybears.salk.core.eval.EvalEnvironmentMetadata
 import com.binarybears.salk.core.eval.EvalRunReport
+import com.binarybears.salk.core.eval.EvalTelemetrySample
+import com.binarybears.salk.core.eval.RawThermalSnapshot
 import com.binarybears.salk.core.eval.SALK_EVAL_SCHEMA_VERSION
 import com.binarybears.salk.core.eval.SALK_EVAL_SUITE_VERSION
 import com.binarybears.salk.core.eval.SalkEvalExporter
 import com.binarybears.salk.core.eval.SalkEvalRunner
 import com.binarybears.salk.core.eval.SalkEvalSuite
+import com.binarybears.salk.core.eval.SalkEvalThermalCalculator
 import com.binarybears.salk.core.memory.HybridCheckpointConfig
 import com.binarybears.salk.core.memory.KVCachePolicy
 import com.binarybears.salk.core.protocols.LLMGenerationRequest
@@ -44,6 +51,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import kotlin.math.abs
 
 /** Live UI & automation state for an on-device [SalkEvalSuite] benchmark run. */
 sealed class EvalRunUiState {
@@ -100,6 +108,9 @@ class SalkEvalController(
     private val osVersionLabelProvider: () -> String = { defaultOsVersionLabel() },
     private val cases: List<EvalCase> = SalkEvalSuite.defaultCases,
     private val workerDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val context: Context? = null,
+    private val kvCacheFormatProvider: (suspend () -> String?)? = null,
+    private val telemetrySampler: (() -> RawThermalSnapshot)? = null,
 ) {
     private val _uiState = MutableStateFlow<EvalRunUiState>(EvalRunUiState.Idle)
     val uiState: StateFlow<EvalRunUiState> = _uiState.asStateFlow()
@@ -226,8 +237,10 @@ class SalkEvalController(
             val statsTapLlm = StatsCapturingLLMRuntime(llmRuntime)
             var lastLoggedCompleted = 0
             var lastLoggedPassed = 0
+            val startSnapshot = sampleTelemetry()
+            val telemetrySamples = ArrayList<EvalTelemetrySample>(cases.size)
 
-            val report = SalkEvalRunner.run(
+            val rawReport = SalkEvalRunner.run(
                 llm = statsTapLlm,
                 model = targetModel,
                 contextSize = targetContext,
@@ -237,6 +250,9 @@ class SalkEvalController(
                 environmentProvider = { _ ->
                     val rawBackend = runCatching { backendDeviceProvider() }.getOrDefault("")
                     val activeCtx = runCatching { llmRuntime.activeContextSize() }.getOrNull() ?: targetContext
+                    val activeKv = runCatching {
+                        kvCacheFormatProvider?.invoke() ?: llmRuntime.activeKVCacheFormat()
+                    }.getOrNull()?.takeIf { it.isNotBlank() && !it.equals("Not Loaded", ignoreCase = true) }
                     EvalEnvironmentMetadata(
                         platform = "android",
                         appVersion = appVersion,
@@ -252,6 +268,11 @@ class SalkEvalController(
                         ramTierGb = roundToRamTierGb(physicalMemoryBytesProvider()),
                         cpuCores = cpuCoresProvider(),
                         osVersionLabel = osVersionLabelProvider(),
+                        kvCacheFormat = activeKv,
+                        diskAssistedContextVerified = effectiveExtendedSsd,
+                        maxVerifiedContextTokens = activeCtx,
+                        calibratedReasoningBudget = prefs.reasoningBudget,
+                        calibratedMaxTokens = prefs.maxResponseTokens,
                     )
                 },
                 cases = cases,
@@ -283,13 +304,47 @@ class SalkEvalController(
                         lastLoggedPassed = progress.passedSoFar
                     }
                 },
+                onCaseCompleted = { caseIndex, caseResult, elapsedSec ->
+                    val snap = sampleTelemetry()
+                    telemetrySamples.add(
+                        EvalTelemetrySample(
+                            caseIndex = caseIndex,
+                            caseId = caseResult.caseId,
+                            elapsedSec = elapsedSec,
+                            decodeTokPerSec = caseResult.decodeTokPerSec,
+                            prefillTokPerSec = caseResult.prefillTokPerSec,
+                            ttftMs = caseResult.ttftMs,
+                            completionTokens = caseResult.completionTokens,
+                            batteryPercent = snap.batteryPercent,
+                            batteryTempC = snap.batteryTempC,
+                            powerWatts = snap.powerWatts,
+                            thermalState = snap.thermalState,
+                        ),
+                    )
+                },
             )
+
+            val endSnapshot = sampleTelemetry()
+            val totalTokens = rawReport.cases.sumOf { it.completionTokens }
+            val thermalEnergy = SalkEvalThermalCalculator.summarize(
+                start = startSnapshot,
+                end = endSnapshot,
+                samples = telemetrySamples,
+                totalDurationMs = rawReport.speed.totalEvalDurationMs,
+                totalCompletionTokens = totalTokens,
+            )
+            val report = rawReport.copy(thermalEnergy = thermalEnergy)
 
             val (jsonFile, mdFile) = writeReportArtifacts(report)
 
             logSafe(
                 "COMPLETED score=${String.format(Locale.US, "%.1f", report.overallScorePercent)}% " +
                     "passed=${report.passedCases}/${report.totalCases} " +
+                    "cool=${thermalEnergy.coolDecodeTokPerSec ?: 0.0} " +
+                    "sustained=${thermalEnergy.sustainedDecodeTokPerSec ?: 0.0} " +
+                    "retention=${thermalEnergy.thermalRetentionPercent ?: 0.0}% " +
+                    "peakTempC=${thermalEnergy.batteryTempPeakC ?: -1.0} " +
+                    "charging=${thermalEnergy.isCharging} " +
                     "json=${jsonFile.name} md=${mdFile.name}",
             )
 
@@ -319,6 +374,14 @@ class SalkEvalController(
             }
             runCatching { onAfterEval() }
         }
+    }
+
+    private fun sampleTelemetry(): RawThermalSnapshot {
+        telemetrySampler?.let { sampler ->
+            return runCatching { sampler() }.getOrDefault(RawThermalSnapshot())
+        }
+        val appContext = context?.applicationContext ?: return RawThermalSnapshot()
+        return sampleAndroidSensors(appContext)
     }
 
     private suspend fun resolveInstalledChatModel(prefs: AppPreferences): ModelDescriptor? {
@@ -433,6 +496,94 @@ class SalkEvalController(
         private fun defaultOsVersionLabel(): String {
             val release = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: Build.VERSION.SDK_INT.toString()
             return "Android $release (API ${Build.VERSION.SDK_INT})"
+        }
+
+        internal fun sampleAndroidSensors(context: Context): RawThermalSnapshot {
+            var batteryPercent: Int? = null
+            var isCharging: Boolean? = null
+            var batteryTempC: Double? = null
+            var voltageMv: Int? = null
+
+            runCatching {
+                val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                if (batteryIntent != null) {
+                    val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = batteryIntent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                    if (level >= 0 && scale > 0) {
+                        batteryPercent = ((level * 100.0) / scale.toDouble()).toInt().coerceIn(0, 100)
+                    }
+                    val tempTenths = batteryIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                    if (tempTenths != Int.MIN_VALUE && tempTenths in -100..1000) {
+                        batteryTempC = tempTenths / 10.0
+                    }
+                    val rawVoltage = batteryIntent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)
+                    if (rawVoltage > 0) {
+                        voltageMv = if (rawVoltage > 100_000) rawVoltage / 1000 else rawVoltage
+                    }
+                    val plugged = batteryIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                    val status = batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                    isCharging = plugged != 0 || status == BatteryManager.BATTERY_STATUS_CHARGING
+                }
+            }
+
+            var powerWatts: Double? = null
+            var chargeCounterUah: Long? = null
+            runCatching {
+                val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                if (bm != null) {
+                    val chargeRaw = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+                    if (chargeRaw > 0L && chargeRaw != Long.MIN_VALUE && chargeRaw != Int.MIN_VALUE.toLong()) {
+                        chargeCounterUah = chargeRaw
+                    }
+                    if (isCharging == false) {
+                        val currentRaw = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                        if (currentRaw != 0L && currentRaw != Long.MIN_VALUE && currentRaw != Int.MIN_VALUE.toLong()) {
+                            // Android HALs typically report microamps; normalize if a vendor reports milliamps.
+                            val currentAmps = if (abs(currentRaw) < 10_000L) {
+                                abs(currentRaw) / 1_000.0
+                            } else {
+                                abs(currentRaw) / 1_000_000.0
+                            }
+                            val vVolts = (voltageMv ?: 3850) / 1000.0
+                            val watts = currentAmps * vVolts
+                            if (watts in 0.05..45.0) {
+                                powerWatts = watts
+                            }
+                        }
+                    }
+                }
+            }
+
+            var thermalState: String? = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    if (pm != null) {
+                        thermalState = mapAndroidThermalStatus(pm.currentThermalStatus)
+                    }
+                }
+            }
+
+            return RawThermalSnapshot(
+                batteryPercent = batteryPercent,
+                isCharging = isCharging,
+                batteryTempC = batteryTempC,
+                powerWatts = powerWatts,
+                chargeCounterUah = chargeCounterUah,
+                voltageMv = voltageMv,
+                thermalState = thermalState,
+            )
+        }
+
+        internal fun mapAndroidThermalStatus(status: Int): String = when (status) {
+            PowerManager.THERMAL_STATUS_NONE -> "NONE"
+            PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+            PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+            PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+            else -> "NONE"
         }
 
         private fun logSafe(message: String) {

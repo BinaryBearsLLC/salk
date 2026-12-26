@@ -117,10 +117,10 @@ fun OnboardingScreen(
     var showWhyFree by remember { mutableStateOf(false) }
     var showContentsSheet by remember { mutableStateOf(false) }
 
-    // Automatically run the quick local phone check when entering PHONE_CHECK.
+    // Automatically run the quick local phone check when entering PHONE_CHECK and auto-apply calibrated defaults.
     LaunchedEffect(step) {
         if (step == OnboardingStep.PHONE_CHECK && appState.deviceBenchmark == null && !appState.isRunningDeviceCheck) {
-            appViewModel.runDeviceCheck(applyRecommendations = false)
+            appViewModel.runDeviceCheck(applyRecommendations = true)
         }
     }
 

@@ -104,6 +104,7 @@ public enum ContextWindowPreset: Int, Codable, Sendable, CaseIterable, Hashable,
     }
 
     /// Maximum safe context window preset for the given physical RAM (and optional SSD disk extension).
+    /// Caps 8 GB iOS devices at 16K even with Extended SSD to guarantee Jetsam safety alongside Qwen 3.5 4B.
     public static func maximumSafe(
         forPhysicalMemoryBytes bytes: UInt64,
         allowDiskExtension: Bool = false,
@@ -113,7 +114,7 @@ public enum ContextWindowPreset: Int, Codable, Sendable, CaseIterable, Hashable,
         if bytes >= MemoryBudgetGuard.highMemoryTierThresholdBytes {
             return ssdUnlocked ? .ultra64K : .large32K
         } else if bytes >= MemoryBudgetGuard.recommendedMinimumPhysicalRAMBytes {
-            return ssdUnlocked ? .large32K : .extended16K
+            return .extended16K
         } else {
             return ssdUnlocked ? .extended16K : .standard8K
         }

@@ -288,6 +288,50 @@ public enum SalkSharedAdapter: Sendable {
         )
     }
 
+    public struct SharedBudgetCalibration: Sendable {
+        public let recommendedReasoningBudget: Int
+        public let recommendedMaxResponseTokens: Int
+        public let budgetCalibrationReason: String
+        public let recommendedChatModelID: String
+    }
+
+    public static func deviceBenchmarkCalibration(
+        acceleratorRaw: String,
+        computeScoreMs: Int64,
+        memoryScoreMs: Int64,
+        physicalRamBytes: UInt64,
+        availableRamBytes: UInt64,
+        freeStorageBytes: Int64
+    ) -> SharedBudgetCalibration? {
+        #if canImport(SalkShared)
+        struct KmpBenchmarkDTO: Decodable {
+            let recommendedChatModelID: String
+            let recommendedReasoningBudget: Int
+            let recommendedMaxResponseTokens: Int
+            let budgetCalibrationReason: String
+        }
+        let json = SalkSharedBridge.shared.deviceBenchmarkTier(
+            acceleratorRaw: acceleratorRaw,
+            computeScoreMs: computeScoreMs,
+            memoryScoreMs: memoryScoreMs,
+            physicalRamBytes: Int64(min(physicalRamBytes, UInt64(Int64.max))),
+            availableRamBytes: Int64(min(availableRamBytes, UInt64(Int64.max))),
+            freeStorageBytes: freeStorageBytes
+        )
+        if let data = json.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(KmpBenchmarkDTO.self, from: data)
+        {
+            return SharedBudgetCalibration(
+                recommendedReasoningBudget: decoded.recommendedReasoningBudget,
+                recommendedMaxResponseTokens: decoded.recommendedMaxResponseTokens,
+                budgetCalibrationReason: decoded.budgetCalibrationReason,
+                recommendedChatModelID: decoded.recommendedChatModelID
+            )
+        }
+        #endif
+        return nil
+    }
+
     private static func fallbackMarkdown(report: SalkCore.EvalRunReport) -> String {
         let env = report.environment
         var lines: [String] = []

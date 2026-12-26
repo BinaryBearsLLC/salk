@@ -340,6 +340,8 @@ data class AppPreferences(
     val temperature: Double = 0.7,
     val topP: Double = 0.9,
     val maxResponseTokens: Int = 2048,
+    /** Tracks whether the user manually customized thinking budget or max response tokens in Advanced settings. */
+    val hasUserCustomizedBudgets: Boolean = false,
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val voiceSystemPrompt: String = DEFAULT_VOICE_SYSTEM_PROMPT,
     val selectedVoice: SupertonicVoice = SupertonicVoice.F1,

@@ -8,13 +8,18 @@ import com.binarybears.salk.core.domain.CustomModelValidator
 import com.binarybears.salk.core.domain.SalkPackCodec
 import com.binarybears.salk.core.domain.VoicePacePreset
 import com.binarybears.salk.core.domain.VoicePauseTolerance
+import com.binarybears.salk.core.eval.RawThermalSnapshot
+import com.binarybears.salk.core.eval.SalkEvalExporter
+import com.binarybears.salk.core.eval.SalkEvalSuite
 import com.binarybears.salk.core.protocols.InstalledModelRecord
 import com.binarybears.salk.core.protocols.MockSalkRuntime
 import com.binarybears.salk.persistence.InMemoryConversationStore
 import com.binarybears.salk.persistence.InMemoryKnowledgeStore
 import com.binarybears.salk.persistence.InMemoryPreferencesStore
 import com.binarybears.salk.runtime.CustomModelManager
+import com.binarybears.salk.runtime.EvalRunUiState
 import com.binarybears.salk.runtime.KnowledgeService
+import com.binarybears.salk.runtime.SalkEvalController
 import com.binarybears.salk.viewmodel.AppViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -239,5 +244,113 @@ class AllModelsAndCustomModelTest {
         val decoded = SalkPackCodec.decode(exportedFile.readText(Charsets.UTF_8))
         assertEquals("Trail Water Guide", decoded.title)
         assertTrue(decoded.sections.size >= 2)
+    }
+
+    @Test
+    fun phoneCheckAutoCalibratesBudgetsAndRespectsManualOverrides() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val runtime = MockSalkRuntime()
+
+        val appVm = AppViewModel(
+            scope = scope,
+            llmRuntime = runtime,
+            sttRuntime = runtime,
+            ttsRuntime = runtime,
+            downloadRuntime = runtime,
+            audioPipeline = runtime,
+            lifecycleRuntime = runtime,
+            isNpuHardwareAvailable = true,
+            physicalMemoryBytes = 12_000_000_000L,
+            conversationStore = InMemoryConversationStore(),
+            preferencesStore = InMemoryPreferencesStore(AppPreferences()),
+        )
+
+        // Fresh Phone Check auto-applies calibrated budgets (1536 / 2560 for 12 GB AI Chip)
+        val result = appVm.runDeviceCheck(applyRecommendations = true)
+        assertEquals(1536, result.recommendedReasoningBudget)
+        assertEquals(2560, result.recommendedMaxResponseTokens)
+        assertEquals(1536, appVm.uiState.value.preferences.reasoningBudget)
+        assertEquals(2560, appVm.uiState.value.preferences.maxResponseTokens)
+        assertFalse(appVm.uiState.value.preferences.hasUserCustomizedBudgets)
+
+        // Manual override in Advanced sets hasUserCustomizedBudgets = true
+        appVm.setCustomReasoningBudget(768)
+        appVm.setCustomMaxResponseTokens(1536)
+        assertTrue(appVm.uiState.value.preferences.hasUserCustomizedBudgets)
+        assertEquals(768, appVm.uiState.value.preferences.reasoningBudget)
+        assertEquals(1536, appVm.uiState.value.preferences.maxResponseTokens)
+
+        // Subsequent Phone Check preserves manual overrides unless reset
+        appVm.runDeviceCheck(applyRecommendations = true)
+        assertEquals(768, appVm.uiState.value.preferences.reasoningBudget)
+        assertEquals(1536, appVm.uiState.value.preferences.maxResponseTokens)
+        assertTrue(appVm.uiState.value.preferences.hasUserCustomizedBudgets)
+
+        // Reset restores Phone Check calibrated defaults cleanly
+        appVm.resetBudgetsToPhoneCheckDefaults()
+        assertFalse(appVm.uiState.value.preferences.hasUserCustomizedBudgets)
+        assertEquals(1536, appVm.uiState.value.preferences.reasoningBudget)
+        assertEquals(2560, appVm.uiState.value.preferences.maxResponseTokens)
+    }
+
+    @Test
+    fun evalControllerCapturesPerCaseThermalEnergyTelemetryInSchemaV12() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val runtime = MockSalkRuntime()
+        runtime.installModelImmediately(ModelCatalog.qwen35_4B)
+
+        val evalsDir = tempFolder.newFolder("evals-v12")
+        var sampleIndex = 0
+        val controller = SalkEvalController(
+            scope = scope,
+            llmRuntime = runtime,
+            downloadRuntime = runtime,
+            evalsDir = evalsDir,
+            preferencesProvider = { AppPreferences() },
+            resolvedContextTokensProvider = { 8192 },
+            backendDeviceProvider = { "Hexagon NPU (HTP)" },
+            onRoutingOverride = { _, _ -> },
+            physicalMemoryBytesProvider = { 12_000_000_000L },
+            cases = SalkEvalSuite.defaultCases.take(3),
+            workerDispatcher = dispatcher,
+            kvCacheFormatProvider = { "NPU Q4_K_M (GenieX)" },
+            telemetrySampler = {
+                val step = sampleIndex++
+                RawThermalSnapshot(
+                    batteryPercent = 85 - step,
+                    isCharging = false,
+                    batteryTempC = 32.0 + step * 0.5,
+                    powerWatts = 4.2 + step * 0.2,
+                    chargeCounterUah = 4_000_000L - step * 5_000L,
+                    voltageMv = 4000,
+                    thermalState = if (step < 2) "NONE" else "LIGHT",
+                )
+            },
+        )
+
+        controller.startEval()
+        advanceUntilIdle()
+
+        val state = controller.uiState.value as EvalRunUiState.Completed
+        assertEquals("1.2", state.report.schemaVersion)
+        assertEquals("NPU Q4_K_M (GenieX)", state.report.environment.kvCacheFormat)
+        val te = requireNotNull(state.report.thermalEnergy)
+        assertEquals(3, te.samples.size)
+        assertEquals(85, te.batteryStartPercent)
+        assertEquals(false, te.isCharging)
+        assertEquals("NONE", te.thermalStateStart)
+        assertEquals("LIGHT", te.thermalStatePeak)
+        assertNotNull(te.avgPowerWatts)
+        assertNotNull(te.estimatedEnergyMwh)
+
+        val jsonText = requireNotNull(controller.latestReportJson())
+        val parsed = SalkEvalExporter.fromJson(jsonText)
+        assertEquals("1.2", parsed.schemaVersion)
+        assertEquals(3, parsed.thermalEnergy?.samples?.size)
+
+        val mdText = requireNotNull(controller.latestReportMarkdown())
+        assertTrue(mdText.contains("## Thermal, Power & Sustained Performance"))
     }
 }

@@ -45,6 +45,21 @@ object SalkEvalExporter {
         appendLine("| Model | ${env.modelDisplayName} (`${env.modelId}`, `${env.quantization}`) |")
         appendLine("| Context Window | ${env.contextTokens} tokens |")
         appendLine("| Hardware Tier | ${env.ramTierGb} GB RAM · ${env.cpuCores} CPU cores |")
+        env.hardwareMarketingLabel?.takeIf { it.isNotBlank() }?.let {
+            appendLine("| Device Class | $it |")
+        }
+        env.kvCacheFormat?.takeIf { it.isNotBlank() }?.let {
+            appendLine("| Active KV Cache | $it |")
+        }
+        env.diskAssistedContextVerified?.let { verified ->
+            val maxCtx = env.maxVerifiedContextTokens?.let { " (max $it tokens)" }.orEmpty()
+            appendLine("| Extended SSD Context | ${if (verified) "Verified$maxCtx" else "Not enabled"} |")
+        }
+        if (env.calibratedReasoningBudget != null || env.calibratedMaxTokens != null) {
+            val r = env.calibratedReasoningBudget?.toString() ?: "-"
+            val m = env.calibratedMaxTokens?.toString() ?: "-"
+            appendLine("| Calibrated Budgets | Thinking: $r · Max reply: $m tokens |")
+        }
         appendLine()
 
         appendLine("## Category Scores")
@@ -67,6 +82,92 @@ object SalkEvalExporter {
         appendLine("| Model Load Time | ${report.speed.modelLoadMs} ms |")
         appendLine("| Total Suite Duration | ${fmt1(report.speed.totalEvalDurationMs / 1000.0)} s |")
         appendLine()
+
+        report.thermalEnergy?.let { te ->
+            appendLine("## Thermal, Power & Sustained Performance")
+            appendLine()
+            appendLine("| Metric | Value |")
+            appendLine("| :--- | ---: |")
+            if (te.coolDecodeTokPerSec != null && te.sustainedDecodeTokPerSec != null) {
+                val retentionLabel = te.thermalRetentionPercent?.let { " (${fmt1(it)}% retention)" }.orEmpty()
+                appendLine(
+                    "| Cool → Sustained Decode | ${fmt1(te.coolDecodeTokPerSec)} → " +
+                        "${fmt1(te.sustainedDecodeTokPerSec)} tok/s$retentionLabel |",
+                )
+            }
+            if (te.batteryTempStartC != null || te.batteryTempPeakC != null) {
+                val startC = te.batteryTempStartC?.let { "${fmt1(it)} °C" } ?: "-"
+                val peakC = te.batteryTempPeakC?.let { "${fmt1(it)} °C" } ?: "-"
+                val deltaC = te.batteryTempDeltaC?.let {
+                    val sign = if (it >= 0.0) "+" else ""
+                    " ($sign${fmt1(it)} °C)"
+                }.orEmpty()
+                appendLine("| Battery Temperature (Start → Peak) | $startC → $peakC$deltaC |")
+            }
+            if (te.thermalStateStart != null || te.thermalStatePeak != null) {
+                appendLine("| OS Thermal State (Start → Peak → End) | ${te.thermalStateStart ?: "-"} → ${te.thermalStatePeak ?: "-"} → ${te.thermalStateEnd ?: "-"} |")
+            }
+            if (te.batteryStartPercent != null && te.batteryEndPercent != null) {
+                val delta = te.batteryDeltaPercent?.let {
+                    val sign = if (it > 0) "+" else ""
+                    " ($sign$it%)"
+                }.orEmpty()
+                val powerSource = when (te.isCharging) {
+                    true -> " · USB/Charging"
+                    false -> " · On Battery"
+                    null -> ""
+                }
+                appendLine("| Battery Level | ${te.batteryStartPercent}% → ${te.batteryEndPercent}%$delta$powerSource |")
+            }
+            if (te.avgPowerWatts != null) {
+                val peakW = te.peakPowerWatts?.let { " (peak ${formatFixed(it, 2)} W)" }.orEmpty()
+                appendLine("| Discharge Power | ${formatFixed(te.avgPowerWatts, 2)} W$peakW |")
+            }
+            if (te.estimatedEnergyMwh != null) {
+                val eff = te.mwhPerThousandTokens?.let { " · ${formatFixed(it, 2)} mWh / 1K tok" }.orEmpty()
+                val tpw = te.tokensPerWh?.let { " · ${fmt1(it)} tok/Wh" }.orEmpty()
+                appendLine("| Estimated Energy | ${formatFixed(te.estimatedEnergyMwh, 1)} mWh$eff$tpw |")
+            }
+            appendLine()
+        }
+
+        report.companionBenchmarks?.let { companion ->
+            if (companion.modelSpeeds.isNotEmpty()) {
+                appendLine("## Companion Model Speeds")
+                appendLine()
+                appendLine("| Model | Backend | Decode | Prefill | TTFT | Load |")
+                appendLine("| :--- | :--- | ---: | ---: | ---: | ---: |")
+                for (entry in companion.modelSpeeds) {
+                    appendLine(
+                        "| ${escapeTableCell(entry.displayName)} | ${escapeTableCell(entry.backendDevice)} | " +
+                            "${fmt1(entry.decodeTokPerSec)} tok/s | ${fmt1(entry.prefillTokPerSec)} tok/s | " +
+                            "${fmt1(entry.ttftMs)} ms | ${entry.modelLoadMs} ms |",
+                    )
+                }
+                appendLine()
+            }
+            if (companion.ttsSpeeds.isNotEmpty() || companion.sttSpeeds.isNotEmpty()) {
+                appendLine("## On-Device Audio Speeds")
+                appendLine()
+                appendLine("| Pipeline | Model | Speed | Latency |")
+                appendLine("| :--- | :--- | ---: | ---: |")
+                for (tts in companion.ttsSpeeds) {
+                    appendLine("| TTS | ${escapeTableCell(tts.displayName)} | ${fmt1(tts.realtimeFactor)}x RT | ${fmt1(tts.latencyMs)} ms |")
+                }
+                for (stt in companion.sttSpeeds) {
+                    appendLine("| STT | ${escapeTableCell(stt.displayName)} | ${fmt1(stt.realtimeFactor)}x RT | ${fmt1(stt.latencyMs)} ms |")
+                }
+                appendLine()
+            }
+            if (companion.kvCacheChecks.isNotEmpty()) {
+                appendLine("## KV Cache & Memory Checks")
+                appendLine()
+                for (check in companion.kvCacheChecks) {
+                    appendLine("- ${escapeTableCell(check)}")
+                }
+                appendLine()
+            }
+        }
 
         appendLine("## Per-Case Results")
         appendLine()

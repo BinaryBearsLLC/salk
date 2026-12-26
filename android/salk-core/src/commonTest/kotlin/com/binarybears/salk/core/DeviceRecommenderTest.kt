@@ -1,16 +1,21 @@
 package com.binarybears.salk.core
 
+import com.binarybears.salk.core.bridge.SalkSharedBridge
 import com.binarybears.salk.core.catalog.ModelCatalog
 import com.binarybears.salk.core.domain.AcceleratorClass
 import com.binarybears.salk.core.domain.AppPreferences
+import com.binarybears.salk.core.domain.DeviceBenchmarkResult
 import com.binarybears.salk.core.domain.DeviceRecommender
 import com.binarybears.salk.core.domain.DeviceSpeedTier
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DeviceRecommenderTest {
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     @Test
     fun dedicatedAiChipOn12GbAnd8GbRecommendsFullFastSetup() {
@@ -144,5 +149,83 @@ class DeviceRecommenderTest {
         assertFalse(prefs.showsSpeed)
         assertFalse(prefs.hasRunDeviceCheck)
         assertFalse(prefs.diskAssistedContext)
+        assertFalse(prefs.hasUserCustomizedBudgets)
+    }
+
+    @Test
+    fun calibratesReasoningAndResponseBudgetsAcrossAllHardwareTiers() {
+        // 1. Entry / 6 GB or Standard CPU -> 512 / 1024
+        val entry6Gb = DeviceRecommender.evaluate(
+            accelerator = AcceleratorClass.FAST_GPU,
+            computeScoreMs = 150L,
+            memoryScoreMs = 80L,
+            physicalRamBytes = 6_000_000_000L,
+            availableRamBytes = 3_000_000_000L,
+            freeStorageBytes = 16_000_000_000L,
+        )
+        assertEquals(512, entry6Gb.recommendedReasoningBudget)
+        assertEquals(1024, entry6Gb.recommendedMaxResponseTokens)
+        assertTrue(entry6Gb.budgetCalibrationReason.isNotBlank())
+
+        val cpu12Gb = DeviceRecommender.evaluate(
+            accelerator = AcceleratorClass.STANDARD_CPU,
+            computeScoreMs = 200L,
+            memoryScoreMs = 100L,
+            physicalRamBytes = 12_000_000_000L,
+            availableRamBytes = 6_000_000_000L,
+            freeStorageBytes = 32_000_000_000L,
+        )
+        assertEquals(512, cpu12Gb.recommendedReasoningBudget)
+        assertEquals(1024, cpu12Gb.recommendedMaxResponseTokens)
+
+        // 2. Mid / 8 GB Fast GPU -> 1024 / 2048
+        val mid8Gb = DeviceRecommender.evaluate(
+            accelerator = AcceleratorClass.FAST_GPU,
+            computeScoreMs = 120L,
+            memoryScoreMs = 70L,
+            physicalRamBytes = 8_589_934_592L,
+            availableRamBytes = 4_500_000_000L,
+            freeStorageBytes = 32_000_000_000L,
+        )
+        assertEquals(1024, mid8Gb.recommendedReasoningBudget)
+        assertEquals(2048, mid8Gb.recommendedMaxResponseTokens)
+
+        // 3. Flagship 12 GB AI Chip -> 1536 / 2560
+        val flagship12Gb = DeviceRecommender.evaluate(
+            accelerator = AcceleratorClass.AI_CHIP,
+            computeScoreMs = 80L,
+            memoryScoreMs = 50L,
+            physicalRamBytes = 12_000_000_000L,
+            availableRamBytes = 6_000_000_000L,
+            freeStorageBytes = 40_000_000_000L,
+        )
+        assertEquals(1536, flagship12Gb.recommendedReasoningBudget)
+        assertEquals(2560, flagship12Gb.recommendedMaxResponseTokens)
+
+        // 4. Flagship 16 GB+ AI Chip -> 2048 / 3072
+        val flagship16Gb = DeviceRecommender.evaluate(
+            accelerator = AcceleratorClass.AI_CHIP,
+            computeScoreMs = 75L,
+            memoryScoreMs = 45L,
+            physicalRamBytes = 16_000_000_000L,
+            availableRamBytes = 9_000_000_000L,
+            freeStorageBytes = 64_000_000_000L,
+        )
+        assertEquals(2048, flagship16Gb.recommendedReasoningBudget)
+        assertEquals(3072, flagship16Gb.recommendedMaxResponseTokens)
+
+        // 5. KMP Bridge JSON exposes calibrated budgets to iOS
+        val jsonStr = SalkSharedBridge.deviceBenchmarkTier(
+            acceleratorRaw = "AI_CHIP",
+            computeScoreMs = 80L,
+            memoryScoreMs = 50L,
+            physicalRamBytes = 12_000_000_000L,
+            availableRamBytes = 6_000_000_000L,
+            freeStorageBytes = 40_000_000_000L,
+        )
+        val decoded = json.decodeFromString(DeviceBenchmarkResult.serializer(), jsonStr)
+        assertEquals(1536, decoded.recommendedReasoningBudget)
+        assertEquals(2560, decoded.recommendedMaxResponseTokens)
+        assertTrue(decoded.budgetCalibrationReason.contains("12 GB"))
     }
 }

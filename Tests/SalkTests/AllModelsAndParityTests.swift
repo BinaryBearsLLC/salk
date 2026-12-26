@@ -146,9 +146,60 @@ final class AllModelsAndParityTests: XCTestCase {
 
     func testSalkEvalSuiteVersionAndPrivacySafeMetadata() {
         XCTAssertEqual(SalkSharedAdapter.evalSuiteVersion(), "1.0.0")
+        XCTAssertEqual(salkEvalSchemaVersion, "1.2")
         XCTAssertEqual(SalkEvalController.sanitizeBackendDevice("Apple M4 Metal GPU"), "Apple Metal GPU")
         XCTAssertEqual(SalkEvalController.sanitizeBackendDevice("CPU"), "CPU")
         XCTAssertEqual(SalkEvalController.roundToRamTierGb(8_589_934_592), 8)
         XCTAssertEqual(SalkEvalController.roundToRamTierGb(12_884_901_888), 12)
+    }
+
+    func testPhoneCheckAutoAppliesCalibratedBudgetsAndRespectsManualOverride() async throws {
+        let container = try SalkModelContainerFactory.makeContainer(isStoredInMemoryOnly: true)
+        let runtime = MockSalkRuntime(preinstalledModels: ModelCatalog.all, tokenDelayNanoseconds: 1_000_000)
+        let customBenchmark = DeviceBenchmarkResult(
+            ramGB: 12.0,
+            freeStorageGB: 64.0,
+            cpuCores: 8,
+            acceleratorClass: .fastGpu,
+            tier: .flagship,
+            recommendedModelID: ModelCatalog.defaultChatModel.id,
+            recommendedContextLabel: "16K",
+            summaryHeadline: "Flagship Ready",
+            summaryBody: "Ready",
+            recommendedReasoningBudget: 1536,
+            recommendedMaxResponseTokens: 2560,
+            budgetCalibrationReason: "Balanced flagship budgets"
+        )
+        let appVM = AppViewModel(
+            llmRuntime: runtime,
+            sttRuntime: runtime,
+            ttsRuntime: runtime,
+            downloadRuntime: runtime,
+            audioPipeline: runtime,
+            lifecycleRuntime: runtime,
+            deviceBenchmarkRunner: { customBenchmark },
+            modelContainer: container,
+            startSystemObservers: false
+        )
+
+        await appVM.runDeviceCheck()
+        XCTAssertEqual(appVM.preferences.reasoningBudget, 1536)
+        XCTAssertEqual(appVM.preferences.maxResponseTokens, 2560)
+        XCTAssertFalse(appVM.preferences.hasUserCustomizedBudgets)
+
+        // Manual override sticks across future Phone Checks until reset.
+        appVM.setCustomReasoningBudget(768)
+        appVM.setCustomMaxResponseTokens(1536)
+        XCTAssertTrue(appVM.preferences.hasUserCustomizedBudgets)
+
+        await appVM.runDeviceCheck()
+        XCTAssertEqual(appVM.preferences.reasoningBudget, 768)
+        XCTAssertEqual(appVM.preferences.maxResponseTokens, 1536)
+
+        // Explicit reset restores Phone Check defaults.
+        appVM.resetBudgetsToPhoneCheckDefaults()
+        XCTAssertFalse(appVM.preferences.hasUserCustomizedBudgets)
+        XCTAssertEqual(appVM.preferences.reasoningBudget, 1536)
+        XCTAssertEqual(appVM.preferences.maxResponseTokens, 2560)
     }
 }

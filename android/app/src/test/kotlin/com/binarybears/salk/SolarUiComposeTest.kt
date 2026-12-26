@@ -697,6 +697,34 @@ class SolarUiComposeTest {
     }
 
     @Test
+    fun advancedSettingsShowsAutoTunedBudgetsAndResetToPhoneCheckDefaults() {
+        val app = makeApp(preinstalled = true, onboardingDone = true)
+        composeRule.setContent {
+            SalkTheme(darkTheme = true) {
+                SettingsScreen(
+                    appViewModel = app,
+                    onClose = {},
+                    onOpenModels = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Advanced").performScrollTo().performClick()
+        composeRule.onNodeWithText("Reasoning budget").performScrollTo().assertIsDisplayed()
+        assertEquals(2, composeRule.onAllNodesWithText("Auto-tuned by Phone Check").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Reset to Phone Check defaults").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithContentDescription("Increase Reasoning budget").performScrollTo().performClick()
+        assertTrue(app.uiState.value.preferences.hasUserCustomizedBudgets)
+        assertEquals(2, composeRule.onAllNodesWithText("Custom").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Reset to Phone Check defaults").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithText("Reset to Phone Check defaults").performClick()
+        assertTrue(!app.uiState.value.preferences.hasUserCustomizedBudgets)
+        assertEquals(2, composeRule.onAllNodesWithText("Auto-tuned by Phone Check").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun diagnosticsStandaloneScreenRendersWorkerMetrics() {
         val app = makeApp(preinstalled = true, onboardingDone = true)
         composeRule.setContent {

@@ -140,4 +140,78 @@ final class ParityAndCustomModelTests: XCTestCase {
         XCTAssertEqual(VoicePauseTolerance.balanced.silenceMs, 1150)
         XCTAssertEqual(VoicePauseTolerance.patient.silenceMs, 1750)
     }
+
+    func testDeviceRecommenderCalibratesBudgetsAndJetsamSafeSsdCeiling() {
+        let entry = DeviceRecommender.evaluate(
+            physicalMemoryBytes: 6_000_000_000,
+            freeDiskSpaceBytes: 20_000_000_000,
+            cpuCores: 6,
+            acceleratorClass: .fastGpu
+        )
+        XCTAssertEqual(entry.recommendedReasoningBudget, 512)
+        XCTAssertEqual(entry.recommendedMaxResponseTokens, 1024)
+
+        let mid8 = DeviceRecommender.evaluate(
+            physicalMemoryBytes: 8_589_934_592,
+            freeDiskSpaceBytes: 40_000_000_000,
+            cpuCores: 6,
+            acceleratorClass: .fastGpu
+        )
+        XCTAssertEqual(mid8.recommendedReasoningBudget, 1024)
+        XCTAssertEqual(mid8.recommendedMaxResponseTokens, 2048)
+
+        let flagship12 = DeviceRecommender.evaluate(
+            physicalMemoryBytes: 12_884_901_888,
+            freeDiskSpaceBytes: 64_000_000_000,
+            cpuCores: 8,
+            acceleratorClass: .fastGpu
+        )
+        XCTAssertEqual(flagship12.recommendedReasoningBudget, 1536)
+        XCTAssertEqual(flagship12.recommendedMaxResponseTokens, 2560)
+
+        // 8 GB iOS device stays capped at Jetsam-safe 16K even when Extended SSD is enabled.
+        let ladder8GB = MemoryBudgetGuard.contextFallbackLadder(
+            requestedTokens: 32768,
+            physicalMemoryBytes: 8_020_000_000,
+            availableMemoryBytes: 4_500_000_000,
+            model: ModelCatalog.defaultChatModel,
+            allowDiskExtension: true,
+            freeDiskSpaceBytes: 64_000_000_000
+        )
+        XCTAssertEqual(ladder8GB.first, 16384)
+        XCTAssertTrue(ladder8GB.contains(8192))
+        XCTAssertTrue(ladder8GB.contains(4096))
+    }
+
+    func testEvalThermalCalculatorSummarizesRetentionAndPeakState() {
+        let samples = (1...10).map { i in
+            EvalTelemetrySample(
+                caseIndex: i,
+                caseId: "c_\(i)",
+                elapsedSec: Double(i * 10),
+                decodeTokPerSec: i <= 5 ? 20.0 : 15.0,
+                prefillTokPerSec: 1000.0,
+                ttftMs: 200.0,
+                completionTokens: 40,
+                batteryPercent: 80 - (i / 3),
+                batteryTempC: nil,
+                powerWatts: nil,
+                thermalState: i <= 5 ? "NOMINAL" : (i == 9 ? "SERIOUS" : "FAIR")
+            )
+        }
+        let summary = EvalThermalCalculator.summarize(
+            samples: samples,
+            batteryStartPercent: 80,
+            batteryEndPercent: 77,
+            isCharging: false,
+            thermalStateStart: "NOMINAL",
+            thermalStateEnd: "FAIR"
+        )
+        XCTAssertEqual(summary.coolDecodeTokPerSec, 20.0)
+        XCTAssertEqual(summary.sustainedDecodeTokPerSec, 15.0)
+        XCTAssertEqual(summary.thermalRetentionPercent, 75.0)
+        XCTAssertEqual(summary.batteryDeltaPercent, -3)
+        XCTAssertEqual(summary.thermalStatePeak, "SERIOUS")
+        XCTAssertEqual(summary.samples.count, 10)
+    }
 }

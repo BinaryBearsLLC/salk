@@ -715,14 +715,54 @@ private struct AdvancedSettingsView: View {
             .listRowBackground(SalkTheme.Colors.surface)
 
             Section("Generation tuning") {
+                let isCustomized = appViewModel.preferences.hasUserCustomizedBudgets
+                let budgetTag = isCustomized ? "Custom" : "Auto-tuned by Phone Check"
+
                 Stepper(
-                    "Reasoning budget: \(appViewModel.preferences.reasoningBudget) tok",
-                    value: $appViewModel.preferences.reasoningBudget, in: 256...4096, step: 256
-                )
+                    value: Binding(
+                        get: { appViewModel.preferences.reasoningBudget },
+                        set: { value in
+                            SalkHaptics.select()
+                            appViewModel.setCustomReasoningBudget(value)
+                        }
+                    ),
+                    in: 256...4096,
+                    step: 256
+                ) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Reasoning budget: \(appViewModel.preferences.reasoningBudget) tok")
+                        budgetStatusBadge(text: budgetTag, emphasized: !isCustomized)
+                    }
+                }
+
                 Stepper(
-                    "Max answer length: \(appViewModel.preferences.maxResponseTokens) tok",
-                    value: $appViewModel.preferences.maxResponseTokens, in: 256...4096, step: 256
-                )
+                    value: Binding(
+                        get: { appViewModel.preferences.maxResponseTokens },
+                        set: { value in
+                            SalkHaptics.select()
+                            appViewModel.setCustomMaxResponseTokens(value)
+                        }
+                    ),
+                    in: 256...4096,
+                    step: 256
+                ) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Max answer length: \(appViewModel.preferences.maxResponseTokens) tok")
+                        budgetStatusBadge(text: budgetTag, emphasized: !isCustomized)
+                    }
+                }
+
+                if isCustomized {
+                    Button {
+                        SalkHaptics.confirm()
+                        appViewModel.resetBudgetsToPhoneCheckDefaults()
+                    } label: {
+                        Text("Reset to Phone Check defaults")
+                            .font(.system(.callout, weight: .semibold))
+                            .foregroundStyle(SalkTheme.Colors.accent)
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 6) {
                     LabeledContent(
                         "Creativity (temperature)",
@@ -770,6 +810,21 @@ private struct AdvancedSettingsView: View {
         .sheet(isPresented: $isCustomModelSheetPresented) {
             CustomModelSheetView(appViewModel: appViewModel)
         }
+    }
+
+    private func budgetStatusBadge(text: String, emphasized: Bool) -> some View {
+        Text(text)
+            .font(SalkTheme.Typography.microBadge)
+            .foregroundStyle(emphasized ? SalkTheme.Colors.accent : SalkTheme.Colors.inkSecondary)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(
+                Capsule().fill(
+                    emphasized ? SalkTheme.Colors.accent.opacity(0.14) : SalkTheme.Colors.surfaceSecondary
+                )
+            )
     }
 }
 

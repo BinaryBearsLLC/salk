@@ -688,39 +688,54 @@ fun SettingsScreen(
                                 },
                             )
                             SalkHairline()
+                            val budgetBadge = if (prefs.hasUserCustomizedBudgets) "Custom" else "Auto-tuned by Phone Check"
                             StepperSettingRow(
                                 title = "Max answer length",
                                 valueText = "${prefs.maxResponseTokens} tokens",
+                                badgeText = budgetBadge,
+                                badgeEmphasized = !prefs.hasUserCustomizedBudgets,
                                 canDecrement = prefs.maxResponseTokens > 512,
                                 canIncrement = prefs.maxResponseTokens < 4096,
                                 onDecrement = {
-                                    appViewModel.updatePreferences {
-                                        it.copy(maxResponseTokens = maxOf(512, it.maxResponseTokens - 256))
-                                    }
+                                    appViewModel.setCustomMaxResponseTokens(maxOf(512, prefs.maxResponseTokens - 256))
                                 },
                                 onIncrement = {
-                                    appViewModel.updatePreferences {
-                                        it.copy(maxResponseTokens = minOf(4096, it.maxResponseTokens + 256))
-                                    }
+                                    appViewModel.setCustomMaxResponseTokens(minOf(4096, prefs.maxResponseTokens + 256))
                                 },
                             )
                             SalkHairline()
                             StepperSettingRow(
                                 title = "Reasoning budget",
                                 valueText = "${prefs.reasoningBudget} tokens",
+                                badgeText = budgetBadge,
+                                badgeEmphasized = !prefs.hasUserCustomizedBudgets,
                                 canDecrement = prefs.reasoningBudget > 256,
                                 canIncrement = prefs.reasoningBudget < 4096,
                                 onDecrement = {
-                                    appViewModel.updatePreferences {
-                                        it.copy(reasoningBudget = maxOf(256, it.reasoningBudget - 256))
-                                    }
+                                    appViewModel.setCustomReasoningBudget(maxOf(256, prefs.reasoningBudget - 256))
                                 },
                                 onIncrement = {
-                                    appViewModel.updatePreferences {
-                                        it.copy(reasoningBudget = minOf(4096, it.reasoningBudget + 256))
-                                    }
+                                    appViewModel.setCustomReasoningBudget(minOf(4096, prefs.reasoningBudget + 256))
                                 },
                             )
+                            if (prefs.hasUserCustomizedBudgets) {
+                                SalkHairline()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    SalkQuietButton(
+                                        text = "Reset to Phone Check defaults",
+                                        color = c.accent,
+                                        onClick = {
+                                            haptics.confirm()
+                                            appViewModel.resetBudgetsToPhoneCheckDefaults()
+                                        },
+                                    )
+                                }
+                            }
                             SalkHairline()
                             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                 Row(
@@ -1874,6 +1889,7 @@ private fun ToggleSettingRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StepperSettingRow(
     title: String,
@@ -1882,6 +1898,8 @@ private fun StepperSettingRow(
     canIncrement: Boolean,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
+    badgeText: String? = null,
+    badgeEmphasized: Boolean = false,
 ) {
     val c = SalkTheme.colors
     val haptics = rememberSalkHaptics()
@@ -1894,8 +1912,19 @@ private fun StepperSettingRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = SalkType.body, color = c.inkPrimary)
-            Text(text = valueText, style = SalkType.caption, color = c.inkSecondary)
+            Spacer(modifier = Modifier.height(2.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = valueText, style = SalkType.caption, color = c.inkSecondary)
+                if (badgeText != null) {
+                    SettingsBadge(text = badgeText, emphasized = badgeEmphasized)
+                }
+            }
         }
+        Spacer(modifier = Modifier.width(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SalkIconButton(
                 icon = Icons.Rounded.Remove,

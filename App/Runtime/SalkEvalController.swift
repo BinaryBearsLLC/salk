@@ -146,7 +146,14 @@ public final class SalkEvalController {
             return
         }
 
+        let prevBatteryMonitoring = UIDevice.current.isBatteryMonitoringEnabled
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let startBattery = Self.currentBatteryPercent()
+        let startCharging = Self.isBatteryCharging()
+        let startThermal = Self.currentThermalStateLabel()
+
         defer {
+            UIDevice.current.isBatteryMonitoringEnabled = prevBatteryMonitoring
             Task { [llmRuntime, onAfterEval] in
                 await llmRuntime.clearAllAutoKVCaches()
                 await llmRuntime.setHardwareBackendMode(savedMode)
@@ -168,6 +175,7 @@ public final class SalkEvalController {
             let modelLoadMs = Int64(max(0, Date().timeIntervalSince(loadStart) * 1000.0))
 
             var results: [EvalCaseResult] = []
+            var samples: [EvalTelemetrySample] = []
             var passedCount = 0
 
             for (index, evalCase) in cases.enumerated() {
@@ -185,6 +193,23 @@ public final class SalkEvalController {
                 results.append(caseResult)
                 if caseResult.passed { passedCount += 1 }
 
+                let elapsedSec = Self.round1(max(0.0, Date().timeIntervalSince(suiteStart)))
+                samples.append(
+                    EvalTelemetrySample(
+                        caseIndex: index + 1,
+                        caseId: caseResult.caseId,
+                        elapsedSec: elapsedSec,
+                        decodeTokPerSec: caseResult.decodeTokPerSec,
+                        prefillTokPerSec: caseResult.prefillTokPerSec,
+                        ttftMs: caseResult.ttftMs,
+                        completionTokens: caseResult.completionTokens,
+                        batteryPercent: Self.currentBatteryPercent(),
+                        batteryTempC: nil,
+                        powerWatts: nil,
+                        thermalState: Self.currentThermalStateLabel()
+                    )
+                )
+
                 uiState = .running(
                     currentIndex: min(index + 1, cases.count),
                     totalCases: cases.count,
@@ -195,9 +220,23 @@ public final class SalkEvalController {
                 )
             }
 
+            let endBattery = Self.currentBatteryPercent()
+            let endCharging = Self.isBatteryCharging()
+            let endThermal = Self.currentThermalStateLabel()
+            let thermalSummary = EvalThermalCalculator.summarize(
+                samples: samples,
+                batteryStartPercent: startBattery,
+                batteryEndPercent: endBattery,
+                isCharging: startCharging || endCharging,
+                thermalStateStart: startThermal,
+                thermalStateEnd: endThermal
+            )
+
             let totalDurationMs = Int64(max(1, Date().timeIntervalSince(suiteStart) * 1000.0))
             let rawBackend = await llmRuntime.backendDevice()
+            let activeKV = await llmRuntime.activeKVCacheFormat()
             let activeCtx = await llmRuntime.activeContextSize() ?? targetCtx
+            let isDiskAssisted = await llmRuntime.isDiskAssistedMemory()
             let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
             let osVer = UIDevice.current.systemVersion
 
@@ -215,7 +254,12 @@ public final class SalkEvalController {
                 contextTokens: activeCtx,
                 ramTierGb: Self.roundToRamTierGb(physicalMemoryBytesProvider()),
                 cpuCores: max(1, ProcessInfo.processInfo.processorCount),
-                osVersionLabel: "iOS \(osVer)"
+                osVersionLabel: "iOS \(osVer)",
+                kvCacheFormat: activeKV,
+                diskAssistedContextVerified: isDiskAssisted,
+                maxVerifiedContextTokens: activeCtx,
+                calibratedReasoningBudget: prefs.reasoningBudget,
+                calibratedMaxTokens: prefs.maxResponseTokens
             )
 
             let categories: [EvalCategorySummary] = EvalCategory.allCases.compactMap { cat in
@@ -250,7 +294,8 @@ public final class SalkEvalController {
                 totalCases: results.count,
                 categories: categories,
                 speed: speed,
-                cases: results
+                cases: results,
+                thermalEnergy: thermalSummary
             )
 
             let (jsonURL, mdURL) = saveArtifacts(report: report)
@@ -575,6 +620,27 @@ public final class SalkEvalController {
             ]
         }
         return WebSearchResponse(query: query, results: items)
+    }
+
+    private static func currentBatteryPercent() -> Int? {
+        let level = UIDevice.current.batteryLevel
+        guard level >= 0 else { return nil }
+        return Int((level * 100.0).rounded())
+    }
+
+    private static func isBatteryCharging() -> Bool {
+        let state = UIDevice.current.batteryState
+        return state == .charging || state == .full
+    }
+
+    nonisolated public static func currentThermalStateLabel() -> String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "NOMINAL"
+        case .fair: return "FAIR"
+        case .serious: return "SERIOUS"
+        case .critical: return "CRITICAL"
+        @unknown default: return "NOMINAL"
+        }
     }
 
     nonisolated public static func sanitizeBackendDevice(_ raw: String) -> String {

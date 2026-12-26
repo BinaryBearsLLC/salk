@@ -41,6 +41,9 @@ public struct DeviceBenchmarkResult: Codable, Sendable, Hashable {
     public let recommendedContextLabel: String
     public let summaryHeadline: String
     public let summaryBody: String
+    public let recommendedReasoningBudget: Int
+    public let recommendedMaxResponseTokens: Int
+    public let budgetCalibrationReason: String
     public let measuredAt: Date
 
     public init(
@@ -53,6 +56,9 @@ public struct DeviceBenchmarkResult: Codable, Sendable, Hashable {
         recommendedContextLabel: String,
         summaryHeadline: String,
         summaryBody: String,
+        recommendedReasoningBudget: Int = 1024,
+        recommendedMaxResponseTokens: Int = 2048,
+        budgetCalibrationReason: String = "Balanced for smooth on-device replies",
         measuredAt: Date = Date()
     ) {
         self.ramGB = ramGB
@@ -64,6 +70,9 @@ public struct DeviceBenchmarkResult: Codable, Sendable, Hashable {
         self.recommendedContextLabel = recommendedContextLabel
         self.summaryHeadline = summaryHeadline
         self.summaryBody = summaryBody
+        self.recommendedReasoningBudget = recommendedReasoningBudget
+        self.recommendedMaxResponseTokens = recommendedMaxResponseTokens
+        self.budgetCalibrationReason = budgetCalibrationReason
         self.measuredAt = measuredAt
     }
 
@@ -103,6 +112,27 @@ public enum DeviceRecommender: Sendable {
             body = "Salk recommends the lighter \(recommendedModel.friendlyName) model with \(recommendedCtx.displayName) context so replies stay quick without running low on memory."
         }
 
+        let reasoningBudget: Int
+        let maxResponseTokens: Int
+        let calibrationReason: String
+        if physicalMemoryBytes < MemoryBudgetGuard.recommendedMinimumPhysicalRAMBytes || acceleratorClass == .standardCpu {
+            reasoningBudget = 512
+            maxResponseTokens = 1024
+            calibrationReason = "Compact budgets for lightweight RAM and responsive replies"
+        } else if physicalMemoryBytes >= 14_500_000_000 {
+            reasoningBudget = 2048
+            maxResponseTokens = 3072
+            calibrationReason = "Expanded budgets for flagship Apple Silicon and 16 GB+ RAM"
+        } else if physicalMemoryBytes >= 10_500_000_000 {
+            reasoningBudget = 1536
+            maxResponseTokens = 2560
+            calibrationReason = "Balanced flagship budgets for 12 GB RAM and Metal GPU"
+        } else {
+            reasoningBudget = 1024
+            maxResponseTokens = 2048
+            calibrationReason = "Balanced for 8 GB RAM and smooth Apple Metal replies"
+        }
+
         return DeviceBenchmarkResult(
             ramGB: ramGB,
             freeStorageGB: freeGB,
@@ -112,7 +142,10 @@ public enum DeviceRecommender: Sendable {
             recommendedModelID: recommendedModel.id,
             recommendedContextLabel: recommendedCtx.displayName,
             summaryHeadline: headline,
-            summaryBody: body
+            summaryBody: body,
+            recommendedReasoningBudget: reasoningBudget,
+            recommendedMaxResponseTokens: maxResponseTokens,
+            budgetCalibrationReason: calibrationReason
         )
     }
 }

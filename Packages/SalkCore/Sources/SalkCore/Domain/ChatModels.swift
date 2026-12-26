@@ -557,6 +557,7 @@ public struct AppPreferences: Codable, Sendable, Hashable {
     public var hasCompletedOnboarding: Bool
     public var hasRunDeviceCheck: Bool
     public var hasSeenFeatureTour: Bool
+    public var hasUserCustomizedBudgets: Bool
 
     public init(
         selectedChatModelID: String = ModelCatalog.defaultChatModel.id,
@@ -591,7 +592,8 @@ public struct AppPreferences: Codable, Sendable, Hashable {
         pendingDownloadIDs: [String] = [],
         hasCompletedOnboarding: Bool = false,
         hasRunDeviceCheck: Bool = false,
-        hasSeenFeatureTour: Bool = false
+        hasSeenFeatureTour: Bool = false,
+        hasUserCustomizedBudgets: Bool = false
     ) {
         self.selectedChatModelID = selectedChatModelID
         self.selectedSTTModelID = selectedSTTModelID
@@ -626,6 +628,7 @@ public struct AppPreferences: Codable, Sendable, Hashable {
         self.hasCompletedOnboarding = hasCompletedOnboarding
         self.hasRunDeviceCheck = hasRunDeviceCheck
         self.hasSeenFeatureTour = hasSeenFeatureTour
+        self.hasUserCustomizedBudgets = hasUserCustomizedBudgets
     }
 
     /// Falls back to the default for any setting that is missing or no longer valid,
@@ -672,7 +675,8 @@ public struct AppPreferences: Codable, Sendable, Hashable {
             pendingDownloadIDs: read(.pendingDownloadIDs, defaults.pendingDownloadIDs),
             hasCompletedOnboarding: read(.hasCompletedOnboarding, defaults.hasCompletedOnboarding),
             hasRunDeviceCheck: read(.hasRunDeviceCheck, defaults.hasRunDeviceCheck),
-            hasSeenFeatureTour: read(.hasSeenFeatureTour, defaults.hasSeenFeatureTour)
+            hasSeenFeatureTour: read(.hasSeenFeatureTour, defaults.hasSeenFeatureTour),
+            hasUserCustomizedBudgets: read(.hasUserCustomizedBudgets, defaults.hasUserCustomizedBudgets)
         )
     }
 

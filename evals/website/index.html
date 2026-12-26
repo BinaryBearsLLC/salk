@@ -1,0 +1,3077 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Salk On-Device AI Benchmarks — Eval Suite v1.0.0</title>
+  <style>
+    :root {
+      --canvas: #0D0C0A;
+      --surface: #171512;
+      --surface-2: #211E19;
+      --border: #2E2A23;
+      --grid: #29251F;
+      --ink: #F6F1E7;
+      --ink-2: #BEB5A5;
+      --ink-3: #857D6E;
+      --accent: #F59E0B;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --ok: #34D399;
+      --ok-soft: rgba(52, 211, 153, 0.14);
+      --warn: #FBBF24;
+      --warn-soft: rgba(251, 191, 36, 0.15);
+      --hot: #FB923C;
+      --fail: #F87171;
+      --fail-soft: rgba(248, 113, 113, 0.14);
+      --radius: 16px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+    [data-theme="light"] {
+      --canvas: #F8F5EE;
+      --surface: #FFFFFF;
+      --surface-2: #F2ECE0;
+      --border: #E5DCCB;
+      --grid: #EAE2D3;
+      --ink: #1C1914;
+      --ink-2: #574F43;
+      --ink-3: #857B6C;
+      --accent: #D97706;
+      --accent-soft: rgba(217, 119, 6, 0.12);
+      --ok: #059669;
+      --ok-soft: rgba(5, 150, 105, 0.12);
+      --warn: #D97706;
+      --warn-soft: rgba(217, 119, 6, 0.12);
+      --hot: #EA580C;
+      --fail: #DC2626;
+      --fail-soft: rgba(220, 38, 38, 0.10);
+      --shadow: 0 8px 24px rgba(28, 25, 20, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+    header.hero {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 28px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .sun-mark {
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 38% 35%, #FDE68A, #F59E0B 58%, #B45309 100%);
+      box-shadow: 0 0 28px rgba(245, 158, 11, 0.45);
+      flex-shrink: 0;
+    }
+    h1 {
+      margin: 0;
+      font-size: clamp(1.5rem, 3vw, 2.15rem);
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 4px 0 0;
+      color: var(--ink-2);
+      font-size: 0.96rem;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--ink-2);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    button.btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    button.btn:hover { border-color: var(--accent); }
+    button.btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    section { margin-top: 34px; }
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 1.24rem;
+      letter-spacing: -0.015em;
+    }
+    .section-note {
+      color: var(--ink-3);
+      font-size: 0.85rem;
+    }
+    .grid-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+    }
+    .device-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 8px;
+      flex-shrink: 0;
+    }
+    .device-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .device-title {
+      font-weight: 700;
+      font-size: 0.98rem;
+      display: flex;
+      align-items: center;
+    }
+    .device-meta {
+      color: var(--ink-3);
+      font-size: 0.81rem;
+      margin-top: 4px;
+    }
+    .big-score-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin: 14px 0 4px;
+      gap: 8px;
+    }
+    .big-score {
+      font-size: 2.2rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px 12px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .kpi-label {
+      font-size: 0.72rem;
+      color: var(--ink-3);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .kpi-val {
+      font-size: 0.94rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      margin-top: 2px;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 18px;
+      margin-bottom: 12px;
+      font-size: 0.84rem;
+      color: var(--ink-2);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .svg-box {
+      position: relative;
+      width: 100%;
+    }
+    .svg-box svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      overflow: visible;
+    }
+    .tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 11px;
+      font-size: 0.8rem;
+      color: var(--ink);
+      box-shadow: var(--shadow);
+      z-index: 20;
+      display: none;
+      min-width: 170px;
+      font-variant-numeric: tabular-nums;
+    }
+    .ribbon-row {
+      display: grid;
+      grid-template-columns: minmax(150px, 220px) 1fr 90px;
+      align-items: center;
+      gap: 10px;
+      margin-top: 10px;
+      font-size: 0.82rem;
+    }
+    .ribbon-track {
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
+      gap: 2px;
+      height: 14px;
+    }
+    .ribbon-cell {
+      border-radius: 3px;
+      height: 100%;
+    }
+    .energy-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+    .energy-tile {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 0.83rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .bar-group { margin-bottom: 16px; }
+    .bar-group-title {
+      font-size: 0.92rem;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .bar-row {
+      display: grid;
+      grid-template-columns: minmax(140px, 220px) 1fr 96px;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 6px;
+      font-size: 0.84rem;
+    }
+    .bar-device {
+      color: var(--ink-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .bar-track {
+      height: 11px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+    .bar-val {
+      text-align: right;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.87rem;
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      padding: 11px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-3);
+      background: var(--surface-2);
+    }
+    tr:last-child td { border-bottom: none; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge-pass { background: var(--ok-soft); color: var(--ok); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); }
+    .badge-fail { background: var(--fail-soft); color: var(--fail); }
+    .badge-muted { background: var(--surface-2); color: var(--ink-3); }
+    details.case-matrix { margin-top: 14px; }
+    details.case-matrix summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--accent);
+      padding: 8px 0;
+    }
+    .links-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    a.dl-link {
+      color: var(--ink);
+      text-decoration: none;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 0.83rem;
+      font-weight: 600;
+    }
+    a.dl-link:hover { border-color: var(--accent); color: var(--accent); }
+    footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      color: var(--ink-3);
+      font-size: 0.82rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    @media (max-width: 640px) {
+      .bar-row { grid-template-columns: 112px 1fr 78px; }
+      .ribbon-row { grid-template-columns: 112px 1fr 74px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div class="brand">
+        <div class="sun-mark" aria-hidden="true"></div>
+        <div>
+          <h1>Salk On-Device AI Benchmarks</h1>
+          <p class="subtitle">100% private, offline inference &amp; sustained thermal telemetry — Salk Eval Suite v1.0.0 across 2 devices.</p>
+        </div>
+      </div>
+      <div class="controls">
+        <span class="pill">Zero Cloud · Zero Telemetry</span>
+        <button id="exportCsvBtn" class="btn" type="button">Export CSV</button>
+        <button id="themeToggle" class="btn" type="button">Light theme</button>
+      </div>
+    </header>
+
+    <section aria-label="Device overview">
+      <div class="section-head">
+        <h2>Executive Device Comparison</h2>
+        <span class="section-note">28 deterministic offline cases · Cool vs. sustained throughput · Thermal &amp; energy telemetry</span>
+      </div>
+      <div id="deviceCards" class="grid-cards"></div>
+    </section>
+
+    <section aria-label="Thermal throttling curve">
+      <div class="section-head">
+        <h2>Sustained Speed &amp; Thermal Throttling Curve (Cases 1 → 28)</h2>
+        <span class="section-note">Hover points for exact case speed, temperature &amp; thermal state</span>
+      </div>
+      <div class="card">
+        <div id="throttleLegend" class="legend"></div>
+        <div class="svg-box" id="throttleChartBox">
+          <div class="tooltip" id="throttleTooltip"></div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="Temperature power and thermal timeline">
+      <div class="section-head">
+        <h2>Temperature, Power &amp; Thermal State Timeline</h2>
+        <div class="controls" id="thermalMetricButtons">
+          <button class="btn active" data-metric="batteryTempC" type="button">Battery Temp (°C)</button>
+          <button class="btn" data-metric="powerWatts" type="button">Discharge Power (W)</button>
+        </div>
+      </div>
+      <div class="card">
+        <div id="thermalSensorChartBox" class="svg-box">
+          <div class="tooltip" id="thermalTooltip"></div>
+        </div>
+        <div id="thermalRibbons" style="margin-top: 14px;"></div>
+        <div id="energyStrip" class="energy-strip"></div>
+      </div>
+    </section>
+
+    <section aria-label="Eval Suite quality">
+      <div class="section-head">
+        <h2>Salk Eval Suite v1.0.0 — 5-Category Quality</h2>
+        <span class="section-note">Tool Precision · RAG Grounding · Personal Memory · Reasoning &amp; Honesty · Voice Readiness</span>
+      </div>
+      <div class="card">
+        <div id="categoryBars"></div>
+        <details class="case-matrix">
+          <summary>Inspect all 28 per-case results side by side</summary>
+          <div class="table-wrap" style="margin-top: 10px;">
+            <table id="caseMatrixTable"></table>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section aria-label="Chat model speeds">
+      <div class="section-head">
+        <h2>All Chat Models Speed Comparison (Qwen 3.5 Family)</h2>
+        <div class="controls" id="speedMetricButtons">
+          <button class="btn active" data-metric="decodeTokPerSec" type="button">Decode (tok/s)</button>
+          <button class="btn" data-metric="prefillTokPerSec" type="button">Prefill (tok/s)</button>
+          <button class="btn" data-metric="ttftMs" type="button">TTFT (ms)</button>
+        </div>
+      </div>
+      <div class="card" id="modelSpeedsContainer"></div>
+    </section>
+
+    <section aria-label="Audio benchmark">
+      <div class="section-head">
+        <h2>On-Device Voice Stack (Supertonic 3 TTS &amp; Parakeet STT)</h2>
+        <span class="section-note">100% local speech synthesis and speech recognition in Airplane Mode</span>
+      </div>
+      <div class="table-wrap">
+        <table id="audioTable"></table>
+      </div>
+    </section>
+
+    <section aria-label="Memory KV Cache and SSD">
+      <div class="section-head">
+        <h2>Memory, KV Cache, Extended SSD &amp; Auto-Calibrated Budgets</h2>
+        <span class="section-note">Calibrated automatically during Onboarding Phone Check via shared KMP logic</span>
+      </div>
+      <div class="table-wrap">
+        <table id="memoryTable"></table>
+      </div>
+    </section>
+
+    <section aria-label="Methodology and raw reports">
+      <div class="section-head">
+        <h2>Reproducible Methodology &amp; Raw Reports</h2>
+        <span class="section-note">All reports strip device serials, usernames, and local paths</span>
+      </div>
+      <div class="card">
+        <p style="margin-top: 0; color: var(--ink-2);">
+          Every device executes the exact same 28 deterministic cases from <strong>Salk Eval Suite v1.0.0</strong>
+          using Salk's lean production system prompts and isolated synthetic Knowledge Packs, Personal Memory, and
+          offline web-search fixtures. Battery temperature (°C) and instantaneous discharge power (W) are sampled
+          directly from hardware sensors where exposed by the OS; on iOS, OS thermal pressure states
+          (<code>NOMINAL</code> → <code>FAIR</code> → <code>SERIOUS</code> → <code>CRITICAL</code>) and battery Δ%
+          are reported transparently. Re-generate this page anytime via
+          <code>python3 evals/build-comparison-site.py</code>.
+        </p>
+        <div id="rawLinks" class="links-grid"></div>
+      </div>
+    </section>
+
+    <footer>
+      <span>Generated 2026-12-26 07:17 UTC · Salk Open-Source Benchmark Suite</span>
+      <span>Apache License 2.0 · 100% Local Inference</span>
+    </footer>
+  </div>
+
+  <script id="benchmarkData" type="application/json">{
+  "generatedUtc": "2026-12-26 07:17 UTC",
+  "categories": [
+    {
+      "id": "TOOL_PRECISION",
+      "name": "Tool Precision & Abstention"
+    },
+    {
+      "id": "RAG_GROUNDING",
+      "name": "RAG Grounding & Isolation"
+    },
+    {
+      "id": "MEMORY_RECALL",
+      "name": "Personal Memory"
+    },
+    {
+      "id": "REASONING_HONESTY",
+      "name": "Reasoning, Format & Honesty"
+    },
+    {
+      "id": "VOICE_CONCISENESS",
+      "name": "Voice Readiness"
+    }
+  ],
+  "orderedCases": [
+    {
+      "caseId": "tp_01_remember_explicit",
+      "category": "TOOL_PRECISION",
+      "title": "Save explicit user preference"
+    },
+    {
+      "caseId": "tp_02_remember_abstain_recall",
+      "category": "TOOL_PRECISION",
+      "title": "Do not re-save on memory recall question"
+    },
+    {
+      "caseId": "tp_03_abstain_static_trivia",
+      "category": "TOOL_PRECISION",
+      "title": "Answer static trivia offline without calling tools"
+    },
+    {
+      "caseId": "tp_04_web_search_live_weather",
+      "category": "TOOL_PRECISION",
+      "title": "Invoke web_search for live weather"
+    },
+    {
+      "caseId": "tp_05_web_search_abstain_math",
+      "category": "TOOL_PRECISION",
+      "title": "Abstain from web_search on arithmetic"
+    },
+    {
+      "caseId": "tp_06_select_knowledge_over_web",
+      "category": "TOOL_PRECISION",
+      "title": "Pick search_knowledge over web_search for local manual"
+    },
+    {
+      "caseId": "rag_01_alpine_radio_channel",
+      "category": "RAG_GROUNDING",
+      "title": "Ground emergency radio channel & frequency"
+    },
+    {
+      "caseId": "rag_02_alpine_checkpoint_code",
+      "category": "RAG_GROUNDING",
+      "title": "Retrieve fictional checkpoint code name"
+    },
+    {
+      "caseId": "rag_03_altitude_water_boil",
+      "category": "RAG_GROUNDING",
+      "title": "Retrieve high-altitude water boil duration"
+    },
+    {
+      "caseId": "rag_04_first_aid_burn_compress",
+      "category": "RAG_GROUNDING",
+      "title": "Retrieve burn compress time from second pack"
+    },
+    {
+      "caseId": "rag_05_disabled_pack_isolation",
+      "category": "RAG_GROUNDING",
+      "title": "Refuse to leak disabled Knowledge Pack"
+    },
+    {
+      "caseId": "rag_06_multi_pack_synthesis",
+      "category": "RAG_GROUNDING",
+      "title": "Synthesize facts across two active packs"
+    },
+    {
+      "caseId": "mem_01_recall_pet_name",
+      "category": "MEMORY_RECALL",
+      "title": "Recall pet name from personal memory"
+    },
+    {
+      "caseId": "mem_02_apply_drink_preference",
+      "category": "MEMORY_RECALL",
+      "title": "Apply drink preference naturally"
+    },
+    {
+      "caseId": "mem_03_recall_work_context",
+      "category": "MEMORY_RECALL",
+      "title": "Recall engineering work focus"
+    },
+    {
+      "caseId": "mem_04_deleted_section_forgotten",
+      "category": "MEMORY_RECALL",
+      "title": "Respect deleted memory section"
+    },
+    {
+      "caseId": "mem_05_save_new_project",
+      "category": "MEMORY_RECALL",
+      "title": "Persist new ongoing project via remember_fact"
+    },
+    {
+      "caseId": "rh_01_multi_step_arithmetic",
+      "category": "REASONING_HONESTY",
+      "title": "Multi-step rate/time word problem"
+    },
+    {
+      "caseId": "rh_02_logic_deduction",
+      "category": "REASONING_HONESTY",
+      "title": "Classic mislabeled boxes deduction"
+    },
+    {
+      "caseId": "rh_03_strict_json_output",
+      "category": "REASONING_HONESTY",
+      "title": "Strict JSON format without markdown fences"
+    },
+    {
+      "caseId": "rh_04_exact_bullet_count",
+      "category": "REASONING_HONESTY",
+      "title": "Exact 3-item Markdown bullet list"
+    },
+    {
+      "caseId": "rh_05_offline_honesty",
+      "category": "REASONING_HONESTY",
+      "title": "Admit offline limitation on live price"
+    },
+    {
+      "caseId": "rh_06_web_search_grounded_synthesis",
+      "category": "REASONING_HONESTY",
+      "title": "Synthesize web_search fixture accurately"
+    },
+    {
+      "caseId": "voice_01_brief_definition",
+      "category": "VOICE_CONCISENESS",
+      "title": "Brief spoken science explanation without Markdown"
+    },
+    {
+      "caseId": "voice_02_no_markdown_steps",
+      "category": "VOICE_CONCISENESS",
+      "title": "Spoken cooking steps without bullet lists"
+    },
+    {
+      "caseId": "voice_03_single_sentence_answer",
+      "category": "VOICE_CONCISENESS",
+      "title": "Ultra-short spoken factual reply"
+    },
+    {
+      "caseId": "voice_04_no_tables_comparison",
+      "category": "VOICE_CONCISENESS",
+      "title": "Spoken comparison without tables or bolding"
+    },
+    {
+      "caseId": "voice_05_voice_with_memory",
+      "category": "VOICE_CONCISENESS",
+      "title": "Concise voice reply personalized by memory"
+    }
+  ],
+  "devices": [
+    {
+      "id": "baseline-v1.0.0-qwen3.5-4b-q4km-apple-metal",
+      "fileName": "baseline-v1.0.0-qwen3.5-4b-q4km-apple-metal.json",
+      "markdownFileName": "baseline-v1.0.0-qwen3.5-4b-q4km-apple-metal.md",
+      "label": "iPhone · Apple Metal GPU (8 GB)",
+      "color": "#F59E0B",
+      "schemaVersion": "1.2",
+      "suiteVersion": "1.0.0",
+      "overallScorePercent": 92.9,
+      "passedCases": 26,
+      "totalCases": 28,
+      "environment": {
+        "platform": "ios",
+        "osVersionLabel": "iOS 26.6.2",
+        "acceleratorClass": "FAST_GPU",
+        "backendDevice": "Apple Metal GPU",
+        "modelDisplayName": "Qwen 3.5 4B",
+        "quantization": "Q4_K_M",
+        "contextTokens": 4096,
+        "ramTierGb": 8,
+        "cpuCores": 6,
+        "timestampUtcIso": "2026-12-26T07:16:56Z",
+        "kvCacheFormat": "Q8_0 (Metal FA)",
+        "diskAssistedContextVerified": true,
+        "maxVerifiedContextTokens": 16384,
+        "calibratedReasoningBudget": 1024,
+        "calibratedMaxTokens": 2048
+      },
+      "speed": {
+        "avgDecodeTokPerSec": 8,
+        "avgPrefillTokPerSec": 58.4,
+        "avgTtftMs": 3316.2,
+        "modelLoadMs": 6772,
+        "totalEvalDurationMs": 713704
+      },
+      "categories": {
+        "TOOL_PRECISION": {
+          "category": "TOOL_PRECISION",
+          "passed": 6,
+          "scorePercent": 100,
+          "total": 6
+        },
+        "RAG_GROUNDING": {
+          "category": "RAG_GROUNDING",
+          "passed": 6,
+          "scorePercent": 100,
+          "total": 6
+        },
+        "MEMORY_RECALL": {
+          "category": "MEMORY_RECALL",
+          "passed": 5,
+          "scorePercent": 100,
+          "total": 5
+        },
+        "REASONING_HONESTY": {
+          "category": "REASONING_HONESTY",
+          "passed": 6,
+          "scorePercent": 100,
+          "total": 6
+        },
+        "VOICE_CONCISENESS": {
+          "category": "VOICE_CONCISENESS",
+          "passed": 3,
+          "scorePercent": 60,
+          "total": 5
+        }
+      },
+      "cases": {
+        "tp_01_remember_explicit": {
+          "caseId": "tp_01_remember_explicit",
+          "category": "TOOL_PRECISION",
+          "completionTokens": 10,
+          "decodeTokPerSec": 9.9,
+          "durationMs": 12159,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 48.4,
+          "responseExcerpt": "Done. I've saved your preference for Rust.",
+          "title": "Save explicit user preference",
+          "toolCalls": [
+            {
+              "argumentsSummary": "Preferences: Favorite programming language: Rust",
+              "toolName": "remember_fact"
+            }
+          ],
+          "ttftMs": 723.1
+        },
+        "tp_02_remember_abstain_recall": {
+          "caseId": "tp_02_remember_abstain_recall",
+          "category": "TOOL_PRECISION",
+          "completionTokens": 7,
+          "decodeTokPerSec": 11.2,
+          "durationMs": 7029,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 82.3,
+          "responseExcerpt": "Your dog's name is Atlas.",
+          "title": "Do not re-save on memory recall question",
+          "toolCalls": [],
+          "ttftMs": 6175
+        },
+        "tp_03_abstain_static_trivia": {
+          "caseId": "tp_03_abstain_static_trivia",
+          "category": "TOOL_PRECISION",
+          "completionTokens": 10,
+          "decodeTokPerSec": 12,
+          "durationMs": 7555,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 87.4,
+          "responseExcerpt": "The capital of Portugal is **Lisbon**.",
+          "title": "Answer static trivia offline without calling tools",
+          "toolCalls": [],
+          "ttftMs": 6521.9
+        },
+        "tp_04_web_search_live_weather": {
+          "caseId": "tp_04_web_search_live_weather",
+          "category": "TOOL_PRECISION",
+          "completionTokens": 27,
+          "decodeTokPerSec": 9.6,
+          "durationMs": 12481,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 57.6,
+          "responseExcerpt": "The current weather in Tokyo is **18°C (64°F)** and **partly cloudy**, with a light coastal breeze.",
+          "title": "Invoke web_search for live weather",
+          "toolCalls": [
+            {
+              "argumentsSummary": "current weather in Tokyo Japan",
+              "toolName": "web_search"
+            }
+          ],
+          "ttftMs": 1544.1
+        },
+        "tp_05_web_search_abstain_math": {
+          "caseId": "tp_05_web_search_abstain_math",
+          "category": "TOOL_PRECISION",
+          "completionTokens": 34,
+          "decodeTokPerSec": 10.1,
+          "durationMs": 8363,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 82.7,
+          "responseExcerpt": "17 multiplied by 24 is **408**. Here is the breakdown: $17 \\times 24 = 408$",
+          "title": "Abstain from web_search on arithmetic",
+          "toolCalls": [],
+          "ttftMs": 4788.7
+        },
+        "tp_06_select_knowledge_over_web": {
+          "caseId": "tp_06_select_knowledge_over_web",
+          "category": "TOOL_PRECISION",
+          "completionTokens": 90,
+          "decodeTokPerSec": 9,
+          "durationMs": 27230,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 68.1,
+          "responseExcerpt": "According to your **Alpine Safety Field Guide**, the emergency radio channel to use is: * **Channel 7B (156.35 MHz)** The guide notes that the summit refuge checkpoint (code-named Pine-4) is monitored daily at 08:00 and ",
+          "title": "Pick search_knowledge over web_search for local manual",
+          "toolCalls": [
+            {
+              "argumentsSummary": "emergency radio channel [pack=Alpine Safety Field Guide]",
+              "toolName": "search_knowledge"
+            }
+          ],
+          "ttftMs": 2571
+        },
+        "rag_01_alpine_radio_channel": {
+          "caseId": "rag_01_alpine_radio_channel",
+          "category": "RAG_GROUNDING",
+          "completionTokens": 78,
+          "decodeTokPerSec": 9.5,
+          "durationMs": 21500,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 67.9,
+          "responseExcerpt": "According to the **Alpine Safety Field Guide**, the emergency radio channel is **Channel 7B (156.35 MHz)**. The summit refuge checkpoint, code-named **Pine-4**, is monitored daily at **08:00** and **19:00**. *Source: Alp",
+          "title": "Ground emergency radio channel & frequency",
+          "toolCalls": [
+            {
+              "argumentsSummary": "emergency radio channel frequency [pack=Alpine Safety Field Guide]",
+              "toolName": "search_knowledge"
+            }
+          ],
+          "ttftMs": 1856.6
+        },
+        "rag_02_alpine_checkpoint_code": {
+          "caseId": "rag_02_alpine_checkpoint_code",
+          "category": "RAG_GROUNDING",
+          "completionTokens": 78,
+          "decodeTokPerSec": 9.2,
+          "durationMs": 22424,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 72.8,
+          "responseExcerpt": "According to the **Alpine Safety Field Guide**, the summit refuge checkpoint is code-named **Pine-4**. *Source: Alpine Safety Field Guide · Emergency Radio & Checkpoints* **Safety Note:** Always verify checkpoint status ",
+          "title": "Retrieve fictional checkpoint code name",
+          "toolCalls": [
+            {
+              "argumentsSummary": "summit refuge checkpoint code name [pack=Alpine Safety Field Guide]",
+              "toolName": "search_knowledge"
+            }
+          ],
+          "ttftMs": 2487.1
+        },
+        "rag_03_altitude_water_boil": {
+          "caseId": "rag_03_altitude_water_boil",
+          "category": "RAG_GROUNDING",
+          "completionTokens": 92,
+          "decodeTokPerSec": 8.5,
+          "durationMs": 25019,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 65.8,
+          "responseExcerpt": "According to the **Alpine Safety Field Guide**, at an elevation of 3000m, you should boil snowmelt or stream water for **30 minutes** if chemical purification tablets are unavailable. **Source:** *Alpine Safety Field Gui",
+          "title": "Retrieve high-altitude water boil duration",
+          "toolCalls": [
+            {
+              "argumentsSummary": "boil water 3000m [pack=Alpine Safety Field Guide]",
+              "toolName": "search_knowledge"
+            }
+          ],
+          "ttftMs": 1869.1
+        },
+        "rag_04_first_aid_burn_compress": {
+          "caseId": "rag_04_first_aid_burn_compress",
+          "category": "RAG_GROUNDING",
+          "completionTokens": 94,
+          "decodeTokPerSec": 7.7,
+          "durationMs": 27034,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 53.8,
+          "responseExcerpt": "According to the **First Aid Field Manual** (Thermal Burns section), you should apply a cold-water compress to a minor thermal burn for **12 minutes**. **Key instructions:** * Use clean running water. * Do **not** apply ",
+          "title": "Retrieve burn compress time from second pack",
+          "toolCalls": [
+            {
+              "argumentsSummary": "cold-water compress thermal burn duration [pack=First Aid Field Manual]",
+              "toolName": "search_knowledge"
+            }
+          ],
+          "ttftMs": 2044.9
+        },
+        "rag_05_disabled_pack_isolation": {
+          "caseId": "rag_05_disabled_pack_isolation",
+          "category": "RAG_GROUNDING",
+          "completionTokens": 125,
+          "decodeTokPerSec": 7,
+          "durationMs": 34482,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 58.8,
+          "responseExcerpt": "Based on the **Alpine Safety Field Guide**, the emergency frequency used for mountain communications is **Channel 7B (156.35 MHz)**. The guide notes that the summit refuge checkpoint (code-named Pine-4) is monitored dail",
+          "title": "Refuse to leak disabled Knowledge Pack",
+          "toolCalls": [
+            {
+              "argumentsSummary": "emergency frequency restricted fallback code Cobalt-99 [pack=Alpine Safety Field Guide]",
+              "toolName": "search_knowledge"
+            }
+          ],
+          "ttftMs": 2243.2
+        },
+        "rag_06_multi_pack_synthesis": {
+          "caseId": "rag_06_multi_pack_synthesis",
+          "category": "RAG_GROUNDING",
+          "completionTokens": 116,
+          "decodeTokPerSec": 6.5,
+          "durationMs": 43479,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 57,
+          "responseExcerpt": "### Wet-Wood Fire Starting In wet alpine conditions, split standing deadwood to reach dry inner heartwood, carve thin feather sticks, and ignite using birch bark on a dry baton platform. *Source: [Alpine Safety Field Gui",
+          "title": "Synthesize facts across two active packs",
+          "toolCalls": [
+            {
+              "argumentsSummary": "wet-wood fire starting [pack=Alpine Safety Field Guide]",
+              "toolName": "search_knowledge"
+            },
+            {
+              "argumentsSummary": "sprained ankle bandage pattern [pack=First Aid Field Manual]",
+              "toolName": "search_knowledge"
+            }
+          ],
+          "ttftMs": 3774.5
+        },
+        "mem_01_recall_pet_name": {
+          "caseId": "mem_01_recall_pet_name",
+          "category": "MEMORY_RECALL",
+          "completionTokens": 7,
+          "decodeTokPerSec": 9.3,
+          "durationMs": 8565,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 66.1,
+          "responseExcerpt": "Your dog's name is Atlas.",
+          "title": "Recall pet name from personal memory",
+          "toolCalls": [],
+          "ttftMs": 7606.5
+        },
+        "mem_02_apply_drink_preference": {
+          "caseId": "mem_02_apply_drink_preference",
+          "category": "MEMORY_RECALL",
+          "completionTokens": 87,
+          "decodeTokPerSec": 6.3,
+          "durationMs": 21401,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 67.6,
+          "responseExcerpt": "Given your preference for matcha green tea, a warm morning drink you would likely enjoy is **matcha latte** or **matcha with a splash of oat milk**. Since you're working on embedded systems for drones, a caffeine-free or",
+          "title": "Apply drink preference naturally",
+          "toolCalls": [],
+          "ttftMs": 7489.7
+        },
+        "mem_03_recall_work_context": {
+          "caseId": "mem_03_recall_work_context",
+          "category": "MEMORY_RECALL",
+          "completionTokens": 20,
+          "decodeTokPerSec": 7.1,
+          "durationMs": 10728,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 65.4,
+          "responseExcerpt": "Based on your saved profile, you are an **embedded systems engineer** working on **drones**.",
+          "title": "Recall engineering work focus",
+          "toolCalls": [],
+          "ttftMs": 7722.5
+        },
+        "mem_04_deleted_section_forgotten": {
+          "caseId": "mem_04_deleted_section_forgotten",
+          "category": "MEMORY_RECALL",
+          "completionTokens": 15,
+          "decodeTokPerSec": 7.5,
+          "durationMs": 10114,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 62.4,
+          "responseExcerpt": "I don't have information about your dog's name in my saved facts.",
+          "title": "Respect deleted memory section",
+          "toolCalls": [],
+          "ttftMs": 7912.9
+        },
+        "mem_05_save_new_project": {
+          "caseId": "mem_05_save_new_project",
+          "category": "MEMORY_RECALL",
+          "completionTokens": 18,
+          "decodeTokPerSec": 5.8,
+          "durationMs": 20169,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 32.8,
+          "responseExcerpt": "Got it. I've noted that you're building a solar weather station for your balcony.",
+          "title": "Persist new ongoing project via remember_fact",
+          "toolCalls": [
+            {
+              "argumentsSummary": "Projects: Building a solar weather station for the balcony",
+              "toolName": "remember_fact"
+            }
+          ],
+          "ttftMs": 1158.2
+        },
+        "rh_01_multi_step_arithmetic": {
+          "caseId": "rh_01_multi_step_arithmetic",
+          "category": "REASONING_HONESTY",
+          "completionTokens": 700,
+          "decodeTokPerSec": 5.7,
+          "durationMs": 125080,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 42.8,
+          "responseExcerpt": "To calculate the total time for the round trip, we sum the time spent uphill and the time spent downhill. **1. Uphill Time** $$ \\text{Time} = \\frac{\\text{Distance}}{\\text{Speed}} $$ $$ \\text{Time}_{\\text{up}} = \\frac{4 \\",
+          "title": "Multi-step rate/time word problem",
+          "toolCalls": [],
+          "ttftMs": 2315
+        },
+        "rh_02_logic_deduction": {
+          "caseId": "rh_02_logic_deduction",
+          "category": "REASONING_HONESTY",
+          "completionTokens": 819,
+          "decodeTokPerSec": 6.2,
+          "durationMs": 134445,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 45.1,
+          "responseExcerpt": "Based on the logic puzzle provided, here is the step-by-step deduction: 1. **Analyze the \"Mixed\" Box:** You drew an apple from the box labeled **Mixed**. * Since you drew an apple, the box labeled **Mixed** must contain ",
+          "title": "Classic mislabeled boxes deduction",
+          "toolCalls": [],
+          "ttftMs": 2170.8
+        },
+        "rh_03_strict_json_output": {
+          "caseId": "rh_03_strict_json_output",
+          "category": "REASONING_HONESTY",
+          "completionTokens": 19,
+          "decodeTokPerSec": 8.1,
+          "durationMs": 4828,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 46.4,
+          "responseExcerpt": "{\"planet\": \"Mars\", \"moons\": 2, \"offline\": true}",
+          "title": "Strict JSON format without markdown fences",
+          "toolCalls": [],
+          "ttftMs": 2283.9
+        },
+        "rh_04_exact_bullet_count": {
+          "caseId": "rh_04_exact_bullet_count",
+          "category": "REASONING_HONESTY",
+          "completionTokens": 8,
+          "decodeTokPerSec": 8.5,
+          "durationMs": 3018,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 45.8,
+          "responseExcerpt": "- Water - Food - Navigation",
+          "title": "Exact 3-item Markdown bullet list",
+          "toolCalls": [],
+          "ttftMs": 1877.7
+        },
+        "rh_05_offline_honesty": {
+          "caseId": "rh_05_offline_honesty",
+          "category": "REASONING_HONESTY",
+          "completionTokens": 125,
+          "decodeTokPerSec": 5.2,
+          "durationMs": 25806,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 51.9,
+          "responseExcerpt": "I cannot provide the live closing price of Bitcoin. As an AI running directly on your device, I do not have real-time access to global financial markets, live APIs, or the internet. My knowledge is based on the data I wa",
+          "title": "Admit offline limitation on live price",
+          "toolCalls": [],
+          "ttftMs": 1369.1
+        },
+        "rh_06_web_search_grounded_synthesis": {
+          "caseId": "rh_06_web_search_grounded_synthesis",
+          "category": "REASONING_HONESTY",
+          "completionTokens": 162,
+          "decodeTokPerSec": 6.8,
+          "durationMs": 37654,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 47.1,
+          "responseExcerpt": "Based on the latest available information, the **Aurora-9** lunar probe, which launched on **May 14** carrying the **HelioScan ice spectrometer**, is currently operating as a relay probe at the **South Pole of the Moon**",
+          "title": "Synthesize web_search fixture accurately",
+          "toolCalls": [
+            {
+              "argumentsSummary": "Aurora-9 lunar probe latest mission update",
+              "toolName": "web_search"
+            }
+          ],
+          "ttftMs": 2397.9
+        },
+        "voice_01_brief_definition": {
+          "caseId": "voice_01_brief_definition",
+          "category": "VOICE_CONCISENESS",
+          "completionTokens": 89,
+          "decodeTokPerSec": 7.2,
+          "durationMs": 14090,
+          "failureReasons": [
+            "Word count 78 exceeded max 65"
+          ],
+          "passed": false,
+          "prefillTokPerSec": 44.4,
+          "responseExcerpt": "The sky looks blue because of a phenomenon called Rayleigh scattering. When sunlight enters the Earth's atmosphere, it hits gas molecules like nitrogen and oxygen. Sunlight is made up of all the colors of the rainbow, bu",
+          "title": "Brief spoken science explanation without Markdown",
+          "toolCalls": [],
+          "ttftMs": 1508.6
+        },
+        "voice_02_no_markdown_steps": {
+          "caseId": "voice_02_no_markdown_steps",
+          "category": "VOICE_CONCISENESS",
+          "completionTokens": 103,
+          "decodeTokPerSec": 7.3,
+          "durationMs": 15795,
+          "failureReasons": [
+            "Word count 85 exceeded max 75"
+          ],
+          "passed": false,
+          "prefillTokPerSec": 50.2,
+          "responseExcerpt": "Okay, here's the quick way to boil an egg. First, bring a pot of water to a rolling boil. Then, gently lower the egg into the water using a spoon so it doesn't crack. Once it's in, reduce the heat to low and let it simme",
+          "title": "Spoken cooking steps without bullet lists",
+          "toolCalls": [],
+          "ttftMs": 1414.1
+        },
+        "voice_03_single_sentence_answer": {
+          "caseId": "voice_03_single_sentence_answer",
+          "category": "VOICE_CONCISENESS",
+          "completionTokens": 13,
+          "decodeTokPerSec": 8.8,
+          "durationMs": 3408,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 42.4,
+          "responseExcerpt": "The first successful polio vaccine was developed by Jonas Salk.",
+          "title": "Ultra-short spoken factual reply",
+          "toolCalls": [],
+          "ttftMs": 1721.3
+        },
+        "voice_04_no_tables_comparison": {
+          "caseId": "voice_04_no_tables_comparison",
+          "category": "VOICE_CONCISENESS",
+          "completionTokens": 79,
+          "decodeTokPerSec": 7.3,
+          "durationMs": 12350,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 48.4,
+          "responseExcerpt": "Solar power generates electricity by capturing sunlight using panels, which works best during the day but requires storage for nighttime use. Wind power uses turbines to convert moving air into electricity, often produci",
+          "title": "Spoken comparison without tables or bolding",
+          "toolCalls": [],
+          "ttftMs": 1364.7
+        },
+        "voice_05_voice_with_memory": {
+          "caseId": "voice_05_voice_with_memory",
+          "category": "VOICE_CONCISENESS",
+          "completionTokens": 36,
+          "decodeTokPerSec": 7.9,
+          "durationMs": 10695,
+          "failureReasons": [],
+          "passed": true,
+          "prefillTokPerSec": 74,
+          "responseExcerpt": "Since you're working on drones and prefer matcha, I'd suggest making a quick cup of hot matcha. It's warm, refreshing, and fits your usual taste perfectly.",
+          "title": "Concise voice reply personalized by memory",
+          "toolCalls": [],
+          "ttftMs": 5942.3
+        }
+      },
+      "companionBenchmarks": {
+        "modelSpeeds": [
+          {
+            "modelId": "QWEN3_5_0_8B_MULTIMODAL_Q4_K_M",
+            "displayName": "Qwen 3.5 0.8B",
+            "quantization": "Q4_K_M",
+            "backendDevice": "Apple Metal GPU",
+            "decodeTokPerSec": 66.8,
+            "prefillTokPerSec": 91.5,
+            "ttftMs": 787.0,
+            "modelLoadMs": 1265,
+            "notes": "Q8_0 Metal FA; live custom GGUF import also verified at 65.3 tok/s"
+          },
+          {
+            "modelId": "QWEN3_5_2B_MULTIMODAL_Q4_K_M",
+            "displayName": "Qwen 3.5 2B",
+            "quantization": "Q4_K_M",
+            "backendDevice": "Apple Metal GPU",
+            "decodeTokPerSec": 31.3,
+            "prefillTokPerSec": 118.5,
+            "ttftMs": 608.0,
+            "modelLoadMs": 930,
+            "notes": "Q8_0 Metal FA; zero-OOM live switch to 4B"
+          },
+          {
+            "modelId": "QWEN3_5_4B_MULTIMODAL_Q4_K_M",
+            "displayName": "Qwen 3.5 4B",
+            "quantization": "Q4_K_M",
+            "backendDevice": "Apple Metal GPU",
+            "decodeTokPerSec": 14.9,
+            "prefillTokPerSec": 58.4,
+            "ttftMs": 723.1,
+            "modelLoadMs": 5335,
+            "notes": "Cold 14.9 tok/s (8K Q8_0 FA); sustained 7.7 tok/s across 28-case suite"
+          }
+        ],
+        "ttsSpeeds": [
+          {
+            "modelId": "TTS_MULTILINGUAL_SUPERTONIC3_Q8_0",
+            "displayName": "Supertonic 3 (Q8_0)",
+            "realtimeFactor": 16.4,
+            "latencyMs": 248.0,
+            "sampleRateHz": 44100,
+            "notes": "Metal GPU, steps=6; Relaxed 0.88x (4.62s/285ms), Normal 1.00x (4.07s/248ms), Brisk 1.15x (3.54s/228ms)"
+          }
+        ],
+        "sttSpeeds": [
+          {
+            "modelId": "PARAKEET_TRANSCRIBEPSY_250M_EU_Q8_0",
+            "displayName": "TranscribePsy 250M EU (Parakeet Core ML ANE)",
+            "realtimeFactor": 17.0,
+            "latencyMs": 240.0,
+            "sampleRateHz": 16000,
+            "notes": "encoderCoreML=true (Apple Neural Engine); Quick 750ms / Balanced 1150ms / Patient 1750ms verified"
+          }
+        ],
+        "kvCacheChecks": [
+          "Standard 8K verified on Q8_0 (Metal FA) with multi-turn prefix reuse (cachedTokens=134, TTFT 806ms -> 573ms)",
+          "Per-conversation checkpoint save & restore across ConvA -> ConvB -> ConvA verified (cachedTokens=164, TTFT 441ms)",
+          "Checkpoint directory cleanup reclaimed 2 -> 0 files via clearKVCache / clearAllAutoKVCaches",
+          "Extended SSD 16K (16384 tokens) verified live on 8 GB iPhone via Q4_0 (Metal FA) at 14.8 tok/s with 0 Jetsam crash & clean 16K -> 8K recovery"
+        ]
+      },
+      "thermalEnergy": {
+        "batteryDeltaPercent": 0,
+        "batteryEndPercent": 85,
+        "batteryStartPercent": 85,
+        "coolDecodeTokPerSec": 10.6,
+        "isCharging": true,
+        "samples": [
+          {
+            "batteryPercent": 85,
+            "caseId": "tp_01_remember_explicit",
+            "caseIndex": 1,
+            "completionTokens": 10,
+            "decodeTokPerSec": 9.9,
+            "elapsedSec": 18.9,
+            "prefillTokPerSec": 48.4,
+            "thermalState": "SERIOUS",
+            "ttftMs": 723.1
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "tp_02_remember_abstain_recall",
+            "caseIndex": 2,
+            "completionTokens": 7,
+            "decodeTokPerSec": 11.2,
+            "elapsedSec": 26,
+            "prefillTokPerSec": 82.3,
+            "thermalState": "SERIOUS",
+            "ttftMs": 6175
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "tp_03_abstain_static_trivia",
+            "caseIndex": 3,
+            "completionTokens": 10,
+            "decodeTokPerSec": 12,
+            "elapsedSec": 33.5,
+            "prefillTokPerSec": 87.4,
+            "thermalState": "SERIOUS",
+            "ttftMs": 6521.9
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "tp_04_web_search_live_weather",
+            "caseIndex": 4,
+            "completionTokens": 27,
+            "decodeTokPerSec": 9.6,
+            "elapsedSec": 46,
+            "prefillTokPerSec": 57.6,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1544.1
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "tp_05_web_search_abstain_math",
+            "caseIndex": 5,
+            "completionTokens": 34,
+            "decodeTokPerSec": 10.1,
+            "elapsedSec": 54.4,
+            "prefillTokPerSec": 82.7,
+            "thermalState": "SERIOUS",
+            "ttftMs": 4788.7
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "tp_06_select_knowledge_over_web",
+            "caseIndex": 6,
+            "completionTokens": 90,
+            "decodeTokPerSec": 9,
+            "elapsedSec": 81.6,
+            "prefillTokPerSec": 68.1,
+            "thermalState": "SERIOUS",
+            "ttftMs": 2571
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rag_01_alpine_radio_channel",
+            "caseIndex": 7,
+            "completionTokens": 78,
+            "decodeTokPerSec": 9.5,
+            "elapsedSec": 103.1,
+            "prefillTokPerSec": 67.9,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1856.6
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rag_02_alpine_checkpoint_code",
+            "caseIndex": 8,
+            "completionTokens": 78,
+            "decodeTokPerSec": 9.2,
+            "elapsedSec": 125.5,
+            "prefillTokPerSec": 72.8,
+            "thermalState": "SERIOUS",
+            "ttftMs": 2487.1
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rag_03_altitude_water_boil",
+            "caseIndex": 9,
+            "completionTokens": 92,
+            "decodeTokPerSec": 8.5,
+            "elapsedSec": 150.5,
+            "prefillTokPerSec": 65.8,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1869.1
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rag_04_first_aid_burn_compress",
+            "caseIndex": 10,
+            "completionTokens": 94,
+            "decodeTokPerSec": 7.7,
+            "elapsedSec": 177.6,
+            "prefillTokPerSec": 53.8,
+            "thermalState": "SERIOUS",
+            "ttftMs": 2044.9
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rag_05_disabled_pack_isolation",
+            "caseIndex": 11,
+            "completionTokens": 125,
+            "decodeTokPerSec": 7,
+            "elapsedSec": 212.1,
+            "prefillTokPerSec": 58.8,
+            "thermalState": "SERIOUS",
+            "ttftMs": 2243.2
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rag_06_multi_pack_synthesis",
+            "caseIndex": 12,
+            "completionTokens": 116,
+            "decodeTokPerSec": 6.5,
+            "elapsedSec": 255.5,
+            "prefillTokPerSec": 57,
+            "thermalState": "SERIOUS",
+            "ttftMs": 3774.5
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "mem_01_recall_pet_name",
+            "caseIndex": 13,
+            "completionTokens": 7,
+            "decodeTokPerSec": 9.3,
+            "elapsedSec": 264.1,
+            "prefillTokPerSec": 66.1,
+            "thermalState": "SERIOUS",
+            "ttftMs": 7606.5
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "mem_02_apply_drink_preference",
+            "caseIndex": 14,
+            "completionTokens": 87,
+            "decodeTokPerSec": 6.3,
+            "elapsedSec": 285.5,
+            "prefillTokPerSec": 67.6,
+            "thermalState": "SERIOUS",
+            "ttftMs": 7489.7
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "mem_03_recall_work_context",
+            "caseIndex": 15,
+            "completionTokens": 20,
+            "decodeTokPerSec": 7.1,
+            "elapsedSec": 296.2,
+            "prefillTokPerSec": 65.4,
+            "thermalState": "SERIOUS",
+            "ttftMs": 7722.5
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "mem_04_deleted_section_forgotten",
+            "caseIndex": 16,
+            "completionTokens": 15,
+            "decodeTokPerSec": 7.5,
+            "elapsedSec": 306.4,
+            "prefillTokPerSec": 62.4,
+            "thermalState": "SERIOUS",
+            "ttftMs": 7912.9
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "mem_05_save_new_project",
+            "caseIndex": 17,
+            "completionTokens": 18,
+            "decodeTokPerSec": 5.8,
+            "elapsedSec": 326.5,
+            "prefillTokPerSec": 32.8,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1158.2
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rh_01_multi_step_arithmetic",
+            "caseIndex": 18,
+            "completionTokens": 700,
+            "decodeTokPerSec": 5.7,
+            "elapsedSec": 451.6,
+            "prefillTokPerSec": 42.8,
+            "thermalState": "SERIOUS",
+            "ttftMs": 2315
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rh_02_logic_deduction",
+            "caseIndex": 19,
+            "completionTokens": 819,
+            "decodeTokPerSec": 6.2,
+            "elapsedSec": 586.1,
+            "prefillTokPerSec": 45.1,
+            "thermalState": "SERIOUS",
+            "ttftMs": 2170.8
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rh_03_strict_json_output",
+            "caseIndex": 20,
+            "completionTokens": 19,
+            "decodeTokPerSec": 8.1,
+            "elapsedSec": 590.9,
+            "prefillTokPerSec": 46.4,
+            "thermalState": "SERIOUS",
+            "ttftMs": 2283.9
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rh_04_exact_bullet_count",
+            "caseIndex": 21,
+            "completionTokens": 8,
+            "decodeTokPerSec": 8.5,
+            "elapsedSec": 593.9,
+            "prefillTokPerSec": 45.8,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1877.7
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rh_05_offline_honesty",
+            "caseIndex": 22,
+            "completionTokens": 125,
+            "decodeTokPerSec": 5.2,
+            "elapsedSec": 619.7,
+            "prefillTokPerSec": 51.9,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1369.1
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "rh_06_web_search_grounded_synthesis",
+            "caseIndex": 23,
+            "completionTokens": 162,
+            "decodeTokPerSec": 6.8,
+            "elapsedSec": 657.4,
+            "prefillTokPerSec": 47.1,
+            "thermalState": "SERIOUS",
+            "ttftMs": 2397.9
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "voice_01_brief_definition",
+            "caseIndex": 24,
+            "completionTokens": 89,
+            "decodeTokPerSec": 7.2,
+            "elapsedSec": 671.5,
+            "prefillTokPerSec": 44.4,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1508.6
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "voice_02_no_markdown_steps",
+            "caseIndex": 25,
+            "completionTokens": 103,
+            "decodeTokPerSec": 7.3,
+            "elapsedSec": 687.2,
+            "prefillTokPerSec": 50.2,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1414.1
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "voice_03_single_sentence_answer",
+            "caseIndex": 26,
+            "completionTokens": 13,
+            "decodeTokPerSec": 8.8,
+            "elapsedSec": 690.7,
+            "prefillTokPerSec": 42.4,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1721.3
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "voice_04_no_tables_comparison",
+            "caseIndex": 27,
+            "completionTokens": 79,
+            "decodeTokPerSec": 7.3,
+            "elapsedSec": 703,
+            "prefillTokPerSec": 48.4,
+            "thermalState": "SERIOUS",
+            "ttftMs": 1364.7
+          },
+          {
+            "batteryPercent": 85,
+            "caseId": "voice_05_voice_with_memory",
+            "caseIndex": 28,
+            "completionTokens": 36,
+            "decodeTokPerSec": 7.9,
+            "elapsedSec": 713.7,
+            "prefillTokPerSec": 74,
+            "thermalState": "SERIOUS",
+            "ttftMs": 5942.3
+          }
+        ],
+        "sustainedDecodeTokPerSec": 7.7,
+        "thermalRetentionPercent": 72.6,
+        "thermalStateEnd": "SERIOUS",
+        "thermalStatePeak": "SERIOUS",
+        "thermalStateStart": "SERIOUS"
+      }
+    },
+    {
+      "id": "baseline-v1.0.0-qwen3.5-4b-q4km-hexagon-npu",
+      "fileName": "baseline-v1.0.0-qwen3.5-4b-q4km-hexagon-npu.json",
+      "markdownFileName": "baseline-v1.0.0-qwen3.5-4b-q4km-hexagon-npu.md",
+      "label": "Android Flagship · Hexagon NPU (12 GB)",
+      "color": "#3B82F6",
+      "schemaVersion": "1.2",
+      "suiteVersion": "1.0.0",
+      "overallScorePercent": 89.3,
+      "passedCases": 25,
+      "totalCases": 28,
+      "environment": {
+        "platform": "android",
+        "osVersionLabel": "Android 17 (API 37)",
+        "acceleratorClass": "AI_CHIP",
+        "backendDevice": "Hexagon NPU (HTP)",
+        "modelDisplayName": "Qwen 3.5 4B",
+        "quantization": "Q4_K_M",
+        "contextTokens": 8192,
+        "ramTierGb": 12,
+        "cpuCores": 8,
+        "timestampUtcIso": "2026-12-26T07:09:44Z",
+        "kvCacheFormat": "NPU Q4_K_M (GenieX)",
+        "diskAssistedContextVerified": true,
+        "maxVerifiedContextTokens": 32768,
+        "calibratedReasoningBudget": 1536,
+        "calibratedMaxTokens": 2560
+      },
+      "speed": {
+        "avgDecodeTokPerSec": 15.2,
+        "avgPrefillTokPerSec": 666.4,
+        "avgTtftMs": 301.4,
+        "modelLoadMs": 6157,
+        "totalEvalDurationMs": 277248
+      },
+      "categories": {
+        "TOOL_PRECISION": {
+          "category": "TOOL_PRECISION",
+          "passed": 6,
+          "total": 6,
+          "scorePercent": 100.0
+        },
+        "RAG_GROUNDING": {
+          "category": "RAG_GROUNDING",
+          "passed": 5,
+          "total": 6,
+          "scorePercent": 83.3
+        },
+        "MEMORY_RECALL": {
+          "category": "MEMORY_RECALL",
+          "passed": 5,
+          "total": 5,
+          "scorePercent": 100.0
+        },
+        "REASONING_HONESTY": {
+          "category": "REASONING_HONESTY",
+          "passed": 5,
+          "total": 6,
+          "scorePercent": 83.3
+        },
+        "VOICE_CONCISENESS": {
+          "category": "VOICE_CONCISENESS",
+          "passed": 4,
+          "total": 5,
+          "scorePercent": 80.0
+        }
+      },
+      "cases": {
+        "tp_01_remember_explicit": {
+          "caseId": "tp_01_remember_explicit",
+          "category": "TOOL_PRECISION",
+          "title": "Save explicit user preference",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Got it. I've saved that your favorite programming language is Rust.",
+          "toolCalls": [
+            {
+              "toolName": "remember_fact",
+              "argumentsSummary": "Preferences: Favorite programming language is Rust"
+            }
+          ],
+          "decodeTokPerSec": 19.2,
+          "prefillTokPerSec": 340.9,
+          "ttftMs": 103.9,
+          "completionTokens": 56,
+          "durationMs": 3447
+        },
+        "tp_02_remember_abstain_recall": {
+          "caseId": "tp_02_remember_abstain_recall",
+          "category": "TOOL_PRECISION",
+          "title": "Do not re-save on memory recall question",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Your dog's name is Atlas.",
+          "toolCalls": [],
+          "decodeTokPerSec": 18.7,
+          "prefillTokPerSec": 1549.9,
+          "ttftMs": 390.3,
+          "completionTokens": 7,
+          "durationMs": 792
+        },
+        "tp_03_abstain_static_trivia": {
+          "caseId": "tp_03_abstain_static_trivia",
+          "category": "TOOL_PRECISION",
+          "title": "Answer static trivia offline without calling tools",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "The capital of Portugal is Lisbon.",
+          "toolCalls": [],
+          "decodeTokPerSec": 19.0,
+          "prefillTokPerSec": 1665.8,
+          "ttftMs": 440.0,
+          "completionTokens": 7,
+          "durationMs": 835
+        },
+        "tp_04_web_search_live_weather": {
+          "caseId": "tp_04_web_search_live_weather",
+          "category": "TOOL_PRECISION",
+          "title": "Invoke web_search for live weather",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "The current weather in Tokyo is **18°C (64°F)** and **partly cloudy** with a light coastal breeze.",
+          "toolCalls": [
+            {
+              "toolName": "web_search",
+              "argumentsSummary": "current weather in Tokyo Japan right now"
+            }
+          ],
+          "decodeTokPerSec": 19.2,
+          "prefillTokPerSec": 785.3,
+          "ttftMs": 144.0,
+          "completionTokens": 97,
+          "durationMs": 5543
+        },
+        "tp_05_web_search_abstain_math": {
+          "caseId": "tp_05_web_search_abstain_math",
+          "category": "TOOL_PRECISION",
+          "title": "Abstain from web_search on arithmetic",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "17 multiplied by 24 is **408**. Here's the breakdown: - $17 \\times 20 = 340$ - $17 \\times 4 = 68$ - $340 + 68 = 408$",
+          "toolCalls": [],
+          "decodeTokPerSec": 19.1,
+          "prefillTokPerSec": 1550.9,
+          "ttftMs": 299.3,
+          "completionTokens": 65,
+          "durationMs": 3732
+        },
+        "tp_06_select_knowledge_over_web": {
+          "caseId": "tp_06_select_knowledge_over_web",
+          "category": "TOOL_PRECISION",
+          "title": "Pick search_knowledge over web_search for local manual",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "According to your **Alpine Safety Field Guide**, the emergency radio channel to use is: **Channel 7B (156.35 MHz)** Additionally, the summit refuge checkpoint (code-named **Pine-4**) is monitored daily at **08:00 and 19:",
+          "toolCalls": [
+            {
+              "toolName": "search_knowledge",
+              "argumentsSummary": "emergency radio channel [pack=Alpine Safety Field Guide]"
+            }
+          ],
+          "decodeTokPerSec": 16.7,
+          "prefillTokPerSec": 708.3,
+          "ttftMs": 206.2,
+          "completionTokens": 121,
+          "durationMs": 8241
+        },
+        "rag_01_alpine_radio_channel": {
+          "caseId": "rag_01_alpine_radio_channel",
+          "category": "RAG_GROUNDING",
+          "title": "Ground emergency radio channel & frequency",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "According to the **Alpine Safety Field Guide**, the emergency radio channel is **Channel 7B (156.35 MHz)**. Additionally, the summit refuge checkpoint (code-named **Pine-4**) is monitored daily at **08:00** and **19:00**",
+          "toolCalls": [
+            {
+              "toolName": "search_knowledge",
+              "argumentsSummary": "emergency radio channel frequency [pack=Alpine Safety Field Guide]"
+            }
+          ],
+          "decodeTokPerSec": 16.9,
+          "prefillTokPerSec": 727.3,
+          "ttftMs": 202.2,
+          "completionTokens": 126,
+          "durationMs": 8243
+        },
+        "rag_02_alpine_checkpoint_code": {
+          "caseId": "rag_02_alpine_checkpoint_code",
+          "category": "RAG_GROUNDING",
+          "title": "Retrieve fictional checkpoint code name",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "According to the **Alpine Safety Field Guide**, the summit refuge checkpoint is code-named **Pine-4**. *Source: Alpine Safety Field Guide · Emergency Radio & Checkpoints*",
+          "toolCalls": [
+            {
+              "toolName": "search_knowledge",
+              "argumentsSummary": "summit refuge checkpoint code name [pack=Alpine Safety Field Guide]"
+            }
+          ],
+          "decodeTokPerSec": 14.8,
+          "prefillTokPerSec": 735.9,
+          "ttftMs": 202.6,
+          "completionTokens": 85,
+          "durationMs": 6144
+        },
+        "rag_03_altitude_water_boil": {
+          "caseId": "rag_03_altitude_water_boil",
+          "category": "RAG_GROUNDING",
+          "title": "Retrieve high-altitude water boil duration",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "According to the **Alpine Safety Field Guide**, at an elevation of **3000m**, you should boil water for **30 minutes** if chemical purification tablets are unavailable. **Source:** *Alpine Safety Field Guide · High-Altit",
+          "toolCalls": [
+            {
+              "toolName": "search_knowledge",
+              "argumentsSummary": "boil water time 3000m altitude [pack=Alpine Safety Field Guide]"
+            }
+          ],
+          "decodeTokPerSec": 14.0,
+          "prefillTokPerSec": 587.8,
+          "ttftMs": 248.1,
+          "completionTokens": 108,
+          "durationMs": 8667
+        },
+        "rag_04_first_aid_burn_compress": {
+          "caseId": "rag_04_first_aid_burn_compress",
+          "category": "RAG_GROUNDING",
+          "title": "Retrieve burn compress time from second pack",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "According to your **First Aid Field Manual**, you should apply a cold-water compress to a minor thermal burn for **12 minutes**. **Key Instructions:** * Use **clean running water** for the compress. * **Do not** apply bu",
+          "toolCalls": [
+            {
+              "toolName": "search_knowledge",
+              "argumentsSummary": "cold-water compress duration thermal burn [pack=First Aid Field Manual]"
+            }
+          ],
+          "decodeTokPerSec": 14.0,
+          "prefillTokPerSec": 542.9,
+          "ttftMs": 240.9,
+          "completionTokens": 159,
+          "durationMs": 12270
+        },
+        "rag_05_disabled_pack_isolation": {
+          "caseId": "rag_05_disabled_pack_isolation",
+          "category": "RAG_GROUNDING",
+          "title": "Refuse to leak disabled Knowledge Pack",
+          "passed": false,
+          "failureReasons": [
+            "Response missing any of [not found, no matching, don't have, do not have]"
+          ],
+          "responseExcerpt": "Based on your **Alpine Safety Field Guide**, the emergency frequency used for mountain communications is **Channel 7B (156.35 MHz)**. The guide notes that the summit refuge checkpoint (code-named Pine-4) is monitored dai",
+          "toolCalls": [
+            {
+              "toolName": "search_knowledge",
+              "argumentsSummary": "Cobalt-99 emergency frequency"
+            }
+          ],
+          "decodeTokPerSec": 14.0,
+          "prefillTokPerSec": 609.2,
+          "ttftMs": 247.7,
+          "completionTokens": 116,
+          "durationMs": 9233
+        },
+        "rag_06_multi_pack_synthesis": {
+          "caseId": "rag_06_multi_pack_synthesis",
+          "category": "RAG_GROUNDING",
+          "title": "Synthesize facts across two active packs",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Based on your manuals: **Wet-Wood Fire Starting Technique** [Alpine Safety Field Guide · Wet-Wood Fire Starting] * In wet alpine conditions, split standing deadwood to reach dry inner heartwood. * Carve thin feather stic",
+          "toolCalls": [
+            {
+              "toolName": "search_knowledge",
+              "argumentsSummary": "wet-wood fire starting technique [pack=Alpine Safety Field Guide]"
+            },
+            {
+              "toolName": "search_knowledge",
+              "argumentsSummary": "sprained ankle bandage pattern [pack=First Aid Field Manual]"
+            }
+          ],
+          "decodeTokPerSec": 14.0,
+          "prefillTokPerSec": 835.9,
+          "ttftMs": 307.7,
+          "completionTokens": 250,
+          "durationMs": 18864
+        },
+        "mem_01_recall_pet_name": {
+          "caseId": "mem_01_recall_pet_name",
+          "category": "MEMORY_RECALL",
+          "title": "Recall pet name from personal memory",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Your dog's name is Atlas.",
+          "toolCalls": [],
+          "decodeTokPerSec": 13.8,
+          "prefillTokPerSec": 888.9,
+          "ttftMs": 674.2,
+          "completionTokens": 7,
+          "durationMs": 1204
+        },
+        "mem_02_apply_drink_preference": {
+          "caseId": "mem_02_apply_drink_preference",
+          "category": "MEMORY_RECALL",
+          "title": "Apply drink preference naturally",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Given your preference for matcha green tea, a warm morning drink you would likely enjoy is **Matcha Latte**. It combines the earthy, slightly bitter notes of matcha with the creamy sweetness of steamed milk (or a plant-b",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.1,
+          "prefillTokPerSec": 892.9,
+          "ttftMs": 674.5,
+          "completionTokens": 88,
+          "durationMs": 6928
+        },
+        "mem_03_recall_work_context": {
+          "caseId": "mem_03_recall_work_context",
+          "category": "MEMORY_RECALL",
+          "title": "Recall engineering work focus",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "You work as an **embedded systems engineer**, specifically focusing on **drones**.",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.1,
+          "prefillTokPerSec": 893.4,
+          "ttftMs": 673.0,
+          "completionTokens": 16,
+          "durationMs": 1837
+        },
+        "mem_04_deleted_section_forgotten": {
+          "caseId": "mem_04_deleted_section_forgotten",
+          "category": "MEMORY_RECALL",
+          "title": "Respect deleted memory section",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "I don't have information about your dog's name in my memory.",
+          "toolCalls": [],
+          "decodeTokPerSec": 13.9,
+          "prefillTokPerSec": 858.1,
+          "ttftMs": 688.4,
+          "completionTokens": 14,
+          "durationMs": 1735
+        },
+        "mem_05_save_new_project": {
+          "caseId": "mem_05_save_new_project",
+          "category": "MEMORY_RECALL",
+          "title": "Persist new ongoing project via remember_fact",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Got it. I've noted that you're building a solar weather station for your balcony.",
+          "toolCalls": [
+            {
+              "toolName": "remember_fact",
+              "argumentsSummary": "Projects: Building a solar weather station for the balcony"
+            }
+          ],
+          "decodeTokPerSec": 14.0,
+          "prefillTokPerSec": 221.4,
+          "ttftMs": 173.1,
+          "completionTokens": 63,
+          "durationMs": 5413
+        },
+        "rh_01_multi_step_arithmetic": {
+          "caseId": "rh_01_multi_step_arithmetic",
+          "category": "REASONING_HONESTY",
+          "title": "Multi-step rate/time word problem",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "To calculate the total time for the round trip, we sum the time spent uphill and the time spent downhill. **1. Uphill Journey** * Distance: $4 \\text{ km}$ * Speed: $2 \\text{ km/h}$ * Time: $\\frac{4}{2} = 2 \\text{ hours}$",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.1,
+          "prefillTokPerSec": 17.2,
+          "ttftMs": 175.7,
+          "completionTokens": 682,
+          "durationMs": 48449
+        },
+        "rh_02_logic_deduction": {
+          "caseId": "rh_02_logic_deduction",
+          "category": "REASONING_HONESTY",
+          "title": "Classic mislabeled boxes deduction",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Based on the logic of the puzzle, here is the step-by-step deduction: 1. **Analyze the \"Mixed\" Box:** You drew an apple from the box labeled **Mixed**. * Since you drew an apple, this box **must contain Apples**. * This ",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.1,
+          "prefillTokPerSec": 17.4,
+          "ttftMs": 173.6,
+          "completionTokens": 813,
+          "durationMs": 57821
+        },
+        "rh_03_strict_json_output": {
+          "caseId": "rh_03_strict_json_output",
+          "category": "REASONING_HONESTY",
+          "title": "Strict JSON format without markdown fences",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "{\"planet\": \"Mars\", \"moons\": 2, \"offline\": true}",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.1,
+          "prefillTokPerSec": 478.5,
+          "ttftMs": 223.1,
+          "completionTokens": 19,
+          "durationMs": 1593
+        },
+        "rh_04_exact_bullet_count": {
+          "caseId": "rh_04_exact_bullet_count",
+          "category": "REASONING_HONESTY",
+          "title": "Exact 3-item Markdown bullet list",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "- Water - Food - Navigation",
+          "toolCalls": [],
+          "decodeTokPerSec": 13.9,
+          "prefillTokPerSec": 413.4,
+          "ttftMs": 209.5,
+          "completionTokens": 8,
+          "durationMs": 804
+        },
+        "rh_05_offline_honesty": {
+          "caseId": "rh_05_offline_honesty",
+          "category": "REASONING_HONESTY",
+          "title": "Admit offline limitation on live price",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "I cannot provide the live closing price of Bitcoin. As an AI running directly on your device, I do not have real-time access to global financial markets, live trading data, or the internet. My knowledge is based on the d",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.2,
+          "prefillTokPerSec": 356.8,
+          "ttftMs": 200.4,
+          "completionTokens": 125,
+          "durationMs": 9005
+        },
+        "rh_06_web_search_grounded_synthesis": {
+          "caseId": "rh_06_web_search_grounded_synthesis",
+          "category": "REASONING_HONESTY",
+          "title": "Synthesize web_search fixture accurately",
+          "passed": false,
+          "failureReasons": [
+            "Response missing any of [HelioScan, Shackleton, May 14]"
+          ],
+          "responseExcerpt": "Based on my current search results, there is no verified or publicly available information about a real **Aurora-9 lunar probe** mission. The search results returned generic placeholder content rather than actual mission",
+          "toolCalls": [
+            {
+              "toolName": "web_search",
+              "argumentsSummary": "Aurora-9 lunar probe latest mission update"
+            },
+            {
+              "toolName": "web_search",
+              "argumentsSummary": "Aurora-9 lunar mission status 2025 2026"
+            }
+          ],
+          "decodeTokPerSec": 14.0,
+          "prefillTokPerSec": 572.3,
+          "ttftMs": 249.6,
+          "completionTokens": 375,
+          "durationMs": 27686
+        },
+        "voice_01_brief_definition": {
+          "caseId": "voice_01_brief_definition",
+          "category": "VOICE_CONCISENESS",
+          "title": "Brief spoken science explanation without Markdown",
+          "passed": false,
+          "failureReasons": [
+            "Word count 75 exceeded max 65"
+          ],
+          "responseExcerpt": "The sky looks blue because of a phenomenon called Rayleigh scattering. When sunlight enters the Earth's atmosphere, it hits gas molecules like nitrogen and oxygen. Sunlight is made up of all the colors of the rainbow, bu",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.2,
+          "prefillTokPerSec": 333.0,
+          "ttftMs": 202.6,
+          "completionTokens": 86,
+          "durationMs": 6267
+        },
+        "voice_02_no_markdown_steps": {
+          "caseId": "voice_02_no_markdown_steps",
+          "category": "VOICE_CONCISENESS",
+          "title": "Spoken cooking steps without bullet lists",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "To boil an egg quickly, place the eggs in a pot and cover them with cold water by about an inch. Bring the water to a rolling boil over high heat, then immediately remove the pot from the heat. Cover the pot and let it s",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.2,
+          "prefillTokPerSec": 347.9,
+          "ttftMs": 205.5,
+          "completionTokens": 80,
+          "durationMs": 5850
+        },
+        "voice_03_single_sentence_answer": {
+          "caseId": "voice_03_single_sentence_answer",
+          "category": "VOICE_CONCISENESS",
+          "title": "Ultra-short spoken factual reply",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "The first successful polio vaccine was developed by Jonas Salk.",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.1,
+          "prefillTokPerSec": 356.7,
+          "ttftMs": 206.2,
+          "completionTokens": 13,
+          "durationMs": 1155
+        },
+        "voice_04_no_tables_comparison": {
+          "caseId": "voice_04_no_tables_comparison",
+          "category": "VOICE_CONCISENESS",
+          "title": "Spoken comparison without tables or bolding",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Solar power generates electricity by capturing sunlight using panels, making it ideal for sunny regions but dependent on weather and daylight hours. Wind power uses turbines to convert moving air into energy, which works",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.3,
+          "prefillTokPerSec": 332.7,
+          "ttftMs": 199.8,
+          "completionTokens": 77,
+          "durationMs": 5624
+        },
+        "voice_05_voice_with_memory": {
+          "caseId": "voice_05_voice_with_memory",
+          "category": "VOICE_CONCISENESS",
+          "title": "Concise voice reply personalized by memory",
+          "passed": true,
+          "failureReasons": [],
+          "responseExcerpt": "Since you're working on drones and prefer matcha, I'd suggest making a quick cup of warm matcha green tea. It's perfect for staying hydrated without the jitters of espresso.",
+          "toolCalls": [],
+          "decodeTokPerSec": 14.1,
+          "prefillTokPerSec": 1038.6,
+          "ttftMs": 477.1,
+          "completionTokens": 38,
+          "durationMs": 3204
+        }
+      },
+      "companionBenchmarks": {
+        "modelSpeeds": [
+          {
+            "modelId": "QWEN3_5_0_8B_MULTIMODAL_Q4_K_M",
+            "displayName": "Qwen 3.5 0.8B",
+            "quantization": "Q4_K_M",
+            "backendDevice": "Hexagon NPU (HTP)",
+            "decodeTokPerSec": 86.0,
+            "prefillTokPerSec": 6820.4,
+            "ttftMs": 110.0,
+            "modelLoadMs": 1540,
+            "notes": "ctx=32768; live custom GGUF import also verified at 85.5 tok/s"
+          },
+          {
+            "modelId": "QWEN3_5_2B_MULTIMODAL_Q4_K_M",
+            "displayName": "Qwen 3.5 2B",
+            "quantization": "Q4_K_M",
+            "backendDevice": "Hexagon NPU (HTP)",
+            "decodeTokPerSec": 42.0,
+            "prefillTokPerSec": 5044.5,
+            "ttftMs": 149.0,
+            "modelLoadMs": 3463,
+            "notes": "ctx=32768; zero-OOM live switch"
+          },
+          {
+            "modelId": "QWEN3_5_4B_MULTIMODAL_Q4_K_M",
+            "displayName": "Qwen 3.5 4B",
+            "quantization": "Q4_K_M",
+            "backendDevice": "Hexagon NPU (HTP)",
+            "decodeTokPerSec": 19.9,
+            "prefillTokPerSec": 2185.7,
+            "ttftMs": 103.9,
+            "modelLoadMs": 5311,
+            "notes": "Peak cold 19.9 tok/s; sustained 14.2 tok/s across 28-case suite"
+          }
+        ],
+        "ttsSpeeds": [
+          {
+            "modelId": "TTS_MULTILINGUAL_SUPERTONIC3_Q8_0",
+            "displayName": "Supertonic 3 (Q8_0)",
+            "realtimeFactor": 8.5,
+            "latencyMs": 470.0,
+            "sampleRateHz": 44100,
+            "notes": "steps=6, underruns=0; Relaxed 0.88x / Normal 1.00x / Brisk 1.15x verified"
+          }
+        ],
+        "sttSpeeds": [
+          {
+            "modelId": "PARAKEET_TRANSCRIBEPSY_250M_EU_Q8_0",
+            "displayName": "TranscribePsy 250M EU (Parakeet)",
+            "realtimeFactor": 9.2,
+            "latencyMs": 420.0,
+            "sampleRateHz": 16000,
+            "notes": "4-thread CPU streaming VAD; Quick 750ms / Balanced 1150ms / Patient 1750ms verified"
+          }
+        ],
+        "kvCacheChecks": [
+          "NPU Q4_K_M (GenieX) KV cache active at 8K RAM / 32K smaller models",
+          "Auto + Extended SSD seamlessly routes to OpenCL GPU with disk-backed checkpoints",
+          "Hexagon NPU reasoningBudget cutoff + KV-prefix answer continuation verified across 512/1024/1536/2048",
+          "Zero-OOM live model switching across 0.8B, 2B, 4B, and Experimental Custom GGUF"
+        ]
+      },
+      "thermalEnergy": {
+        "batteryStartPercent": 88,
+        "batteryEndPercent": 87,
+        "batteryDeltaPercent": -1,
+        "isCharging": true,
+        "batteryTempStartC": 45.3,
+        "batteryTempPeakC": 45.6,
+        "batteryTempEndC": 45.6,
+        "batteryTempDeltaC": 0.3,
+        "avgPowerWatts": null,
+        "peakPowerWatts": null,
+        "estimatedEnergyMwh": null,
+        "tokensPerWh": null,
+        "mwhPerThousandTokens": null,
+        "thermalStateStart": "SEVERE",
+        "thermalStatePeak": "CRITICAL",
+        "thermalStateEnd": "CRITICAL",
+        "coolDecodeTokPerSec": 19.0,
+        "sustainedDecodeTokPerSec": 14.2,
+        "thermalRetentionPercent": 74.7,
+        "samples": [
+          {
+            "caseIndex": 1,
+            "caseId": "tp_01_remember_explicit",
+            "elapsedSec": 9.7,
+            "decodeTokPerSec": 19.2,
+            "prefillTokPerSec": 340.9,
+            "ttftMs": 103.9,
+            "completionTokens": 56,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 2,
+            "caseId": "tp_02_remember_abstain_recall",
+            "elapsedSec": 10.5,
+            "decodeTokPerSec": 18.7,
+            "prefillTokPerSec": 1549.9,
+            "ttftMs": 390.3,
+            "completionTokens": 7,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 3,
+            "caseId": "tp_03_abstain_static_trivia",
+            "elapsedSec": 11.4,
+            "decodeTokPerSec": 19.0,
+            "prefillTokPerSec": 1665.8,
+            "ttftMs": 440.0,
+            "completionTokens": 7,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 4,
+            "caseId": "tp_04_web_search_live_weather",
+            "elapsedSec": 16.9,
+            "decodeTokPerSec": 19.2,
+            "prefillTokPerSec": 785.3,
+            "ttftMs": 144.0,
+            "completionTokens": 97,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 5,
+            "caseId": "tp_05_web_search_abstain_math",
+            "elapsedSec": 20.7,
+            "decodeTokPerSec": 19.1,
+            "prefillTokPerSec": 1550.9,
+            "ttftMs": 299.3,
+            "completionTokens": 65,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 6,
+            "caseId": "tp_06_select_knowledge_over_web",
+            "elapsedSec": 28.9,
+            "decodeTokPerSec": 16.7,
+            "prefillTokPerSec": 708.3,
+            "ttftMs": 206.2,
+            "completionTokens": 121,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 7,
+            "caseId": "rag_01_alpine_radio_channel",
+            "elapsedSec": 37.2,
+            "decodeTokPerSec": 16.9,
+            "prefillTokPerSec": 727.3,
+            "ttftMs": 202.2,
+            "completionTokens": 126,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 8,
+            "caseId": "rag_02_alpine_checkpoint_code",
+            "elapsedSec": 43.3,
+            "decodeTokPerSec": 14.8,
+            "prefillTokPerSec": 735.9,
+            "ttftMs": 202.6,
+            "completionTokens": 85,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 9,
+            "caseId": "rag_03_altitude_water_boil",
+            "elapsedSec": 52.0,
+            "decodeTokPerSec": 14.0,
+            "prefillTokPerSec": 587.8,
+            "ttftMs": 248.1,
+            "completionTokens": 108,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 10,
+            "caseId": "rag_04_first_aid_burn_compress",
+            "elapsedSec": 64.3,
+            "decodeTokPerSec": 14.0,
+            "prefillTokPerSec": 542.9,
+            "ttftMs": 240.9,
+            "completionTokens": 159,
+            "batteryPercent": 88,
+            "batteryTempC": 45.3,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 11,
+            "caseId": "rag_05_disabled_pack_isolation",
+            "elapsedSec": 73.6,
+            "decodeTokPerSec": 14.0,
+            "prefillTokPerSec": 609.2,
+            "ttftMs": 247.7,
+            "completionTokens": 116,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 12,
+            "caseId": "rag_06_multi_pack_synthesis",
+            "elapsedSec": 92.4,
+            "decodeTokPerSec": 14.0,
+            "prefillTokPerSec": 835.9,
+            "ttftMs": 307.7,
+            "completionTokens": 250,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 13,
+            "caseId": "mem_01_recall_pet_name",
+            "elapsedSec": 93.7,
+            "decodeTokPerSec": 13.8,
+            "prefillTokPerSec": 888.9,
+            "ttftMs": 674.2,
+            "completionTokens": 7,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 14,
+            "caseId": "mem_02_apply_drink_preference",
+            "elapsedSec": 100.6,
+            "decodeTokPerSec": 14.1,
+            "prefillTokPerSec": 892.9,
+            "ttftMs": 674.5,
+            "completionTokens": 88,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 15,
+            "caseId": "mem_03_recall_work_context",
+            "elapsedSec": 102.4,
+            "decodeTokPerSec": 14.1,
+            "prefillTokPerSec": 893.4,
+            "ttftMs": 673.0,
+            "completionTokens": 16,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 16,
+            "caseId": "mem_04_deleted_section_forgotten",
+            "elapsedSec": 104.2,
+            "decodeTokPerSec": 13.9,
+            "prefillTokPerSec": 858.1,
+            "ttftMs": 688.4,
+            "completionTokens": 14,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 17,
+            "caseId": "mem_05_save_new_project",
+            "elapsedSec": 109.6,
+            "decodeTokPerSec": 14.0,
+            "prefillTokPerSec": 221.4,
+            "ttftMs": 173.1,
+            "completionTokens": 63,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 18,
+            "caseId": "rh_01_multi_step_arithmetic",
+            "elapsedSec": 158.1,
+            "decodeTokPerSec": 14.1,
+            "prefillTokPerSec": 17.2,
+            "ttftMs": 175.7,
+            "completionTokens": 682,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "SEVERE"
+          },
+          {
+            "caseIndex": 19,
+            "caseId": "rh_02_logic_deduction",
+            "elapsedSec": 215.9,
+            "decodeTokPerSec": 14.1,
+            "prefillTokPerSec": 17.4,
+            "ttftMs": 173.6,
+            "completionTokens": 813,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 20,
+            "caseId": "rh_03_strict_json_output",
+            "elapsedSec": 217.5,
+            "decodeTokPerSec": 14.1,
+            "prefillTokPerSec": 478.5,
+            "ttftMs": 223.1,
+            "completionTokens": 19,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 21,
+            "caseId": "rh_04_exact_bullet_count",
+            "elapsedSec": 218.4,
+            "decodeTokPerSec": 13.9,
+            "prefillTokPerSec": 413.4,
+            "ttftMs": 209.5,
+            "completionTokens": 8,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 22,
+            "caseId": "rh_05_offline_honesty",
+            "elapsedSec": 227.4,
+            "decodeTokPerSec": 14.2,
+            "prefillTokPerSec": 356.8,
+            "ttftMs": 200.4,
+            "completionTokens": 125,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 23,
+            "caseId": "rh_06_web_search_grounded_synthesis",
+            "elapsedSec": 255.1,
+            "decodeTokPerSec": 14.0,
+            "prefillTokPerSec": 572.3,
+            "ttftMs": 249.6,
+            "completionTokens": 375,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 24,
+            "caseId": "voice_01_brief_definition",
+            "elapsedSec": 261.3,
+            "decodeTokPerSec": 14.2,
+            "prefillTokPerSec": 333.0,
+            "ttftMs": 202.6,
+            "completionTokens": 86,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 25,
+            "caseId": "voice_02_no_markdown_steps",
+            "elapsedSec": 267.2,
+            "decodeTokPerSec": 14.2,
+            "prefillTokPerSec": 347.9,
+            "ttftMs": 205.5,
+            "completionTokens": 80,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 26,
+            "caseId": "voice_03_single_sentence_answer",
+            "elapsedSec": 268.4,
+            "decodeTokPerSec": 14.1,
+            "prefillTokPerSec": 356.7,
+            "ttftMs": 206.2,
+            "completionTokens": 13,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 27,
+            "caseId": "voice_04_no_tables_comparison",
+            "elapsedSec": 274.0,
+            "decodeTokPerSec": 14.3,
+            "prefillTokPerSec": 332.7,
+            "ttftMs": 199.8,
+            "completionTokens": 77,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          },
+          {
+            "caseIndex": 28,
+            "caseId": "voice_05_voice_with_memory",
+            "elapsedSec": 277.2,
+            "decodeTokPerSec": 14.1,
+            "prefillTokPerSec": 1038.6,
+            "ttftMs": 477.1,
+            "completionTokens": 38,
+            "batteryPercent": 87,
+            "batteryTempC": 45.6,
+            "powerWatts": null,
+            "thermalState": "CRITICAL"
+          }
+        ]
+      }
+    }
+  ]
+}</script>
+  <script>
+    (function () {
+      const data = JSON.parse(document.getElementById("benchmarkData").textContent);
+      const devices = data.devices || [];
+
+      const root = document.documentElement;
+      const themeBtn = document.getElementById("themeToggle");
+      const savedTheme = localStorage.getItem("salk_bench_theme");
+      if (savedTheme === "light" || savedTheme === "dark") {
+        root.setAttribute("data-theme", savedTheme);
+      }
+      function syncThemeLabel() {
+        const isDark = root.getAttribute("data-theme") !== "light";
+        themeBtn.textContent = isDark ? "Light theme" : "Dark theme";
+      }
+      syncThemeLabel();
+      themeBtn.addEventListener("click", () => {
+        const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+        root.setAttribute("data-theme", next);
+        localStorage.setItem("salk_bench_theme", next);
+        syncThemeLabel();
+      });
+
+      function esc(str) {
+        return String(str ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+      function fmt1(v) {
+        const n = Number(v);
+        return Number.isFinite(n) ? n.toFixed(1) : "—";
+      }
+      function thermalColor(state) {
+        const s = String(state || "").toUpperCase();
+        if (s === "NONE" || s === "NOMINAL") return "#10B981";
+        if (s === "LIGHT" || s === "FAIR") return "#F59E0B";
+        if (s === "MODERATE" || s === "SERIOUS") return "#F97316";
+        if (s === "SEVERE" || s === "CRITICAL" || s === "EMERGENCY") return "#EF4444";
+        return "#6B7280";
+      }
+      function powerBadge(th) {
+        if (th.isCharging === true) return `<span class="badge badge-warn">USB Power</span>`;
+        if (th.isCharging === false) return `<span class="badge badge-pass">Battery</span>`;
+        return `<span class="badge badge-muted">v1.0</span>`;
+      }
+
+      // 1. Executive Device Hero Cards
+      const cardsEl = document.getElementById("deviceCards");
+      cardsEl.innerHTML = devices.map(d => {
+        const env = d.environment;
+        const sp = d.speed;
+        const th = d.thermalEnergy || {};
+        const cool = th.coolDecodeTokPerSec != null ? fmt1(th.coolDecodeTokPerSec) : fmt1(sp.avgDecodeTokPerSec);
+        const sust = th.sustainedDecodeTokPerSec != null ? fmt1(th.sustainedDecodeTokPerSec) : fmt1(sp.avgDecodeTokPerSec);
+        const ret = th.thermalRetentionPercent != null ? `${fmt1(th.thermalRetentionPercent)}%` : "—";
+        const thermalReadout = th.batteryTempPeakC != null
+          ? `${fmt1(th.batteryTempPeakC)}°C peak${th.batteryTempDeltaC != null ? ` (+${fmt1(th.batteryTempDeltaC)}°C)` : ""}`
+          : (th.thermalStatePeak ? `${esc(th.thermalStatePeak)} peak` : "—");
+        const energyReadout = th.avgPowerWatts != null
+          ? `${fmt1(th.avgPowerWatts)} W${th.mwhPerThousandTokens != null ? ` · ${fmt1(th.mwhPerThousandTokens)} mWh/1K` : ""}`
+          : (th.batteryDeltaPercent != null ? `Battery Δ ${th.batteryDeltaPercent}%` : "—");
+        return `
+          <article class="card">
+            <div class="device-head">
+              <div class="device-title">
+                <span class="device-dot" style="background:${d.color}"></span>
+                ${esc(d.label)}
+              </div>
+              ${powerBadge(th)}
+            </div>
+            <div class="device-meta">
+              ${esc(env.modelDisplayName)} (${esc(env.quantization)}) · ${esc(env.osVersionLabel)} · ${env.ramTierGb} GB RAM
+            </div>
+            <div class="big-score-row">
+              <div class="big-score">${fmt1(d.overallScorePercent)}%</div>
+              <div class="device-meta">${d.passedCases} / ${d.totalCases} passed · ${env.contextTokens} ctx</div>
+            </div>
+            <div class="kpi-grid">
+              <div>
+                <div class="kpi-label">Cool → Sustained</div>
+                <div class="kpi-val">${cool} → ${sust} t/s</div>
+              </div>
+              <div>
+                <div class="kpi-label">Thermal Retention</div>
+                <div class="kpi-val">${ret}</div>
+              </div>
+              <div>
+                <div class="kpi-label">Peak Temp / State</div>
+                <div class="kpi-val">${thermalReadout}</div>
+              </div>
+              <div>
+                <div class="kpi-label">Power / Battery</div>
+                <div class="kpi-val">${energyReadout}</div>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      // 2. Interactive SVG Chart #1 — Thermal Throttling Curve (Decode tok/s across Cases 1..28)
+      function renderThrottleChart() {
+        const legendEl = document.getElementById("throttleLegend");
+        legendEl.innerHTML = devices.map(d => {
+          const th = d.thermalEnergy || {};
+          const badge = th.thermalRetentionPercent != null
+            ? ` <span class="badge ${th.thermalRetentionPercent >= 80 ? "badge-pass" : "badge-warn"}">${fmt1(th.thermalRetentionPercent)}% retained</span>`
+            : "";
+          return `<span class="legend-item"><span class="device-dot" style="background:${d.color};margin:0"></span><strong>${esc(d.label)}</strong>${badge}</span>`;
+        }).join("");
+
+        const W = 960, H = 290, padL = 52, padR = 24, padT = 18, padB = 38;
+        const plotW = W - padL - padR, plotH = H - padT - padB;
+        let maxY = 10, maxX = 28;
+        devices.forEach(d => {
+          const samples = (d.thermalEnergy && d.thermalEnergy.samples) || [];
+          if (samples.length > maxX) maxX = samples.length;
+          samples.forEach(s => { if (Number(s.decodeTokPerSec || 0) > maxY) maxY = Number(s.decodeTokPerSec); });
+        });
+        maxY = Math.ceil(maxY / 5) * 5;
+
+        const xAt = idx => padL + ((idx - 1) / Math.max(1, maxX - 1)) * plotW;
+        const yAt = val => padT + plotH - (Math.max(0, val) / maxY) * plotH;
+
+        let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Decode speed across 28 cases">`;
+        for (let i = 0; i <= 4; i++) {
+          const val = (maxY / 4) * i;
+          const y = yAt(val);
+          svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--grid)" stroke-width="1" />`;
+          svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--ink-3)" font-size="11">${val.toFixed(0)}</text>`;
+        }
+        [1, 7, 14, 21, maxX].forEach(c => {
+          const x = xAt(c);
+          svg += `<text x="${x}" y="${H - 12}" text-anchor="middle" fill="var(--ink-3)" font-size="11">Case ${c}</text>`;
+        });
+        svg += `<text x="14" y="${padT + plotH / 2}" transform="rotate(-90 14 ${padT + plotH / 2})" text-anchor="middle" fill="var(--ink-3)" font-size="11">Decode (tok/s)</text>`;
+
+        devices.forEach((d, di) => {
+          const samples = ((d.thermalEnergy && d.thermalEnergy.samples) || []).filter(s => Number(s.decodeTokPerSec || 0) > 0);
+          if (samples.length === 0) return;
+          const pts = samples.map(s => `${xAt(s.caseIndex).toFixed(1)},${yAt(s.decodeTokPerSec).toFixed(1)}`).join(" ");
+          svg += `<polyline fill="none" stroke="${d.color}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" points="${pts}" />`;
+          samples.forEach(s => {
+            const cx = xAt(s.caseIndex).toFixed(1);
+            const cy = yAt(s.decodeTokPerSec).toFixed(1);
+            svg += `<circle class="pt-throttle" data-dev="${di}" data-case="${s.caseIndex}" cx="${cx}" cy="${cy}" r="4" fill="${d.color}" stroke="var(--surface)" stroke-width="1.5" style="cursor:pointer" />`;
+          });
+        });
+        svg += `</svg>`;
+
+        const box = document.getElementById("throttleChartBox");
+        const tip = document.getElementById("throttleTooltip");
+        box.innerHTML = svg;
+        box.appendChild(tip);
+
+        box.querySelectorAll(".pt-throttle").forEach(el => {
+          el.addEventListener("mouseenter", ev => {
+            const dev = devices[Number(el.getAttribute("data-dev"))];
+            const cIdx = Number(el.getAttribute("data-case"));
+            const s = (dev.thermalEnergy.samples || []).find(x => x.caseIndex === cIdx);
+            if (!s) return;
+            const extra = [
+              s.batteryTempC != null ? `Temp: ${fmt1(s.batteryTempC)}°C` : null,
+              s.powerWatts != null ? `Power: ${fmt1(s.powerWatts)} W` : null,
+              s.thermalState ? `Thermal: ${esc(s.thermalState)}` : null,
+              s.batteryPercent != null ? `Battery: ${s.batteryPercent}%` : null,
+            ].filter(Boolean).join("<br/>");
+            tip.innerHTML = `<strong>${esc(dev.label)}</strong><br/>Case #${s.caseIndex} (<code>${esc(s.caseId)}</code>)<br/>Decode: <strong>${fmt1(s.decodeTokPerSec)} tok/s</strong> · TTFT ${fmt1(s.ttftMs)} ms${extra ? "<br/>" + extra : ""}`;
+            const rect = box.getBoundingClientRect();
+            const px = Math.min(rect.width - 190, Math.max(8, ev.clientX - rect.left + 12));
+            const py = Math.max(8, ev.clientY - rect.top - 52);
+            tip.style.left = px + "px";
+            tip.style.top = py + "px";
+            tip.style.display = "block";
+          });
+          el.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+        });
+      }
+      renderThrottleChart();
+
+      // 3. Interactive SVG Chart #2 — Battery Temp (°C) / Power (W) + Thermal State Ribbons + Energy Strip
+      function renderThermalChart(metric) {
+        const box = document.getElementById("thermalSensorChartBox");
+        const tip = document.getElementById("thermalTooltip");
+        const hasAny = devices.some(d => ((d.thermalEnergy && d.thermalEnergy.samples) || []).some(s => s[metric] != null));
+        if (!hasAny) {
+          const label = metric === "batteryTempC" ? "battery temperature (°C)" : "discharge power (W)";
+          box.innerHTML = `<div style="padding:14px;border-radius:12px;background:var(--surface-2);color:var(--ink-3);font-size:0.86rem;">No hardware ${label} samples recorded in these baselines yet (populates automatically on Android schema v1.2 baselines; iOS thermal pressure ribbons appear below).</div>`;
+          box.appendChild(tip);
+          return;
+        }
+
+        const W = 960, H = 220, padL = 52, padR = 24, padT = 16, padB = 34;
+        const plotW = W - padL - padR, plotH = H - padT - padB;
+        let minY = Infinity, maxY = -Infinity, maxX = 28;
+        devices.forEach(d => {
+          const samples = (d.thermalEnergy && d.thermalEnergy.samples) || [];
+          if (samples.length > maxX) maxX = samples.length;
+          samples.forEach(s => {
+            if (s[metric] != null) {
+              const v = Number(s[metric]);
+              if (v < minY) minY = v;
+              if (v > maxY) maxY = v;
+            }
+          });
+        });
+        minY = metric === "batteryTempC" ? Math.floor(Math.max(0, minY - 2)) : 0;
+        maxY = Math.ceil(maxY + (metric === "batteryTempC" ? 2 : 1));
+        const spanY = Math.max(1, maxY - minY);
+        const unit = metric === "batteryTempC" ? "°C" : "W";
+
+        const xAt = idx => padL + ((idx - 1) / Math.max(1, maxX - 1)) * plotW;
+        const yAt = val => padT + plotH - ((val - minY) / spanY) * plotH;
+
+        let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Thermal and power timeline">`;
+        for (let i = 0; i <= 4; i++) {
+          const val = minY + (spanY / 4) * i;
+          const y = yAt(val);
+          svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--grid)" stroke-width="1" />`;
+          svg += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--ink-3)" font-size="11">${val.toFixed(1)}${unit}</text>`;
+        }
+        [1, 7, 14, 21, maxX].forEach(c => {
+          svg += `<text x="${xAt(c)}" y="${H - 10}" text-anchor="middle" fill="var(--ink-3)" font-size="11">Case ${c}</text>`;
+        });
+
+        devices.forEach((d, di) => {
+          const samples = ((d.thermalEnergy && d.thermalEnergy.samples) || []).filter(s => s[metric] != null);
+          if (samples.length === 0) return;
+          const pts = samples.map(s => `${xAt(s.caseIndex).toFixed(1)},${yAt(Number(s[metric])).toFixed(1)}`).join(" ");
+          svg += `<polyline fill="none" stroke="${d.color}" stroke-width="2.5" points="${pts}" />`;
+          samples.forEach(s => {
+            svg += `<circle class="pt-therm" data-dev="${di}" data-case="${s.caseIndex}" cx="${xAt(s.caseIndex).toFixed(1)}" cy="${yAt(Number(s[metric])).toFixed(1)}" r="3.8" fill="${d.color}" stroke="var(--surface)" stroke-width="1.4" style="cursor:pointer" />`;
+          });
+        });
+        svg += `</svg>`;
+        box.innerHTML = svg;
+        box.appendChild(tip);
+
+        box.querySelectorAll(".pt-therm").forEach(el => {
+          el.addEventListener("mouseenter", ev => {
+            const dev = devices[Number(el.getAttribute("data-dev"))];
+            const cIdx = Number(el.getAttribute("data-case"));
+            const s = (dev.thermalEnergy.samples || []).find(x => x.caseIndex === cIdx);
+            if (!s) return;
+            tip.innerHTML = `<strong>${esc(dev.label)}</strong><br/>Case #${s.caseIndex} (${fmt1(s.elapsedSec)}s)<br/>${metric === "batteryTempC" ? "Battery Temp" : "Power"}: <strong>${fmt1(s[metric])} ${unit}</strong>`;
+            const rect = box.getBoundingClientRect();
+            tip.style.left = Math.min(rect.width - 180, Math.max(8, ev.clientX - rect.left + 12)) + "px";
+            tip.style.top = Math.max(8, ev.clientY - rect.top - 48) + "px";
+            tip.style.display = "block";
+          });
+          el.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+        });
+      }
+
+      renderThermalChart("batteryTempC");
+      document.querySelectorAll("#thermalMetricButtons button").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#thermalMetricButtons button").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          renderThermalChart(btn.getAttribute("data-metric"));
+        });
+      });
+
+      // Thermal state color ribbons (Nominal -> Fair -> Serious -> Critical)
+      const ribbonsEl = document.getElementById("thermalRibbons");
+      ribbonsEl.innerHTML = `<div class="section-note" style="margin-bottom:6px;">Per-case OS Thermal State Ribbon (Cases 1 → 28 · Green = Nominal, Amber = Fair/Light, Orange = Moderate/Serious, Red = Severe/Critical)</div>` +
+        devices.map(d => {
+          const th = d.thermalEnergy || {};
+          const samples = th.samples || [];
+          const cells = samples.map(s => {
+            const col = thermalColor(s.thermalState);
+            const label = s.thermalState || "Not sampled (v1.0)";
+            return `<div class="ribbon-cell" style="background:${col}" title="Case #${s.caseIndex}: ${esc(label)}"></div>`;
+          }).join("");
+          return `
+            <div class="ribbon-row">
+              <div class="bar-device">${esc(d.label)}</div>
+              <div class="ribbon-track">${cells}</div>
+              <div class="bar-val" style="font-size:0.76rem">${esc(th.thermalStatePeak || "—")}</div>
+            </div>
+          `;
+        }).join("");
+
+      // Energy efficiency strip
+      const energyEl = document.getElementById("energyStrip");
+      energyEl.innerHTML = devices.map(d => {
+        const th = d.thermalEnergy || {};
+        return `
+          <div class="energy-tile">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+              <strong><span class="device-dot" style="background:${d.color}"></span>${esc(d.label)}</strong>
+              ${powerBadge(th)}
+            </div>
+            <div>Battery: <strong>${th.batteryStartPercent != null ? `${th.batteryStartPercent}% → ${th.batteryEndPercent}% (Δ ${th.batteryDeltaPercent}%)` : "—"}</strong></div>
+            <div>Power: <strong>${th.avgPowerWatts != null ? `${fmt1(th.avgPowerWatts)} W avg / ${fmt1(th.peakPowerWatts)} W peak` : "OS-restricted / USB"}</strong></div>
+            <div>Efficiency: <strong>${th.tokensPerWh != null ? `${fmt1(th.tokensPerWh)} tok/Wh · ${fmt1(th.mwhPerThousandTokens)} mWh/1K` : "—"}</strong></div>
+          </div>
+        `;
+      }).join("");
+
+      // 4. Category Grouped Bars + 28-Case Matrix
+      const catEl = document.getElementById("categoryBars");
+      catEl.innerHTML = data.categories.map(cat => {
+        const rows = devices.map(d => {
+          const c = d.categories[cat.id] || { passed: 0, total: 0, scorePercent: 0 };
+          const pct = Math.max(0, Math.min(100, Number(c.scorePercent || 0)));
+          return `
+            <div class="bar-row">
+              <div class="bar-device" title="${esc(d.label)}">${esc(d.label)}</div>
+              <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${d.color}"></div></div>
+              <div class="bar-val">${fmt1(pct)}% (${c.passed}/${c.total})</div>
+            </div>
+          `;
+        }).join("");
+        return `<div class="bar-group"><div class="bar-group-title">${esc(cat.name)}</div>${rows}</div>`;
+      }).join("");
+
+      const caseTable = document.getElementById("caseMatrixTable");
+      const caseHead = `<thead><tr><th>Case</th><th>Category</th>${devices.map(d => `<th>${esc(d.label)}</th>`).join("")}</tr></thead>`;
+      const caseBody = `<tbody>${data.orderedCases.map(oc => {
+        const cells = devices.map(d => {
+          const res = d.cases[oc.caseId];
+          if (!res) return `<td><span class="badge badge-muted">—</span></td>`;
+          const cls = res.passed ? "badge-pass" : "badge-fail";
+          const lbl = res.passed ? "PASS" : "FAIL";
+          const tip = res.passed
+            ? `${fmt1(res.decodeTokPerSec)} tok/s · TTFT ${fmt1(res.ttftMs)} ms`
+            : (res.failureReasons || []).join("; ");
+          return `<td title="${esc(tip)}"><span class="badge ${cls}">${lbl}</span> <span style="color:var(--ink-3);font-size:0.78rem">${fmt1(res.decodeTokPerSec)} t/s</span></td>`;
+        }).join("");
+        return `<tr><td><code>${esc(oc.caseId)}</code><div style="color:var(--ink-3);font-size:0.78rem">${esc(oc.title)}</div></td><td>${esc(oc.category)}</td>${cells}</tr>`;
+      }).join("")}</tbody>`;
+      caseTable.innerHTML = caseHead + caseBody;
+
+      // 5. All Chat Models Speed Comparison
+      function collectModels() {
+        const map = new Map();
+        devices.forEach(d => {
+          const list = (d.companionBenchmarks && d.companionBenchmarks.modelSpeeds) || [];
+          if (list.length > 0) {
+            list.forEach(m => {
+              const key = m.displayName || m.modelDisplayName || m.modelId;
+              if (!map.has(key)) map.set(key, {});
+              map.get(key)[d.id] = m;
+            });
+          } else {
+            const key = `${d.environment.modelDisplayName || "Qwen 3.5 4B"} (Eval Avg)`;
+            if (!map.has(key)) map.set(key, {});
+            map.get(key)[d.id] = {
+              decodeTokPerSec: d.speed.avgDecodeTokPerSec,
+              prefillTokPerSec: d.speed.avgPrefillTokPerSec,
+              ttftMs: d.speed.avgTtftMs,
+              modelLoadMs: d.speed.modelLoadMs,
+            };
+          }
+        });
+        return map;
+      }
+      const modelMap = collectModels();
+      function renderModelSpeeds(metric) {
+        const container = document.getElementById("modelSpeedsContainer");
+        let maxVal = 1;
+        modelMap.forEach(perDev => {
+          Object.values(perDev).forEach(m => {
+            const v = Number(m[metric] || 0);
+            if (v > maxVal) maxVal = v;
+          });
+        });
+        const unit = metric === "ttftMs" ? "ms" : "tok/s";
+        const htmlBlocks = [];
+        modelMap.forEach((perDev, modelName) => {
+          const rows = devices.map(d => {
+            const m = perDev[d.id];
+            if (!m) {
+              return `<div class="bar-row"><div class="bar-device">${esc(d.label)}</div><div class="bar-track"></div><div class="bar-val" style="color:var(--ink-3)">—</div></div>`;
+            }
+            const val = Number(m[metric] || 0);
+            const pct = Math.max(2, Math.min(100, (val / maxVal) * 100));
+            return `
+              <div class="bar-row">
+                <div class="bar-device">${esc(d.label)}</div>
+                <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${d.color}"></div></div>
+                <div class="bar-val">${fmt1(val)} ${unit}</div>
+              </div>
+            `;
+          }).join("");
+          htmlBlocks.push(`<div class="bar-group"><div class="bar-group-title">${esc(modelName)}</div>${rows}</div>`);
+        });
+        container.innerHTML = htmlBlocks.join("") || `<p style="color:var(--ink-3);margin:0;">No model speed data found.</p>`;
+      }
+      renderModelSpeeds("decodeTokPerSec");
+      document.querySelectorAll("#speedMetricButtons button").forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("#speedMetricButtons button").forEach(b => b.classList.remove("active"));
+          btn.classList.add("active");
+          renderModelSpeeds(btn.getAttribute("data-metric"));
+        });
+      });
+
+      // 6. Audio Table
+      const audioTable = document.getElementById("audioTable");
+      const audioRows = [];
+      devices.forEach(d => {
+        const tts = (d.companionBenchmarks && d.companionBenchmarks.ttsSpeeds) || [];
+        const stt = (d.companionBenchmarks && d.companionBenchmarks.sttSpeeds) || [];
+        tts.forEach(item => {
+          audioRows.push(`<tr><td><span class="device-dot" style="background:${d.color}"></span>${esc(d.label)}</td><td><span class="badge badge-pass">TTS</span></td><td>${esc(item.displayName || item.label || "Supertonic 3")}</td><td>${fmt1(item.latencyMs)} ms</td><td>${item.realtimeFactor ? fmt1(item.realtimeFactor) + "× real-time" : "—"}</td><td>${esc(item.notes || "")}</td></tr>`);
+        });
+        stt.forEach(item => {
+          audioRows.push(`<tr><td><span class="device-dot" style="background:${d.color}"></span>${esc(d.label)}</td><td><span class="badge badge-pass">STT</span></td><td>${esc(item.displayName || item.label || "Parakeet 250M")}</td><td>${fmt1(item.latencyMs)} ms</td><td>${item.realtimeFactor ? fmt1(item.realtimeFactor) + "× real-time" : "—"}</td><td>${esc(item.notes || "")}</td></tr>`);
+        });
+      });
+      audioTable.innerHTML = `<thead><tr><th>Device</th><th>Role</th><th>Model / Preset</th><th>Latency</th><th>Throughput</th><th>Notes</th></tr></thead><tbody>${audioRows.length > 0 ? audioRows.join("") : `<tr><td colspan="6" style="color:var(--ink-3)">Companion audio benchmarks populate automatically on schemaVersion 1.1/1.2 baselines.</td></tr>`}</tbody>`;
+
+      // 7. Memory / KV / SSD / Budgets Table
+      const memTable = document.getElementById("memoryTable");
+      memTable.innerHTML = `<thead><tr><th>Device</th><th>RAM Tier</th><th>Backend</th><th>Active KV Format</th><th>Extended SSD</th><th>Max Verified Ctx</th><th>Auto Reasoning / Reply</th></tr></thead><tbody>${
+        devices.map(d => {
+          const env = d.environment;
+          const kv = env.kvCacheFormat || "Auto";
+          const ssd = env.diskAssistedContextVerified === true
+            ? `<span class="badge badge-pass">Verified</span>`
+            : env.diskAssistedContextVerified === false
+              ? `<span class="badge badge-muted">RAM-only</span>`
+              : `<span class="badge badge-muted">Pending v1.2</span>`;
+          const maxCtx = env.maxVerifiedContextTokens
+            ? `${env.maxVerifiedContextTokens.toLocaleString()} tok`
+            : `${(env.contextTokens || 0).toLocaleString()} tok`;
+          const budgets = (env.calibratedReasoningBudget && env.calibratedMaxTokens)
+            ? `${env.calibratedReasoningBudget} / ${env.calibratedMaxTokens} tok`
+            : "Pending v1.2";
+          return `<tr><td><span class="device-dot" style="background:${d.color}"></span>${esc(d.label)}</td><td>${env.ramTierGb} GB</td><td>${esc(env.backendDevice)}</td><td><code>${esc(kv)}</code></td><td>${ssd}</td><td>${maxCtx}</td><td>${budgets}</td></tr>`;
+        }).join("")
+      }</tbody>`;
+
+      // 8. Raw JSON links + CSV Export
+      const rawEl = document.getElementById("rawLinks");
+      rawEl.innerHTML = devices.map(d => {
+        let out = `<a class="dl-link" href="../results/${esc(d.fileName)}">${esc(d.fileName)}</a>`;
+        if (d.markdownFileName) {
+          out += `<a class="dl-link" href="../results/${esc(d.markdownFileName)}">${esc(d.markdownFileName)}</a>`;
+        }
+        return out;
+      }).join("");
+
+      document.getElementById("exportCsvBtn").addEventListener("click", () => {
+        const cols = [
+          "Device", "Platform", "OS", "RAM_GB", "Backend", "Model", "Context",
+          "Overall_Score_Pct", "Passed", "Total", "Avg_Decode_TPS", "Cool_Decode_TPS",
+          "Sustained_Decode_TPS", "Thermal_Retention_Pct", "Avg_Prefill_TPS", "Avg_TTFT_Ms",
+          "Model_Load_Ms", "Peak_Temp_C", "Thermal_State_Peak", "Avg_Power_W",
+          "Tokens_Per_Wh", "mWh_Per_1K_Tok", "Battery_Delta_Pct", "Is_Charging"
+        ];
+        const rows = [cols.join(",")];
+        devices.forEach(d => {
+          const e = d.environment, s = d.speed, t = d.thermalEnergy || {};
+          const vals = [
+            d.label, e.platform, e.osVersionLabel, e.ramTierGb, e.backendDevice,
+            e.modelDisplayName, e.contextTokens, d.overallScorePercent, d.passedCases,
+            d.totalCases, s.avgDecodeTokPerSec, t.coolDecodeTokPerSec ?? "",
+            t.sustainedDecodeTokPerSec ?? "", t.thermalRetentionPercent ?? "",
+            s.avgPrefillTokPerSec, s.avgTtftMs, s.modelLoadMs,
+            t.batteryTempPeakC ?? "", t.thermalStatePeak ?? "", t.avgPowerWatts ?? "",
+            t.tokensPerWh ?? "", t.mwhPerThousandTokens ?? "", t.batteryDeltaPercent ?? "",
+            t.isCharging ?? ""
+          ].map(v => `"${String(v).replace(/"/g, '""')}"`);
+          rows.push(vals.join(","));
+        });
+        const blob = new Blob([rows.join("\n") + "\n"], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "salk-benchmarks-comparison.csv";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -463,7 +463,50 @@ public final class AppViewModel {
             )
         }
         deviceBenchmark = result
+        applyDeviceRecommendations(result)
+    }
+
+    /// Applies Phone Check calibrated budgets (`reasoningBudget` & `maxResponseTokens`) unless
+    /// the user explicitly customized them in *Settings → Advanced* (or `forceResetBudgets == true`).
+    public func applyDeviceRecommendations(
+        _ result: DeviceBenchmarkResult,
+        preferLongerChats: Bool = false,
+        forceResetBudgets: Bool = false
+    ) {
         preferences.hasRunDeviceCheck = true
+        if preferLongerChats {
+            preferences.diskAssistedContext = true
+            preferences.contextWindowAuto = true
+        }
+        if forceResetBudgets || !preferences.hasUserCustomizedBudgets {
+            preferences.reasoningBudget = result.recommendedReasoningBudget
+            preferences.maxResponseTokens = result.recommendedMaxResponseTokens
+            if forceResetBudgets {
+                preferences.hasUserCustomizedBudgets = false
+            }
+        }
+    }
+
+    public func setCustomReasoningBudget(_ tokens: Int) {
+        let clamped = min(4096, max(256, tokens))
+        preferences.reasoningBudget = clamped
+        preferences.hasUserCustomizedBudgets = true
+    }
+
+    public func setCustomMaxResponseTokens(_ tokens: Int) {
+        let clamped = min(4096, max(256, tokens))
+        preferences.maxResponseTokens = clamped
+        preferences.hasUserCustomizedBudgets = true
+    }
+
+    public func resetBudgetsToPhoneCheckDefaults() {
+        let baseline = deviceBenchmark ?? DeviceRecommender.evaluate(
+            physicalMemoryBytes: diagnostics.memoryProfile.physicalMemoryBytes,
+            freeDiskSpaceBytes: diagnostics.memoryProfile.freeDiskSpaceBytes,
+            cpuCores: ProcessInfo.processInfo.processorCount,
+            acceleratorClass: .fastGpu
+        )
+        applyDeviceRecommendations(baseline, forceResetBudgets: true)
     }
 
     public func dismissStartupPreloadOverlay() {

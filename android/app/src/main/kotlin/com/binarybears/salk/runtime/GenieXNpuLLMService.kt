@@ -343,6 +343,7 @@ class GenieXNpuLLMService(
 
         val workingMessages = buildChatMessages(request.messages, request.systemPrompt).toMutableList()
         var activeCaptureThinking = request.captureThinking
+        var activeReasoningBudget = request.reasoningBudget
         var receivedWebSearchResults = false
 
         val overallStartNano = System.nanoTime()
@@ -366,7 +367,17 @@ class GenieXNpuLLMService(
                 }
 
                 val baseMaxTokens = if (request.maxTokens > 0) request.maxTokens else 2048
-                val maxTokens = if (activeCaptureThinking) maxOf(baseMaxTokens, 2048) else baseMaxTokens
+                val effectiveReasoningBudget = resolveEffectiveReasoningBudget(
+                    captureThinking = activeCaptureThinking,
+                    requestedBudget = activeReasoningBudget,
+                )
+                val activeCtx = mutex.withLock { currentContextSize }
+                val maxTokens = computeSinglePassMaxTokens(
+                    baseMaxTokens = baseMaxTokens,
+                    captureThinking = activeCaptureThinking,
+                    effectiveReasoningBudget = effectiveReasoningBudget,
+                    activeContextSize = activeCtx,
+                )
                 val genConfig = GenerationConfig(
                     maxTokens = maxTokens,
                     samplerConfig = SamplerConfig(
@@ -383,6 +394,8 @@ class GenieXNpuLLMService(
                 val turnThinking = StringBuilder()
                 val turnContent = StringBuilder()
                 var turnToolHintShown = false
+                var thinkingTokenCount = 0
+                var thinkingBudgetExceeded = false
 
                 activeWrapper.generateStreamFlow(
                     prompt = templated.formattedText,
@@ -390,8 +403,10 @@ class GenieXNpuLLMService(
                 ).collect { event ->
                     when (event) {
                         is LlmStreamResult.Token -> {
-                            if (event.text.isNotEmpty()) {
+                            if (event.text.isNotEmpty() && !thinkingBudgetExceeded) {
+                                val wasThinking = parser.isInThinkingMode()
                                 val parsed = parser.push(event.text)
+                                val stillThinking = parser.isInThinkingMode()
                                 if (parsed.thinking.isNotEmpty()) {
                                     if (firstTokenNano == null) firstTokenNano = System.nanoTime()
                                     turnThinking.append(parsed.thinking)
@@ -408,6 +423,18 @@ class GenieXNpuLLMService(
                                     turnToolHintShown = true
                                     send(LLMStreamEvent.ToolStatus("Preparing tool call…"))
                                 }
+                                if (effectiveReasoningBudget != null && (wasThinking || stillThinking) && stillThinking) {
+                                    thinkingTokenCount += 1
+                                    if (thinkingTokenCount >= effectiveReasoningBudget) {
+                                        thinkingBudgetExceeded = true
+                                        Log.i(
+                                            LLM_TAG,
+                                            "Hexagon NPU reached reasoningBudget=$effectiveReasoningBudget; " +
+                                                "closing thinking for answer continuation pass",
+                                        )
+                                        runCatching { activeWrapper.stopStream() }
+                                    }
+                                }
                             }
                         }
                         is LlmStreamResult.Completed -> {
@@ -417,7 +444,7 @@ class GenieXNpuLLMService(
                                 send(LLMStreamEvent.ToolStatus(null))
                                 send(LLMStreamEvent.ThinkingDelta(remaining.thinking))
                             }
-                            if (remaining.content.isNotEmpty()) {
+                            if (remaining.content.isNotEmpty() && !thinkingBudgetExceeded) {
                                 turnContent.append(remaining.content)
                                 send(LLMStreamEvent.ToolStatus(null))
                                 send(LLMStreamEvent.TextDelta(remaining.content))
@@ -428,15 +455,87 @@ class GenieXNpuLLMService(
                             lastCachedTokens = maxOf(0L, event.profile.totalPromptTokens - event.profile.promptTokens).toInt()
                         }
                         is LlmStreamResult.Error -> {
-                            throw SalkRuntimeError.InferenceFailed(
-                                event.throwable.message ?: "Hexagon NPU generation error",
-                            )
+                            if (!thinkingBudgetExceeded) {
+                                throw SalkRuntimeError.InferenceFailed(
+                                    event.throwable.message ?: "Hexagon NPU generation error",
+                                )
+                            }
                         }
                     }
                 }
 
+                val collectedToolBlocks = parser.completedToolCallBlocks().toMutableList()
+
+                // If thinking hit the configured reasoning budget (or exhausted tokens inside <think>
+                // without emitting a visible answer), gracefully close </think> and run an answer-only
+                // continuation pass reusing the exact KV prefix so Hexagon NPU never returns a blank reply.
+                val needsAnswerContinuation = thinkingBudgetExceeded || (
+                    activeCaptureThinking &&
+                        parser.isInThinkingMode() &&
+                        turnContent.isEmpty() &&
+                        collectedToolBlocks.isEmpty()
+                    )
+                if (needsAnswerContinuation) {
+                    val tail = parser.flush()
+                    if (tail.thinking.isNotEmpty()) {
+                        turnThinking.append(tail.thinking)
+                        send(LLMStreamEvent.ThinkingDelta(tail.thinking))
+                    }
+                    val continuationPrompt = buildThinkingContinuationPrompt(
+                        templatedPrompt = templated.formattedText,
+                        partialThinking = turnThinking.toString(),
+                    )
+                    val continuationConfig = GenerationConfig(
+                        maxTokens = baseMaxTokens,
+                        samplerConfig = SamplerConfig(
+                            temperature = request.temperature.toFloat(),
+                            topP = request.topP.toFloat(),
+                            chatTemplateGrammar = templated.chatTemplateGrammar,
+                        ),
+                    )
+                    val continuationParser = ThinkingAndToolStreamParser(initialThinking = false)
+                    activeWrapper.generateStreamFlow(
+                        prompt = continuationPrompt,
+                        config = continuationConfig,
+                    ).collect { event ->
+                        when (event) {
+                            is LlmStreamResult.Token -> {
+                                if (event.text.isNotEmpty()) {
+                                    val parsed = continuationParser.push(event.text)
+                                    if (parsed.content.isNotEmpty()) {
+                                        if (firstTokenNano == null) firstTokenNano = System.nanoTime()
+                                        turnContent.append(parsed.content)
+                                        send(LLMStreamEvent.ToolStatus(null))
+                                        send(LLMStreamEvent.TextDelta(parsed.content))
+                                    }
+                                    if (parsed.enteredToolCall && !turnToolHintShown) {
+                                        turnToolHintShown = true
+                                        send(LLMStreamEvent.ToolStatus("Preparing tool call…"))
+                                    }
+                                }
+                            }
+                            is LlmStreamResult.Completed -> {
+                                val remaining = continuationParser.flush()
+                                if (remaining.content.isNotEmpty()) {
+                                    turnContent.append(remaining.content)
+                                    send(LLMStreamEvent.ToolStatus(null))
+                                    send(LLMStreamEvent.TextDelta(remaining.content))
+                                }
+                                lastProfile = event.profile
+                                totalGeneratedTokens += event.profile.generatedTokens.toInt().coerceAtLeast(0)
+                            }
+                            is LlmStreamResult.Error -> {
+                                throw SalkRuntimeError.InferenceFailed(
+                                    event.throwable.message ?: "Hexagon NPU answer continuation error",
+                                )
+                            }
+                        }
+                    }
+                    collectedToolBlocks.addAll(continuationParser.completedToolCallBlocks())
+                }
+
                 val parsedCalls = if (allowToolsThisTurn) {
-                    parseToolCallBlocks(parser.completedToolCallBlocks())
+                    parseToolCallBlocks(collectedToolBlocks)
                 } else {
                     emptyList()
                 }
@@ -483,7 +582,7 @@ class GenieXNpuLLMService(
 
                 val (nextThinking, nextBudget) = QvacLLMService.resolvePostToolReasoning(
                     initialCaptureThinking = activeCaptureThinking,
-                    initialReasoningBudget = request.reasoningBudget,
+                    initialReasoningBudget = activeReasoningBudget,
                     receivedWebSearchResults = receivedWebSearchResults,
                 )
                 if (!hadWebResultsBefore && receivedWebSearchResults && nextThinking && !activeCaptureThinking) {
@@ -491,6 +590,7 @@ class GenieXNpuLLMService(
                     send(LLMStreamEvent.ToolStatus("Analyzing web results…"))
                 }
                 activeCaptureThinking = nextThinking
+                activeReasoningBudget = nextBudget.toInt().takeIf { it > 0 } ?: activeReasoningBudget
             }
 
             val endNano = System.nanoTime()
@@ -780,7 +880,7 @@ class GenieXNpuLLMService(
         val arguments: JsonObject,
     )
 
-    private data class ParsedChunk(
+    internal data class ParsedChunk(
         val thinking: String,
         val content: String,
         val enteredToolCall: Boolean = false,
@@ -790,13 +890,15 @@ class GenieXNpuLLMService(
      * Incremental parser splitting `<think>...</think>` into thinking deltas, suppressing
      * `<tool_call>...</tool_call>` blocks from visible text, and capturing each tool call block.
      */
-    private class ThinkingAndToolStreamParser(initialThinking: Boolean) {
+    internal class ThinkingAndToolStreamParser(initialThinking: Boolean) {
         private enum class Mode { CONTENT, THINK, TOOL_CALL }
 
         private var mode = if (initialThinking) Mode.THINK else Mode.CONTENT
         private val pending = StringBuilder()
         private val currentToolCall = StringBuilder()
         private val toolCalls = mutableListOf<String>()
+
+        fun isInThinkingMode(): Boolean = mode == Mode.THINK
 
         fun completedToolCallBlocks(): List<String> = toolCalls.toList()
 
@@ -917,11 +1019,51 @@ class GenieXNpuLLMService(
         private const val LLM_TAG = "SalkLLM"
         private const val BACKEND_LABEL = "Hexagon NPU (HTP)"
         private const val MAX_TOOL_TURNS = 4
+        internal const val MIN_REASONING_BUDGET = 128
+        internal const val DEFAULT_REASONING_BUDGET = 1024
 
         private const val THINK_OPEN = "<think>"
         private const val THINK_CLOSE = "</think>"
         private const val TOOL_CALL_OPEN = "<tool_call>"
         private const val TOOL_CALL_CLOSE = "</tool_call>"
+
+        internal fun resolveEffectiveReasoningBudget(
+            captureThinking: Boolean,
+            requestedBudget: Int?,
+        ): Int? {
+            if (!captureThinking) return null
+            return (requestedBudget ?: DEFAULT_REASONING_BUDGET).coerceAtLeast(MIN_REASONING_BUDGET)
+        }
+
+        internal fun computeSinglePassMaxTokens(
+            baseMaxTokens: Int,
+            captureThinking: Boolean,
+            effectiveReasoningBudget: Int?,
+            activeContextSize: Int,
+        ): Int {
+            val safeBase = baseMaxTokens.coerceAtLeast(1)
+            if (!captureThinking) return safeBase
+            val budget = (effectiveReasoningBudget ?: DEFAULT_REASONING_BUDGET).coerceAtLeast(MIN_REASONING_BUDGET)
+            val desired = safeBase + budget
+            val ctxCeiling = (activeContextSize - 256).coerceAtLeast(safeBase)
+            return minOf(desired, ctxCeiling)
+        }
+
+        /**
+         * Closes an interrupted `<think>` trace cleanly right onto the templated prompt prefix
+         * so Hexagon HTP0 reuses its exact KV cache and immediately emits the visible final answer.
+         */
+        internal fun buildThinkingContinuationPrompt(
+            templatedPrompt: String,
+            partialThinking: String,
+        ): String {
+            val cleanPartial = partialThinking.trimEnd()
+            return if (templatedPrompt.trimEnd().endsWith(THINK_OPEN, ignoreCase = true)) {
+                "$templatedPrompt$cleanPartial\n$THINK_CLOSE\n"
+            } else {
+                "$templatedPrompt$THINK_OPEN\n$cleanPartial\n$THINK_CLOSE\n"
+            }
+        }
 
         private val xmlFunctionRegex = Regex("""<function=([^>\s]+)>([\s\S]*?)(?:</function>|\z)""")
         private val xmlParameterRegex = Regex("""<parameter=([^>\s]+)>([\s\S]*?)</parameter>""")

@@ -52,6 +52,7 @@ object SalkEvalRunner {
         environmentProvider: suspend (modelLoadMs: Long) -> EvalEnvironmentMetadata,
         cases: List<EvalCase> = SalkEvalSuite.defaultCases,
         onProgress: (EvalProgress) -> Unit = {},
+        onCaseCompleted: (caseIndex: Int, result: EvalCaseResult, elapsedSec: Double) -> Unit = { _, _, _ -> },
     ): EvalRunReport {
         val suiteStartMark = TimeSource.Monotonic.markNow()
 
@@ -86,6 +87,9 @@ object SalkEvalRunner {
                 )
                 results.add(caseResult)
                 if (caseResult.passed) passedCount += 1
+
+                val elapsedSec = roundOneDecimal(suiteStartMark.elapsedNow().inWholeMilliseconds / 1000.0)
+                onCaseCompleted(index + 1, caseResult, elapsedSec)
 
                 onProgress(
                     EvalProgress(

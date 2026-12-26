@@ -254,4 +254,200 @@ class SalkEvalSuiteTest {
         assertTrue(md.contains("**FAIL**"))
         assertTrue(md.contains("20.0 tok/s"))
     }
+
+    @Test
+    fun schemaV11CompanionBenchmarksRoundTripAndDecodeLegacyV10Json() {
+        assertEquals("1.2", SALK_EVAL_SCHEMA_VERSION)
+
+        val v11Report = EvalRunReport(
+            environment = EvalEnvironmentMetadata(
+                platform = "Android",
+                appVersion = "1.0.0",
+                timestampUtcIso = "2026-12-26T00:00:00Z",
+                acceleratorClass = "AI_CHIP",
+                backendDevice = "Hexagon NPU (HTP)",
+                modelId = ModelCatalog.qwen35_4B.id,
+                modelDisplayName = ModelCatalog.qwen35_4B.displayName,
+                quantization = "q4_k_m",
+                contextTokens = 8192,
+                ramTierGb = 12,
+                cpuCores = 8,
+                osVersionLabel = "Android API 36",
+                hardwareMarketingLabel = "Android Flagship (12 GB, NPU)",
+                kvCacheFormat = "NPU Q4_K_M (GenieX)",
+                diskAssistedContextVerified = true,
+                maxVerifiedContextTokens = 16384,
+                calibratedReasoningBudget = 1536,
+                calibratedMaxTokens = 2560,
+            ),
+            overallScorePercent = 89.3,
+            passedCases = 25,
+            totalCases = 28,
+            categories = listOf(EvalCategorySummary(EvalCategory.TOOL_PRECISION, 6, 6, 100.0)),
+            speed = EvalSpeedSummary(21.4, 1850.0, 142.0, 2200L, 64_000L),
+            cases = emptyList(),
+            companionBenchmarks = EvalCompanionBenchmarks(
+                modelSpeeds = listOf(
+                    EvalModelSpeedEntry(
+                        modelId = ModelCatalog.qwen35_0_8B.id,
+                        displayName = "Qwen 3.5 0.8B",
+                        backendDevice = "Hexagon NPU (HTP)",
+                        decodeTokPerSec = 58.2,
+                        prefillTokPerSec = 3100.0,
+                        ttftMs = 85.0,
+                        modelLoadMs = 640L,
+                    ),
+                ),
+                ttsSpeeds = listOf(
+                    EvalAudioSpeedEntry(
+                        modelId = ModelCatalog.supertonic3Q8.id,
+                        displayName = "Supertonic 3 (Q8_0)",
+                        realtimeFactor = 7.2,
+                        latencyMs = 420.0,
+                        sampleRateHz = 24000,
+                    ),
+                ),
+                sttSpeeds = listOf(
+                    EvalAudioSpeedEntry(
+                        modelId = ModelCatalog.transcribePsyEU.id,
+                        displayName = "TranscribePsy 250M EU",
+                        realtimeFactor = 11.5,
+                        latencyMs = 260.0,
+                        sampleRateHz = 16000,
+                    ),
+                ),
+                kvCacheChecks = listOf("Multi-turn prefix cache reuse verified (cachedTokens > 0)"),
+            ),
+        )
+
+        val encoded = SalkEvalExporter.toJson(v11Report)
+        val decoded = SalkEvalExporter.fromJson(encoded)
+        assertEquals(v11Report, decoded)
+
+        val markdown = SalkEvalExporter.toMarkdown(v11Report)
+        assertTrue(markdown.contains("Android Flagship (12 GB, NPU)"))
+        assertTrue(markdown.contains("Companion Model Speeds"))
+        assertTrue(markdown.contains("On-Device Audio Speeds"))
+        assertTrue(markdown.contains("KV Cache & Memory Checks"))
+
+        // Backward compatibility: legacy schema 1.0 JSON without v1.1 optional fields must still parse!
+        val legacyV10Json = """
+            {
+              "schemaVersion": "1.0",
+              "suiteVersion": "1.0.0",
+              "environment": {
+                "platform": "iOS",
+                "appVersion": "1.0.0",
+                "suiteVersion": "1.0.0",
+                "schemaVersion": "1.0",
+                "timestampUtcIso": "2026-12-26T00:00:00Z",
+                "acceleratorClass": "FAST_GPU",
+                "backendDevice": "Apple Metal (GPU)",
+                "modelId": "QWEN3_5_4B_MULTIMODAL_Q4_K_M",
+                "modelDisplayName": "Qwen 3.5 4B",
+                "quantization": "q4_k_m",
+                "contextTokens": 8192,
+                "ramTierGb": 8,
+                "cpuCores": 6,
+                "osVersionLabel": "iOS 18"
+              },
+              "overallScorePercent": 89.3,
+              "passedCases": 25,
+              "totalCases": 28,
+              "categories": [],
+              "speed": {
+                "avgDecodeTokPerSec": 18.5,
+                "avgPrefillTokPerSec": 1200.0,
+                "avgTtftMs": 190.0,
+                "modelLoadMs": 1800,
+                "totalEvalDurationMs": 72000
+              },
+              "cases": []
+            }
+        """.trimIndent()
+        val parsedLegacy = SalkEvalExporter.fromJson(legacyV10Json)
+        assertEquals("1.0", parsedLegacy.schemaVersion)
+        assertEquals(null, parsedLegacy.environment.kvCacheFormat)
+        assertEquals(null, parsedLegacy.companionBenchmarks)
+        assertEquals(null, parsedLegacy.thermalEnergy)
+    }
+
+    @Test
+    fun thermalCalculatorSummarizesDischargingAndroidAndChargingIosRunsAccurately() {
+        // 1. Discharging Android run: 10 samples cooling -> warming, real charge counter & power
+        val samples = (1..10).map { i ->
+            EvalTelemetrySample(
+                caseIndex = i,
+                caseId = "case_$i",
+                elapsedSec = i * 6.0,
+                decodeTokPerSec = if (i <= 5) 20.0 else 18.0,
+                prefillTokPerSec = 1800.0,
+                ttftMs = 140.0,
+                completionTokens = 100,
+                batteryPercent = 80 - (i / 5),
+                batteryTempC = 31.0 + i * 0.5,
+                powerWatts = 4.0 + i * 0.1,
+                thermalState = if (i <= 5) "NONE" else "LIGHT",
+            )
+        }
+        val summary = SalkEvalThermalCalculator.summarize(
+            start = RawThermalSnapshot(
+                batteryPercent = 80,
+                isCharging = false,
+                batteryTempC = 31.0,
+                powerWatts = 3.8,
+                chargeCounterUah = 4_000_000L,
+                voltageMv = 4000,
+                thermalState = "NONE",
+            ),
+            end = RawThermalSnapshot(
+                batteryPercent = 78,
+                isCharging = false,
+                batteryTempC = 36.0,
+                powerWatts = 5.0,
+                chargeCounterUah = 3_975_000L, // 25 mAh * 4.0V = 100.0 mWh
+                voltageMv = 4000,
+                thermalState = "LIGHT",
+            ),
+            samples = samples,
+            totalDurationMs = 60_000L,
+            totalCompletionTokens = 1000,
+        )
+
+        assertEquals(80, summary.batteryStartPercent)
+        assertEquals(78, summary.batteryEndPercent)
+        assertEquals(-2, summary.batteryDeltaPercent)
+        assertEquals(false, summary.isCharging)
+        assertEquals(31.0, summary.batteryTempStartC)
+        assertEquals(36.0, summary.batteryTempPeakC)
+        assertEquals(36.0, summary.batteryTempEndC)
+        assertEquals(5.0, summary.batteryTempDeltaC)
+        assertEquals(100.0, summary.estimatedEnergyMwh)
+        assertEquals(100.0, summary.mwhPerThousandTokens)
+        assertEquals(10000.0, summary.tokensPerWh)
+        assertEquals("NONE", summary.thermalStateStart)
+        assertEquals("LIGHT", summary.thermalStatePeak)
+        assertEquals("LIGHT", summary.thermalStateEnd)
+        assertEquals(20.0, summary.coolDecodeTokPerSec)
+        assertEquals(18.0, summary.sustainedDecodeTokPerSec)
+        assertEquals(90.0, summary.thermalRetentionPercent)
+        assertEquals(10, summary.samples.size)
+
+        // 2. Charging iOS run: null temp/watts, thermal state NOMINAL -> FAIR, charging hides discharge energy
+        val iosSummary = SalkEvalThermalCalculator.summarize(
+            start = RawThermalSnapshot(batteryPercent = 90, isCharging = true, thermalState = "NOMINAL"),
+            end = RawThermalSnapshot(batteryPercent = 91, isCharging = true, thermalState = "FAIR"),
+            samples = listOf(
+                EvalTelemetrySample(1, "c1", 2.0, 16.0, 900.0, 200.0, 80, batteryPercent = 90, thermalState = "NOMINAL"),
+                EvalTelemetrySample(2, "c2", 4.0, 15.2, 900.0, 210.0, 80, batteryPercent = 91, thermalState = "FAIR"),
+            ),
+            totalDurationMs = 4_000L,
+            totalCompletionTokens = 160,
+        )
+        assertEquals(true, iosSummary.isCharging)
+        assertEquals(null, iosSummary.avgPowerWatts)
+        assertEquals(null, iosSummary.estimatedEnergyMwh)
+        assertEquals("FAIR", iosSummary.thermalStatePeak)
+        assertEquals(1, iosSummary.batteryDeltaPercent)
+    }
 }
