@@ -430,11 +430,21 @@ public actor QvacLLMService: LLMRuntimeProtocol {
             let client = try await runtimeActor.ensureClient()
             let history = Self.buildQvacHistory(messages: request.messages, systemPrompt: request.systemPrompt)
 
+            let effectiveReasoningBudget = request.captureThinking ? request.reasoningBudget : 0
+            let effectivePredict: Int
+            if request.maxTokens > 0 {
+                // Ensure thinking tokens never starve the final answer when captureThinking is enabled.
+                let thinkingRoom = request.captureThinking ? max(0, request.reasoningBudget ?? 0) : 0
+                effectivePredict = request.maxTokens + thinkingRoom
+            } else {
+                effectivePredict = -1
+            }
+
             let generationOptions = QvacGenerationOptions(
                 temperature: request.temperature,
                 topP: request.topP,
-                predict: request.maxTokens > 0 ? request.maxTokens : -1,
-                reasoningBudget: request.captureThinking ? request.reasoningBudget : 0
+                predict: effectivePredict,
+                reasoningBudget: effectiveReasoningBudget
             )
 
             let options = QvacCompletionOptions(

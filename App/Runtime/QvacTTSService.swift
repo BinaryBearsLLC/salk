@@ -42,9 +42,9 @@ public actor QvacTTSService: TTSRuntimeProtocol {
         let clampedSpeed = min(1.4, max(0.75, speed))
         if loadedCatalogModelID == model.id,
            loadedRuntimeModelID != nil,
+           loadedVoice == voice,
            abs(loadedSpeed - clampedSpeed) < 0.02
         {
-            loadedVoice = voice
             return
         }
 
@@ -109,16 +109,14 @@ public actor QvacTTSService: TTSRuntimeProtocol {
 
         let runtimeModelID = try await ensureLoadedRuntimeModelID(preferredVoice: voice, speed: speed)
         let client = try await runtimeActor.ensureClient()
-        let voiceOptions = QvacVoiceOptions(
-            voice: voice.voiceCode,
-            pace: Self.pace(forSpeed: speed)
-        )
 
         do {
+            // Supertonic 3 configures `voice` and `ttsSpeed` in `modelConfig` at load time;
+            // QVAC rejects per-request `voice`/`pace` fields on non-Parler/CosyVoice models.
             let result = try await client.speech.synthesize(
                 modelId: runtimeModelID,
                 text: trimmed,
-                voice: voiceOptions
+                voice: QvacVoiceOptions()
             )
             let sampleRate = result.sampleRate ?? 24_000
             let normalized = Self.normalizeSignedInt16Doubles(result.samples)
@@ -142,14 +140,11 @@ public actor QvacTTSService: TTSRuntimeProtocol {
     ) async throws -> any TTSStreamingSessionProtocol {
         let runtimeModelID = try await ensureLoadedRuntimeModelID(preferredVoice: voice, speed: speed)
         let client = try await runtimeActor.ensureClient()
-        let voiceOptions = QvacVoiceOptions(
-            voice: voice.voiceCode,
-            pace: Self.pace(forSpeed: speed)
-        )
 
+        // Supertonic 3 configures `voice` and `ttsSpeed` in `modelConfig` at load time.
         let session = client.speech.synthesizeSession(
             modelId: runtimeModelID,
-            voice: voiceOptions,
+            voice: QvacVoiceOptions(),
             accumulateSentences: accumulateSentences,
             sentenceDelimiterPreset: .latin
         )
@@ -164,7 +159,10 @@ public actor QvacTTSService: TTSRuntimeProtocol {
 
     private func ensureLoadedRuntimeModelID(preferredVoice: SupertonicVoice, speed: Double) async throws -> String {
         let clampedSpeed = min(1.4, max(0.75, speed))
-        if let loadedRuntimeModelID, abs(loadedSpeed - clampedSpeed) < 0.02 {
+        if let loadedRuntimeModelID,
+           loadedVoice == preferredVoice,
+           abs(loadedSpeed - clampedSpeed) < 0.02
+        {
             return loadedRuntimeModelID
         }
         let targetModel = loadedCatalogModelID.flatMap { ModelCatalog.model(id: $0) } ?? ModelCatalog.defaultTTSModel

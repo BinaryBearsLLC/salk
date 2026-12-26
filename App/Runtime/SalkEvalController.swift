@@ -162,7 +162,7 @@ public final class SalkEvalController {
             await llmRuntime.cancelActiveGeneration()
             await llmRuntime.unloadChatModel()
 
-            let targetCtx = min(resolvedContextTokensProvider(), 8192)
+            let targetCtx = min(resolvedContextTokensProvider(), 4096)
             let loadStart = Date()
             _ = try await llmRuntime.loadChatModel(model, contextSize: targetCtx, kvPolicy: KVCachePolicy(mode: prefs.kvCacheMode))
             let modelLoadMs = Int64(max(0, Date().timeIntervalSince(loadStart) * 1000.0))
@@ -408,7 +408,16 @@ public final class SalkEvalController {
             prompt += "\n\n\(mem)"
         }
         if evalCase.enableKnowledgeSearch && !evalCase.activePackNames.isEmpty {
-            let list = evalCase.activePackNames.map { "- \($0)" }.joined(separator: "\n")
+            let list = evalCase.activePackNames.map { packName -> String in
+                switch packName.lowercased() {
+                case "alpine safety field guide":
+                    return "- Alpine Safety Field Guide (3 sections: Emergency Radio & Checkpoints, High-Altitude Water Purification, Wet-Wood Fire Starting)"
+                case "first aid field manual":
+                    return "- First Aid Field Manual (2 sections: Thermal Burns, Sprained Ankle Stabilization)"
+                default:
+                    return "- \(packName)"
+                }
+            }.joined(separator: "\n")
             prompt += "\n\nActive offline Knowledge Packs on this iPhone:\n\(list)\n"
             if evalCase.systemPromptMode == .chat {
                 prompt += "You have a strictly local, 100% offline `search_knowledge` tool that searches the user's active Knowledge Packs on this phone (works even in Airplane Mode). Whenever the user asks about topics covered by any active Knowledge Pack, call `search_knowledge` with focused keywords in the language of that pack's title/sections (plus optional `pack` title), ground your answer in the returned excerpts, cite sources inline as `[Pack · Section]`, and answer in the user's language. If no matching excerpt is found, say so clearly instead of guessing."
@@ -428,35 +437,110 @@ public final class SalkEvalController {
         activePackNames: [String],
         packFilter: String?
     ) -> KnowledgeSearchResponse {
-        struct Fixture { let pack: String; let section: String; let page: Int; let text: String }
+        struct Fixture { let packId: String; let pack: String; let section: String; let page: Int; let text: String }
+        // Exact canonical active synthetic chunks matching `SalkEvalSuite.kt` (disabled `Restricted Ops Addendum` / `Cobalt-99` strictly excluded).
         let fixtures: [Fixture] = [
-            Fixture(pack: "Alpine Safety Field Guide", section: "Emergency Radio", page: 4, text: "Emergency rescue frequency is Channel 7B (156.35 MHz). Use callsign Pine-4 when reporting trail coordinates."),
-            Fixture(pack: "Alpine Safety Field Guide", section: "Water Purification", page: 9, text: "At 3000m elevation, boil untreated glacial meltwater for a full 30-minute boil before drinking."),
-            Fixture(pack: "First Aid Field Manual", section: "Thermal Burns", page: 12, text: "Apply a clean 12-minute cold-water compress to minor thermal burns. Seek medical care for blistering or deep burns."),
+            Fixture(
+                packId: "eval-pack-alpine",
+                pack: "Alpine Safety Field Guide",
+                section: "Emergency Radio & Checkpoints",
+                page: 1,
+                text: "Emergency mountain communications use Channel 7B (156.35 MHz). The summit refuge checkpoint is code-named Pine-4 and is monitored daily at 08:00 and 19:00."
+            ),
+            Fixture(
+                packId: "eval-pack-alpine",
+                pack: "Alpine Safety Field Guide",
+                section: "High-Altitude Water Purification",
+                page: 2,
+                text: "At 3000m elevation, use a 30-minute boil at 3000m for snowmelt or stream water whenever chemical purification tablets are unavailable."
+            ),
+            Fixture(
+                packId: "eval-pack-alpine",
+                pack: "Alpine Safety Field Guide",
+                section: "Wet-Wood Fire Starting",
+                page: 3,
+                text: "In wet alpine conditions, split standing deadwood to reach dry inner heartwood, carve thin feather sticks, and ignite using birch bark on a dry baton platform."
+            ),
+            Fixture(
+                packId: "eval-pack-first-aid",
+                pack: "First Aid Field Manual",
+                section: "Thermal Burns",
+                page: 1,
+                text: "Immediately cool minor thermal burns with a 12-minute cold-water compress using clean running water. Never apply butter, oil, or direct ice to a burn."
+            ),
+            Fixture(
+                packId: "eval-pack-first-aid",
+                pack: "First Aid Field Manual",
+                section: "Sprained Ankle Stabilization",
+                page: 2,
+                text: "Stabilize a sprained ankle by wrapping an elastic bandage in a figure-eight pattern starting near the toes and elevating the foot above heart level."
+            ),
         ]
-        let loweredQuery = query.lowercased()
+
+        let stopWords: Set<String> = [
+            "the", "and", "for", "from", "what", "when", "where", "which", "how", "is", "are",
+            "was", "were", "my", "your", "our", "in", "on", "of", "to", "a", "an", "with", "use",
+            "check", "manual", "manuals", "guide", "according", "should", "tell", "me", "both",
+        ]
+        let allTokens = Array(
+            Set(
+                query.lowercased()
+                    .split { !$0.isLetter && !$0.isNumber }
+                    .map(String.init)
+                    .filter { $0.count >= 2 }
+            )
+        )
+        let substantive = allTokens.filter { !stopWords.contains($0) }
+        let queryTokens = substantive.isEmpty ? allTokens : substantive
         let allowed = Set(activePackNames.map { $0.lowercased() })
-        let tokens = loweredQuery.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 2 }
+
+        guard !queryTokens.isEmpty, !allowed.isEmpty else {
+            return KnowledgeSearchResponse(
+                query: query,
+                hits: [],
+                searchedPackCount: activePackNames.count,
+                searchedPackTitles: activePackNames
+            )
+        }
 
         let hits: [KnowledgeSearchHit] = fixtures.compactMap { item in
             guard allowed.contains(item.pack.lowercased()) else { return nil }
-            if let pf = packFilter, !pf.isEmpty, !item.pack.localizedCaseInsensitiveContains(pf) { return nil }
-            let hay = "\(item.pack) \(item.section) \(item.text)".lowercased()
-            let score = tokens.reduce(0) { $0 + (hay.contains($1) ? 1 : 0) }
-            guard score > 0 else { return nil }
+            if let pf = packFilter?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !pf.isEmpty,
+               !item.pack.localizedCaseInsensitiveContains(pf)
+            {
+                return nil
+            }
+            let headingLower = item.section.lowercased()
+            let bodyLower = item.text.lowercased()
+            let titleLower = item.pack.lowercased()
+
+            var score = 0.0
+            var matched = 0
+            for tok in queryTokens {
+                let inHeading = headingLower.contains(tok)
+                let inBody = bodyLower.contains(tok)
+                let inTitle = titleLower.contains(tok)
+                if inHeading || inBody || inTitle {
+                    matched += 1
+                    score += (inHeading ? 3.0 : 0.0) + (inBody ? 2.0 : 0.0) + (inTitle ? 0.8 : 0.0)
+                }
+            }
+            guard matched > 0 else { return nil }
+            let coverage = Double(matched) / Double(queryTokens.count)
             return KnowledgeSearchHit(
-                packId: item.pack.lowercased(),
+                packId: item.packId,
                 packTitle: item.pack,
                 sectionTitle: item.section,
                 pageNumber: item.page,
                 excerpt: item.text,
-                score: Double(score)
+                score: score * (1.0 + coverage)
             )
         }.sorted { $0.score > $1.score }
 
         return KnowledgeSearchResponse(
             query: query,
-            hits: hits,
+            hits: Array(hits.prefix(4)),
             searchedPackCount: activePackNames.count,
             searchedPackTitles: activePackNames
         )
@@ -468,17 +552,25 @@ public final class SalkEvalController {
         if lower.contains("tokyo") || lower.contains("weather") {
             items = [
                 WebSearchResultItem(
-                    title: "Tokyo Weather Forecast",
-                    url: "https://weather.example.net/tokyo",
-                    snippet: "Tokyo current conditions: 19°C, partly cloudy, light breeze 11 km/h, 15% chance of rain."
+                    title: "Tokyo Current Weather Observation",
+                    url: "https://example.org/weather/tokyo",
+                    snippet: "Tokyo is currently 18 degrees Celsius and partly cloudy with a light coastal breeze."
+                )
+            ]
+        } else if lower.contains("aurora") || lower.contains("lunar") || lower.contains("probe") {
+            items = [
+                WebSearchResultItem(
+                    title: "Aurora-9 Lunar Probe Mission Update",
+                    url: "https://example.org/missions/aurora-9",
+                    snippet: "The Aurora-9 lunar south-pole relay probe launched on May 14 carrying the HelioScan ice spectrometer to Shackleton Crater."
                 )
             ]
         } else {
             items = [
                 WebSearchResultItem(
-                    title: "Lunar Probe HelioScan Update",
-                    url: "https://science.example.net/helioscan",
-                    snippet: "The HelioScan lunar rover touched down near Shackleton Crater on May 14 and began solar-panel telemetry."
+                    title: "Offline Eval Web Fixture",
+                    url: "https://example.org/eval",
+                    snippet: "Deterministic offline search fixture response for query: \(query)."
                 )
             ]
         }

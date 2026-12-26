@@ -126,11 +126,13 @@ public actor QvacSTTService: STTRuntimeProtocol {
         let startTime = Date()
 
         do {
+            // Keep `metadata: true` so QVAC 0.28.0's JS worker takes its null-safe segment filter
+            // (`carriesSegment`) instead of calling `e.text.includes` on non-text Parakeet frames.
             let response = try await client.speech.transcribe(
                 modelId: runtimeModelID,
                 audio: .file(url),
                 prompt: nil,
-                metadata: false
+                metadata: true
             )
 
             let elapsedMs = Date().timeIntervalSince(startTime) * 1000.0
@@ -142,7 +144,8 @@ public actor QvacSTTService: STTRuntimeProtocol {
             let durationMs = stats?.totalWallMs
                 ?? (stats?.totalTime.map { $0 * 1000.0 })
                 ?? elapsedMs
-            let text = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let directText = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = directText.isEmpty ? Self.assembleText(from: response.segments) : directText
 
             return STTTranscriptionResult(
                 text: text,
@@ -173,7 +176,7 @@ public actor QvacSTTService: STTRuntimeProtocol {
         let session = client.speech.transcribeSession(
             modelId: runtimeModelID,
             prompt: nil,
-            metadata: false,
+            metadata: true,
             emitVadEvents: true,
             endOfTurnSilenceMs: endOfTurnSilenceMs,
             parakeetStreamingConfig: parakeetConfig
@@ -210,6 +213,35 @@ public actor QvacSTTService: STTRuntimeProtocol {
         if let decoder {
             lastDecoderUsedCoreML = decoder
         }
+    }
+
+    static func assembleText(from segments: [QvacTranscriptionSegment]) -> String {
+        var accumulated = ""
+        var lastId: Double?
+        var lastEndMs: Double = -1
+        for segment in segments {
+            let raw = segment.text
+            guard !raw.isEmpty else { continue }
+            if accumulated.isEmpty {
+                guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                accumulated = raw
+            } else if segment.append {
+                // Parakeet BPE subwords already encode word-leading spaces; concatenate raw pieces directly.
+                accumulated += raw
+            } else if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let prevId = lastId, segment.id != prevId, segment.startMs >= lastEndMs, lastEndMs > 0 {
+                    if !accumulated.hasSuffix(" ") && !raw.hasPrefix(" ") {
+                        accumulated += " "
+                    }
+                    accumulated += raw
+                } else {
+                    accumulated = raw
+                }
+            }
+            lastId = segment.id
+            lastEndMs = max(lastEndMs, segment.endMs)
+        }
+        return accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func flagFromStats(_ value: Double?) -> Bool? {
@@ -309,14 +341,17 @@ private final class QvacSTTStreamingSession: STTStreamingSessionProtocol, Sendab
                         continuation.yield(.partial(accumulatedText))
 
                     case .segment(let segment):
-                        let trimmed = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { continue }
+                        let raw = segment.text
+                        guard !raw.isEmpty else { continue }
                         if segment.append, !accumulatedText.isEmpty {
-                            accumulatedText += " " + trimmed
-                        } else {
-                            accumulatedText = trimmed
+                            accumulatedText += raw
+                        } else if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            accumulatedText = raw
                         }
-                        continuation.yield(.partial(accumulatedText))
+                        let cleaned = accumulatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleaned.isEmpty {
+                            continuation.yield(.partial(cleaned))
+                        }
                     }
                 }
 
